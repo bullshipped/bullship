@@ -67,14 +67,14 @@ export function HomePage({
 
   const listParam =
     params.get('list') === 'groups' || params.get('list') === 'flat' ? (params.get('list') as 'groups' | 'flat') : null
-  const [groupState, toggleGroup, expandGroup] = useGroupState(conn)
+  const [flipped, toggleGroup] = useGroupState(conn)
 
   // When every queue fits on one page, fetch them all once and filter, search and group in the
   // browser, so switching a filter or opening a group needs no round trip. Larger fleets do
   // that on the server, which sends rows only for open groups.
   const fleet = useRef<number | undefined>(undefined)
   const local = fleet.current !== undefined && fleet.current <= PAGE_SIZE
-  const groupQuery = `&list=${listParam ?? 'auto'}&flip=${encList(groupState.flip)}&more=${encList(groupState.more)}`
+  const groupQuery = `&list=${listParam ?? 'auto'}&flip=${encList(flipped)}`
   const { data, error } = usePolled<QueueListResponse>(
     local
       ? `/c/${enc(conn)}/queues?pageSize=${PAGE_SIZE}&list=flat`
@@ -97,8 +97,7 @@ export function HomePage({
             data!.queues.map((q) => q.name),
             view.queues,
             view.grouping,
-            new Set(groupState.flip),
-            new Set(groupState.more)
+            new Set(flipped)
           )
         : (view.groups ?? [])
       : null
@@ -250,17 +249,10 @@ export function HomePage({
                 const token = g.key ?? OTHER_GROUP
                 return (
                   <Fragment key={token}>
-                    <GroupRow group={g} onToggle={() => toggleGroup(token, !g.open)} />
+                    <GroupRow group={g} onToggle={() => toggleGroup(token)} />
                     {g.rows.map((q) => (
                       <QueueRow key={q.name} q={q} conn={conn} sel={sel} onSelect={(n) => set({ sel: n })} child />
                     ))}
-                    {g.hidden > 0 && (
-                      <button type="button" className="qrow grp-more" onClick={() => expandGroup(token)}>
-                        <ChevronDown size={14} aria-hidden="true" />
-                        Show {formatCount(g.hidden)} more in{' '}
-                        {g.key === null ? 'Other' : <span className="mono">{g.key}</span>}
-                      </button>
-                    )}
                   </Fragment>
                 )
               })
@@ -282,8 +274,7 @@ export function HomePage({
           <p className="caption hint group-hint">
             {formatCount(view.groupCount)} group{view.groupCount === 1 ? '' : 's'} from{' '}
             {formatCount(view.filterCounts.all)} queues (split at <span className="mono">{view.grouping.sep}</span>).
-            Groups with a problem open and show only their problem queues.{' '}
-            <a href={settingsHref(conn, 'grouping')}>Change grouping</a>
+            Groups with a problem start open. <a href={settingsHref(conn, 'grouping')}>Change grouping</a>
           </p>
         ) : (
           <p className="caption hint">
@@ -384,35 +375,27 @@ function GroupRow({ group: g, onToggle }: { group: QueueGroup; onToggle: () => v
 const encList = (xs: string[]) => enc(xs.map(enc).join(','))
 
 /**
- * Which groups the user opened or closed against their default, and which show every row.
- * A group the user opens shows every row; only groups that open on their own start with just
- * their problem queues. Kept for the browser session, per connection.
+ * Which groups the user opened or closed against their default.
+ * Kept for the browser session, per connection.
  */
-function useGroupState(
-  conn: string
-): [{ flip: string[]; more: string[] }, (token: string, opening: boolean) => void, (token: string) => void] {
+function useGroupState(conn: string): [string[], (token: string) => void] {
   const key = `bullship-groups:${conn}`
-  const read = () => {
+  const read = (): string[] => {
     try {
       const v = JSON.parse(sessionStorage.getItem(key) ?? '')
-      return { flip: Array.isArray(v.flip) ? v.flip : [], more: Array.isArray(v.more) ? v.more : [] }
+      return Array.isArray(v.flip) ? v.flip : []
     } catch {
-      return { flip: [] as string[], more: [] as string[] }
+      return []
     }
   }
-  const [state, setState] = useState(read)
-  useEffect(() => setState(read()), [key])
-  const update = (next: { flip: string[]; more: string[] }) => {
-    sessionStorage.setItem(key, JSON.stringify(next))
-    setState(next)
+  const [flip, setFlip] = useState(read)
+  useEffect(() => setFlip(read()), [key])
+  const toggle = (t: string) => {
+    const next = flip.includes(t) ? flip.filter((x) => x !== t) : [...flip, t]
+    sessionStorage.setItem(key, JSON.stringify({ flip: next }))
+    setFlip(next)
   }
-  const toggle = (t: string, opening: boolean) =>
-    update({
-      flip: state.flip.includes(t) ? state.flip.filter((x: string) => x !== t) : [...state.flip, t],
-      more: opening && !state.more.includes(t) ? [...state.more, t] : state.more,
-    })
-  const expand = (t: string) => update({ ...state, more: [...state.more, t] })
-  return [state, toggle, expand]
+  return [flip, toggle]
 }
 
 /** The server's filter and name search, applied to a list that already holds every queue. */

@@ -343,9 +343,8 @@ export class QueueService {
       grouping?: GroupingSettings
       /** 'groups', 'flat' (the default), or 'auto': groups when grouping is on and makes 2+ groups. */
       list?: 'groups' | 'flat' | 'auto'
-      /** Groups whose default open state the user flipped, and groups showing every row. */
+      /** Groups whose default open state the user flipped. */
       flipped?: string[]
-      expanded?: string[]
     }
   ): Promise<QueueListResponse> {
     const { names, truncated } = await this.discover(connectionId)
@@ -370,10 +369,7 @@ export class QueueService {
     const pageSize = clamp(opts.pageSize, 1, LIMITS.maxPageSize)
     const page = Math.max(1, opts.page)
     // Grouped, only open groups carry rows, so the response stays small however many queues there are.
-    const groups =
-      view === 'groups'
-        ? groupQueues(names, filtered, grouping, new Set(opts.flipped), new Set(opts.expanded))
-        : undefined
+    const groups = view === 'groups' ? groupQueues(names, filtered, grouping, new Set(opts.flipped)) : undefined
     const rows = groups ? [] : filtered.slice((page - 1) * pageSize, page * pageSize)
     return {
       queues: rows,

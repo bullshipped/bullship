@@ -68,10 +68,8 @@ export interface QueueGroup {
   /** Queues in the group that are failing, stalled or degraded. */
   attention: number
   open: boolean
-  /** The rows to show: none when closed; only the problem queues until "Show N more". */
+  /** The rows to show: every queue when open, none when closed. */
   rows: QueueSummary[]
-  /** Queues in an open group left out until "Show N more". */
-  hidden: number
 }
 
 const waitingOf = (c: JobCounts) => c.waiting + c.prioritized
@@ -79,15 +77,14 @@ const waitingOf = (c: JobCounts) => c.waiting + c.prioritized
 /**
  * Groups `rows` (already filtered and sorted) using groups assigned over every name in the
  * fleet, so filtering never moves a queue into a different group. Groups sort worst first, then
- * by name, with Other last. A group with problem queues starts open and shows only those;
- * `flipped` holds the groups whose open state the user toggled, `expanded` those showing all rows.
+ * by name, with Other last. A group with problem queues starts open; `flipped` holds the groups
+ * whose open state the user toggled.
  */
 export function groupQueues(
   fleet: readonly string[],
   rows: readonly QueueSummary[],
   g: GroupingSettings,
-  flipped: ReadonlySet<string> = new Set(),
-  expanded: ReadonlySet<string> = new Set()
+  flipped: ReadonlySet<string> = new Set()
 ): QueueGroup[] {
   const { of } = assignGroups(fleet, g)
   const members = new Map<string | null, QueueSummary[]>()
@@ -103,7 +100,6 @@ export function groupQueues(
     const worstIndex = verdicts.reduce((w, v, i) => (v.rank < verdicts[w].rank ? i : w), 0)
     const problems = qs.filter((_, i) => verdicts[i].attention)
     const open = problems.length > 0 !== flipped.has(token)
-    const onlyProblems = open && problems.length > 0 && !expanded.has(token)
     const sums = { waiting: 0, active: 0, completed: 0, failed: 0, workers: 0 as number | null }
     for (const q of qs) {
       sums.waiting += waitingOf(q.counts)
@@ -112,7 +108,6 @@ export function groupQueues(
       sums.failed += q.counts.failed
       sums.workers = q.workers === null || sums.workers === null ? null : sums.workers + q.workers
     }
-    const shown = !open ? [] : onlyProblems ? problems : qs
     groups.push({
       key,
       count: qs.length,
@@ -121,8 +116,7 @@ export function groupQueues(
       rank: verdicts[worstIndex].rank,
       attention: problems.length,
       open,
-      rows: shown,
-      hidden: open ? qs.length - shown.length : 0,
+      rows: open ? qs : [],
     })
   }
   groups.sort((a, b) => (a.key === null ? 1 : b.key === null ? -1 : a.rank - b.rank || a.key.localeCompare(b.key)))

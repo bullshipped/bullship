@@ -408,9 +408,6 @@ a.btn.sm { height: 24px; padding: 0 8px; font-size: var(--text-sm); }
 .grp-att { font-size: var(--text-sm); font-weight: 400; }
 .warn-text { color: var(--pill-warning-fg); }
 .qrow.in-grp > :first-child { padding-left: 18px; }
-.qrow.grp-more { display: flex; align-items: center; gap: 6px; min-height: 33px; padding-left: 34px; color: var(--muted); font-size: var(--text-sm); }
-.qrow.grp-more:hover { color: var(--fg); }
-.qrow.grp-more .mono { font-size: var(--text-sm); }
 .search-input kbd { flex: none; }
 .group-hint a { margin-left: 2px; }
 .more-link { display: flex; align-items: center; gap: 6px; padding: 3px 8px; border-radius: var(--radius); color: var(--muted); font-size: var(--text-sm); }

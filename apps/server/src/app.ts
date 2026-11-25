@@ -85,7 +85,6 @@ export function createApi(pool: RedisPool, service: QueueService, store: Connect
         grouping: store.grouping(c.req.param('conn')!),
         list: oneOf(c.req.query('list'), ['groups', 'flat', 'auto'] as const, 'list'),
         flipped: list(c, 'flip'),
-        expanded: list(c, 'more'),
       })
     )
   )

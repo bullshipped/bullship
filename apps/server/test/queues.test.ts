@@ -574,28 +574,22 @@ describe('queue grouping', () => {
   }
   const rows = [row('a.x'), row('b.ok1'), row('b.bad', 3), row('b.ok2'), row('c.solo'), row('plain'), row('a.y')]
   const fleet = rows.map((r) => r.name)
-  const shape = (gs: ReturnType<typeof groupQueues>) =>
-    gs.map((g) => [g.key, g.open, g.rows.map((r) => r.name), g.hidden])
+  const shape = (gs: ReturnType<typeof groupQueues>) => gs.map((g) => [g.key, g.open, g.rows.map((r) => r.name)])
 
-  test('groups of one and names without the separator go to Other, last; problem groups open on their problems', () => {
+  test('groups of one and names without the separator go to Other, last; problem groups open with every queue', () => {
     assert.deepEqual(shape(groupQueues(fleet, rows, DEFAULT_GROUPING)), [
-      ['b', true, ['b.bad'], 2],
-      ['a', false, [], 0],
-      [null, false, [], 0],
+      ['b', true, ['b.ok1', 'b.bad', 'b.ok2']],
+      ['a', false, []],
+      [null, false, []],
     ])
   })
 
-  test('a flip closes a problem group and opens a healthy one; Show more reveals the rest', () => {
-    const gs = groupQueues(fleet, rows, DEFAULT_GROUPING, new Set(['b', 'a']), new Set())
+  test('a flip closes a problem group and opens a healthy one', () => {
+    const gs = groupQueues(fleet, rows, DEFAULT_GROUPING, new Set(['b', 'a']))
     assert.deepEqual(shape(gs).slice(0, 2), [
-      ['b', false, [], 0],
-      ['a', true, ['a.x', 'a.y'], 0],
+      ['b', false, []],
+      ['a', true, ['a.x', 'a.y']],
     ])
-    const more = groupQueues(fleet, rows, DEFAULT_GROUPING, new Set(), new Set(['b']))
-    assert.deepEqual(
-      more[0].rows.map((r) => r.name),
-      ['b.ok1', 'b.bad', 'b.ok2']
-    )
   })
 })
 

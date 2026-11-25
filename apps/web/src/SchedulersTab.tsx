@@ -4,10 +4,10 @@
 // the template the scheduler adds and each recent run.
 import { ChevronRight, Copy, Ellipsis, Play, Trash2 } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import type { SchedulerRow, SchedulerRun, SchedulersResponse } from '@bullship/shared'
+import type { HealthTone, SchedulerRow, SchedulerRun, SchedulersResponse } from '@bullship/shared'
 import { api, formatCount, post, usePolled } from './api.ts'
 import { useDenied } from './auth.tsx'
-import { KV } from './components.tsx'
+import { Dot, KV } from './components.tsx'
 import { hhmm } from './jobFilters.ts'
 import { jobHref, queueHref } from './router.ts'
 
@@ -130,8 +130,6 @@ export function SchedulersTab(props: {
   const { conn, queue, base } = props
   const { data, error, reload } = usePolled<SchedulersResponse>(`${base}/schedulers`, 10_000)
   const now = useNow(30_000)
-  const [open, setOpen] = useState<Set<string>>(new Set())
-  const denied = useDenied('operator')
 
   if (error && !data) return <div className="error">{error}</div>
   if (!data) return <p className="caption">Loading…</p>
@@ -151,11 +149,56 @@ export function SchedulersTab(props: {
     )
   }
 
+  return (
+    <div className="schedulers">
+      <Summary rows={data.schedulers} now={now} />
+      <SchedulerList
+        conn={conn}
+        queue={queue}
+        rows={data.schedulers}
+        from={data.now}
+        now={now}
+        ask={props.ask}
+        setNote={props.setNote}
+        reload={reload}
+      />
+      <p className="wk-foot">
+        Schedulers are defined in code with <code>upsertJobScheduler</code>. Run now adds one job from the template
+        without changing the schedule. Remove is in the ⋯ menu. Click a row to see the job it adds. Last runs come from
+        the newest {formatCount(data.scanned)} finished jobs.
+      </p>
+    </div>
+  )
+}
+
+/**
+ * The scheduler table, shared by a queue's Schedulers tab and the connection-wide Schedulers page.
+ * Rows from the page carry their queue, shown under the id with the queue's health dot.
+ */
+export function SchedulerList(props: {
+  conn: string
+  /** The queue tab's queue; rows from the Schedulers page carry their own. */
+  queue?: string
+  rows: SchedulerRow[]
+  from: number
+  now: number
+  tones?: Record<string, HealthTone | undefined>
+  ask: Ask
+  setNote: (n: string) => void
+  reload: () => void
+}) {
+  const { conn, rows, now } = props
+  const data = { now: props.from }
+  const [open, setOpen] = useState<Set<string>>(new Set())
+  const denied = useDenied('operator')
+  const queueOf = (s: SchedulerRow) => s.queue ?? props.queue ?? ''
+  const baseOf = (s: SchedulerRow) => `/c/${enc(conn)}/queues/${enc(queueOf(s))}`
+  const keyOf = (s: SchedulerRow) => `${queueOf(s)}\u0000${s.id}`
   const runNow = async (s: SchedulerRow) => {
     try {
-      const { jobId } = await post<{ jobId?: string }>(`${base}/schedulers/${enc(s.id)}/run`)
+      const { jobId } = await post<{ jobId?: string }>(`${baseOf(s)}/schedulers/${enc(s.id)}/run`)
       props.setNote(`Added job #${jobId ?? '?'} from ${s.id}. The schedule is unchanged.`)
-      reload()
+      props.reload()
     } catch (e) {
       props.setNote((e as Error).message)
     }
@@ -174,9 +217,9 @@ export function SchedulersTab(props: {
     })
     if (!ok) return
     try {
-      await api(`${base}/schedulers/${enc(s.id)}`, { method: 'DELETE' })
+      await api(`${baseOf(s)}/schedulers/${enc(s.id)}`, { method: 'DELETE' })
       props.setNote(`Removed ${s.id}.`)
-      reload()
+      props.reload()
     } catch (e) {
       props.setNote((e as Error).message)
     }
@@ -190,143 +233,147 @@ export function SchedulersTab(props: {
     })
 
   return (
-    <div className="schedulers">
-      <Summary rows={rows} now={now} />
-      <table className="table sched-table">
-        <colgroup>
-          <col style={{ width: '18%' }} />
-          <col style={{ width: '19%' }} />
-          <col style={{ width: '15%' }} />
-          <col style={{ width: '12%' }} />
-          <col style={{ width: '9%' }} />
-          <col style={{ width: '17%' }} />
-          <col style={{ width: '13%' }} />
-        </colgroup>
-        <thead>
-          <tr>
-            <th>Scheduler</th>
-            <th>Schedule</th>
-            <th>
-              Next 24 hours
-              <div className="sc-axis">
-                <span>now</span>
-                <span>{hhmm(data.now + DAY / 2)}</span>
-                <span>tmrw {hhmm(data.now + DAY)}</span>
-              </div>
-            </th>
-            <th>Next run</th>
-            <th>Last 10 runs</th>
-            <th>Last run</th>
-            <th>
-              <span className="sr-only">Actions</span>
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.flatMap((s) => {
-            const isOpen = open.has(s.id)
-            const limit = limitText(s)
-            const last = s.runs[0]
-            const row = (
-              <tr
-                key={s.id}
-                className={isOpen ? 'sc-row open' : 'sc-row'}
-                aria-expanded={isOpen}
-                onClick={() => toggle(s.id)}
-              >
-                <td>
-                  <div className="sc-id">
-                    <ChevronRight size={14} className="sc-chev" aria-hidden="true" />
-                    <div>
-                      <div className="mono one-line" title={s.id}>
-                        {s.id}
-                      </div>
+    <table className="table sched-table">
+      <colgroup>
+        <col style={{ width: '18%' }} />
+        <col style={{ width: '19%' }} />
+        <col style={{ width: '15%' }} />
+        <col style={{ width: '12%' }} />
+        <col style={{ width: '9%' }} />
+        <col style={{ width: '17%' }} />
+        <col style={{ width: '13%' }} />
+      </colgroup>
+      <thead>
+        <tr>
+          <th>Scheduler</th>
+          <th>Schedule</th>
+          <th>
+            Next 24 hours
+            <div className="sc-axis">
+              <span>now</span>
+              <span>{hhmm(data.now + DAY / 2)}</span>
+              <span>tmrw {hhmm(data.now + DAY)}</span>
+            </div>
+          </th>
+          <th>Next run</th>
+          <th>Last 10 runs</th>
+          <th>Last run</th>
+          <th>
+            <span className="sr-only">Actions</span>
+          </th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.flatMap((s) => {
+          const isOpen = open.has(keyOf(s))
+          const limit = limitText(s)
+          const last = s.runs[0]
+          const row = (
+            <tr
+              key={keyOf(s)}
+              className={isOpen ? 'sc-row open' : 'sc-row'}
+              aria-expanded={isOpen}
+              onClick={() => toggle(keyOf(s))}
+            >
+              <td>
+                <div className="sc-id">
+                  <ChevronRight size={14} className="sc-chev" aria-hidden="true" />
+                  <div>
+                    <div className="mono one-line" title={s.id}>
+                      {s.id}
+                    </div>
+                    {s.queue ? (
+                      <a
+                        className="sc-sub sc-queue one-line"
+                        href={queueHref(conn, s.queue, { view: 'schedulers' })}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <Dot tone={props.tones?.[s.queue] ?? 'idle'} />
+                        <span className="mono">{s.queue}</span>
+                      </a>
+                    ) : (
                       <div className="sc-sub one-line">
                         adds <span className="mono">{s.name}</span>
                       </div>
-                    </div>
+                    )}
                   </div>
-                </td>
-                <td>
+                </div>
+              </td>
+              <td>
+                <div>
+                  {repeats(s)}
+                  {limit && <span className="muted"> · {limit}</span>}
+                </div>
+                <div className="sc-sub mono one-line" title={`${patternText(s)}${s.tz ? ` · ${s.tz}` : ''}`}>
+                  {patternText(s)}
+                  {s.tz ? ` · ${s.tz}` : ''}
+                </div>
+              </td>
+              <td>
+                <MiniDay s={s} from={data.now} now={now} />
+              </td>
+              <td>
+                {s.next ? (
+                  <>
+                    <div>{s.next <= now ? 'due now' : `in ${span(s.next - now)}`}</div>
+                    <div className="sc-sub">{when(s.next, now)}</div>
+                  </>
+                ) : (
+                  <span className="faint">No more runs</span>
+                )}
+              </td>
+              <td>
+                <RunTicks runs={s.runs} now={now} />
+              </td>
+              <td>
+                {!last ? (
+                  <span className="faint">None found</span>
+                ) : last.failed ? (
+                  <div title={last.reason}>
+                    <span className="danger-text">Failed</span> <span className="muted">{when(last.at, now)}</span>
+                    <div className="sc-sub one-line">{shortReason(last.reason)}</div>
+                  </div>
+                ) : (
                   <div>
-                    {repeats(s)}
-                    {limit && <span className="muted"> · {limit}</span>}
+                    Completed <span className="muted">{when(last.at, now)}</span>
+                    <div className="sc-sub">{last.duration !== undefined ? `in ${dur(last.duration)}` : ''}</div>
                   </div>
-                  <div className="sc-sub mono one-line" title={`${patternText(s)}${s.tz ? ` · ${s.tz}` : ''}`}>
-                    {patternText(s)}
-                    {s.tz ? ` · ${s.tz}` : ''}
-                  </div>
-                </td>
-                <td>
-                  <MiniDay s={s} from={data.now} now={now} />
-                </td>
-                <td>
-                  {s.next ? (
-                    <>
-                      <div>{s.next <= now ? 'due now' : `in ${span(s.next - now)}`}</div>
-                      <div className="sc-sub">{when(s.next, now)}</div>
-                    </>
-                  ) : (
-                    <span className="faint">No more runs</span>
-                  )}
-                </td>
-                <td>
-                  <RunTicks runs={s.runs} now={now} />
-                </td>
-                <td>
-                  {!last ? (
-                    <span className="faint">None found</span>
-                  ) : last.failed ? (
-                    <div title={last.reason}>
-                      <span className="danger-text">Failed</span> <span className="muted">{when(last.at, now)}</span>
-                      <div className="sc-sub one-line">{shortReason(last.reason)}</div>
-                    </div>
-                  ) : (
-                    <div>
-                      Completed <span className="muted">{when(last.at, now)}</span>
-                      <div className="sc-sub">{last.duration !== undefined ? `in ${dur(last.duration)}` : ''}</div>
-                    </div>
-                  )}
-                </td>
-                <td onClick={(e) => e.stopPropagation()}>
-                  <div className="sc-actions">
-                    <button
-                      type="button"
-                      className="sm"
-                      disabled={!!denied}
-                      title={denied || 'Add one job from the template now, without changing the schedule'}
-                      onClick={() => void runNow(s)}
-                    >
-                      <Play size={13} aria-hidden="true" />
-                      Run now
-                    </button>
-                    <SchedulerMenu denied={denied} onRemove={() => void remove(s)} />
-                  </div>
-                </td>
-              </tr>
-            )
-            if (!isOpen) return [row]
-            return [
-              row,
-              <tr key={`${s.id}-detail`} className="sc-detail">
-                <td colSpan={7}>
-                  <Sheet s={s} conn={conn} queue={queue} from={data.now} now={now} />
-                </td>
-              </tr>,
-            ]
-          })}
-        </tbody>
-      </table>
-      <p className="wk-foot">
-        Schedulers are defined in code with <code>upsertJobScheduler</code>. Run now adds one job from the template
-        without changing the schedule. Remove is in the ⋯ menu. Click a row to see the job it adds. Last runs come from
-        the newest {formatCount(data.scanned)} finished jobs.
-      </p>
-    </div>
+                )}
+              </td>
+              <td onClick={(e) => e.stopPropagation()}>
+                <div className="sc-actions">
+                  <button
+                    type="button"
+                    className="sm"
+                    disabled={!!denied}
+                    title={denied || 'Add one job from the template now, without changing the schedule'}
+                    onClick={() => void runNow(s)}
+                  >
+                    <Play size={13} aria-hidden="true" />
+                    Run now
+                  </button>
+                  <SchedulerMenu denied={denied} onRemove={() => void remove(s)} />
+                </div>
+              </td>
+            </tr>
+          )
+          if (!isOpen) return [row]
+          return [
+            row,
+            <tr key={`${keyOf(s)}-detail`} className="sc-detail">
+              <td colSpan={7}>
+                <Sheet s={s} conn={conn} queue={queueOf(s)} from={data.now} now={now} />
+              </td>
+            </tr>,
+          ]
+        })}
+      </tbody>
+    </table>
   )
 }
 
-function Summary({ rows, now }: { rows: SchedulerRow[]; now: number }) {
+/** The four-cell strip. `queues` is set on the Schedulers page, where rows span queues. */
+export function Summary({ rows, now, queues }: { rows: SchedulerRow[]; now: number; queues?: number }) {
   const perDay = rows.reduce((n, s) => n + s.upcomingCount, 0)
   const next = rows.filter((s) => s.next).sort((a, b) => a.next! - b.next!)[0]
   const ran = rows.filter((s) => s.runs.length)
@@ -340,7 +387,10 @@ function Summary({ rows, now }: { rows: SchedulerRow[]; now: number }) {
       <div className="stat">
         <span className="stat-label">Schedulers</span>
         <span className="stat-value">{formatCount(rows.length)}</span>
-        <span className="stat-sub">about {formatCount(perDay)} jobs a day</span>
+        <span className="stat-sub">
+          {queues !== undefined && `on ${formatCount(queues)} queue${queues === 1 ? '' : 's'} · `}about{' '}
+          {formatCount(perDay)} jobs a day
+        </span>
       </div>
       <div className="stat">
         <span className="stat-label">Next run</span>
@@ -366,8 +416,12 @@ function Summary({ rows, now }: { rows: SchedulerRow[]; now: number }) {
           <>
             <span className="stat-value danger">{failed.length} failed</span>
             <span className="stat-sub">
-              <span className="mono">{failed[0].id}</span> at {when(failed[0].runs[0].at, now)}
-              {failed.length > 1 ? ` and ${failed.length - 1} more` : ''}
+              {failed.map((f, i) => (
+                <span key={`${f.queue ?? ''}:${f.id}`}>
+                  {i > 0 && ', '}
+                  <span className="mono">{f.id}</span> at {when(f.runs[0].at, now)}
+                </span>
+              ))}
             </span>
           </>
         ) : (

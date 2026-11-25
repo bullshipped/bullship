@@ -16,6 +16,7 @@ Every view lives in the URL, `⌘K` searches queues and jumps to jobs, and `j`/`
 rows. The job page shows when the job was added, started and finished, each attempt and backoff on
 one time bar (earlier attempts' times come from the queue's event stream), each attempt's stack
 trace, logs split by attempt, and the job's data, which you can edit or duplicate into a new job.
+The Schedulers page lists every job scheduler on the connection, filterable by queue.
 
 ## Run it
 

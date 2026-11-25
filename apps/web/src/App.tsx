@@ -1,4 +1,16 @@
-import { Check, ChevronDown, ChevronRight, Database, Layers, Moon, Plus, Search, Settings, Sun } from 'lucide-react'
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  Database,
+  Layers,
+  Moon,
+  Plus,
+  Search,
+  Settings,
+  Sun,
+} from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { ConnectionInfo, ConnectionsResponse, QueueListResponse, QueueSummary } from '@bullship/shared'
 import { formatCount, usePolled } from './api.ts'
@@ -10,8 +22,9 @@ import { Dot, openPalette } from './components.tsx'
 import { HomePage } from './HomePage.tsx'
 import { JobPage } from './JobPage.tsx'
 import { QueuePage } from './QueuePage.tsx'
+import { SchedulersPage } from './SchedulersPage.tsx'
 import { usePins } from './pins.ts'
-import { homeHref, queueHref, settingsHref, useRoute, type Route } from './router.ts'
+import { homeHref, queueHref, schedulersHref, settingsHref, useRoute, type Route } from './router.ts'
 import { Logo } from './Logo.tsx'
 import { SettingsPage } from './SettingsPage.tsx'
 
@@ -79,6 +92,8 @@ export function App() {
                     : undefined
             }
           />
+        ) : route.view === 'schedulers' ? (
+          <SchedulersPage conn={conn} connName={current?.name ?? conn} params={route.params} />
         ) : route.view === 'queue' ? (
           <QueuePage
             key={route.queue}
@@ -118,7 +133,7 @@ export function App() {
         currentQueue={
           route.view === 'home'
             ? (route.params.get('sel') ?? undefined)
-            : route.view === 'settings'
+            : route.view === 'settings' || route.view === 'schedulers'
               ? undefined
               : route.queue
         }
@@ -244,6 +259,12 @@ function Sidebar({
           Queues
           <span className="count">{data ? formatCount(data.total) : ''}</span>
         </a>
+        {conn && (
+          <a href={schedulersHref(conn)} aria-current={route.view === 'schedulers' ? 'page' : undefined}>
+            <Clock size={15} aria-hidden="true" />
+            Schedulers
+          </a>
+        )}
       </div>
       {conn && data && !many && (
         <div className="nav queue-list">

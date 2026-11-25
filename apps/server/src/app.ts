@@ -373,6 +373,7 @@ export function createApi(pool: RedisPool, service: QueueService, store: Connect
 
   api.route('/c/:conn/queues', q)
 
+  api.get('/c/:conn/schedulers', async (c) => c.json(await service.allSchedulers(c.req.param('conn'))))
   api.get('/c/:conn/queue-names', async (c) => c.json(await service.listNames(c.req.param('conn'))))
   api.get('/c/:conn/settings/grouping', (c) => {
     service.assertConnection(c.req.param('conn'))

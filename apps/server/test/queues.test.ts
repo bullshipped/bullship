@@ -335,6 +335,14 @@ describe('schedulers tab', () => {
       assert.deepEqual(sweep.runs, [
         { id: 'repeat:sweep:1000', failed: true, at: 5900, duration: 900, reason: 'SMTPError: 421 busy' },
       ])
+      // The Schedulers page lists it with its queue, and reads only queues that have schedulers.
+      service.forgetQueues('t')
+      const all = await service.allSchedulers('t')
+      assert.deepEqual(
+        all.schedulers.filter((s) => s.id === 'sweep').map((s) => [s.queue, s.runs.length]),
+        [[name, 1]]
+      )
+      assert.ok(all.schedulers.every((s) => s.queue))
     } finally {
       await queue.close()
     }

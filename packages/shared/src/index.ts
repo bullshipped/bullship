@@ -381,6 +381,8 @@ export interface SchedulerRun {
 export interface SchedulerRow {
   /** The scheduler id given to upsertJobScheduler. */
   id: string
+  /** The queue it belongs to; set on the connection-wide Schedulers page. */
+  queue?: string
   /** The job name it adds. */
   name: string
   pattern?: string

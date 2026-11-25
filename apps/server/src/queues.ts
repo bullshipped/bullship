@@ -1322,6 +1322,26 @@ export class QueueService {
     return { now, schedulers, scanned: LIMITS.schedulerRunScan }
   }
 
+  /**
+   * The Schedulers page: every queue's schedulers on one connection. One pipelined ZCARD per queue
+   * finds the queues that have any, then each is read like the queue tab, a few at a time.
+   */
+  async allSchedulers(connectionId: string): Promise<SchedulersResponse> {
+    const redis = await this.pool.get(connectionId)
+    const { names } = await this.discover(connectionId)
+    const pipeline = redis.pipeline()
+    for (const name of names) pipeline.zcard(`${this.queueKey(connectionId, name)}repeat`)
+    const counts = (await pipeline.exec()) ?? []
+    const withAny = names.filter((_, i) => Number(counts[i]?.[1]) > 0)
+    const schedulers: SchedulersResponse['schedulers'] = []
+    for (let i = 0; i < withAny.length; i += 8) {
+      const batch = withAny.slice(i, i + 8)
+      const results = await Promise.all(batch.map((name) => this.schedulers(connectionId, name)))
+      results.forEach((r, j) => schedulers.push(...r.schedulers.map((s) => ({ ...s, queue: batch[j] }))))
+    }
+    return { now: Date.now(), schedulers, scanned: LIMITS.schedulerRunScan }
+  }
+
   /** Run now: adds one job from the scheduler's template, leaving the schedule as it is. */
   async runScheduler(connectionId: string, queue: string, id: string): Promise<string | undefined> {
     return this.mutate(connectionId, queue, async (q) => {

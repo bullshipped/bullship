@@ -11,7 +11,7 @@ const MIN = 60_000
 /** A failure rate at or above this is shown in red, and marks a minute as failing. */
 const FAILING_RATE = 0.05
 
-const hhmm = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+const hhmm = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
 const plural = (n: number, word: string) => `${formatCount(n)} ${word}${n === 1 ? '' : 's'}`
 const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0)
 const Mono = ({ children }: { children: ReactNode }) => <span className="mono">{children}</span>

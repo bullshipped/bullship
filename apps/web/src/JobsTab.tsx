@@ -1,0 +1,688 @@
+// The queue page's Jobs tab: state tabs, bulk actions, filters, the jobs table with selection,
+// and live updates. Everything that changes what the table shows lives in the URL
+// (?tab=&sort=&dir=&start=&q= plus the filters in jobFilters.ts).
+//
+// Live updates never move rows under the reader: the table shows a snapshot, and each poll only
+// refreshes the rows already in it and counts the jobs that arrived since (`fresh`, counted in
+// Redis for the current tab and filters). New jobs come in when the reader clicks the pill, or
+// on their own with Auto-update, except while the pointer is on the table or jobs are selected.
+// When rows are inserted above the reader, the first visible row keeps its screen position.
+import { ArrowUp, ChevronLeft, ChevronRight, ListFilter, Search, X } from 'lucide-react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import type { JobListResponse, JobSort, JobState, JobSummary, JobTab, QueueDetail, SortDir } from '@bullship/shared'
+import { JOB_SORTS, JOB_TABS } from '@bullship/shared'
+import { api, formatCount, formatTime } from './api.ts'
+import { Dot, SortHeader } from './components.tsx'
+import { FilterChips, FilterPopover } from './JobFilters.tsx'
+import { activeFields, filterBody, filterQuery, formatMs, hhmm, readFilters, type FilterField } from './jobFilters.ts'
+import { go, homeHref, isTyping, jobHref } from './router.ts'
+
+type Params = Record<string, string | number | undefined | null>
+type Ask = (o: { title: string; body: ReactNode; confirmLabel: string; typeToConfirm?: string; danger?: boolean }) => Promise<boolean>
+
+const PAGE_SIZE = 50
+/** The server caps a page at 100 rows; inserted jobs grow the first page up to that. */
+const MAX_PAGE = 100
+const POLL_MS = 3_000
+/** Height of the sticky top bar; rows above it are out of view. */
+const TOPBAR = 45
+const TINT_MS = 2_600
+const AUTO_KEY = 'bullship-auto-update'
+
+const TAB_LABEL: Record<JobTab, string> = { all: 'All', waiting: 'Waiting', active: 'Active', delayed: 'Delayed', completed: 'Completed', failed: 'Failed' }
+const FIRST_DIR: Record<JobSort, SortDir> = {
+  id: 'desc',
+  name: 'asc',
+  state: 'asc',
+  added: 'desc',
+  started: 'desc',
+  finished: 'desc',
+  duration: 'desc',
+  attempts: 'desc',
+  priority: 'desc',
+  error: 'asc',
+}
+const STATE_TONE: Partial<Record<JobState, 'danger' | 'success' | 'info'>> = { failed: 'danger', completed: 'success', active: 'info' }
+/** When a job enters each tab, for tinting the rows that arrived; Delayed and Completed have no pill. */
+const ARRIVED: Partial<Record<JobTab, (j: JobSummary) => number | undefined>> = {
+  all: (j) => j.timestamp,
+  waiting: (j) => j.timestamp,
+  active: (j) => j.processedOn,
+  failed: (j) => j.finishedOn,
+}
+
+/** 24-hour time today, or the date for older jobs. */
+function clock(ms?: number) {
+  if (!ms) return ''
+  const d = new Date(ms)
+  return d.toDateString() === new Date().toDateString() ? hhmm(ms) : d.toLocaleDateString([], { month: 'short', day: 'numeric' })
+}
+
+function useAutoUpdate(): [boolean, (on: boolean) => void] {
+  const [on, setOn] = useState(() => localStorage.getItem(AUTO_KEY) === '1')
+  return [
+    on,
+    (v) => {
+      localStorage.setItem(AUTO_KEY, v ? '1' : '0')
+      setOn(v)
+    },
+  ]
+}
+
+export function JobsTab(props: {
+  conn: string
+  queue: string
+  base: string
+  params: URLSearchParams
+  detail?: QueueDetail
+  set: (changes: Params, replace?: boolean) => void
+  reloadDetail: () => void
+  ask: Ask
+  setNote: (note: string) => void
+}) {
+  const { conn, queue, base, params, detail, set, ask } = props
+  const tab = (params.get('tab') as JobTab) in JOB_TABS ? (params.get('tab') as JobTab) : 'all'
+  const sortParam = params.get('sort') as JobSort | null
+  const sort = sortParam && (JOB_SORTS as readonly string[]).includes(sortParam) ? sortParam : null
+  const dir: SortDir = params.get('dir') === 'asc' ? 'asc' : params.get('dir') === 'desc' ? 'desc' : sort ? FIRST_DIR[sort] : 'desc'
+  const start = Math.max(0, Number(params.get('start')) || 0)
+  const q = params.get('q') ?? ''
+  const filters = readFilters(params)
+  const fq = filterQuery(filters, q)
+  const filtered = fq !== ''
+  const view = `${tab}|${sort}|${dir}|${start}|${fq}`
+  const pillTab = !!ARRIVED[tab] && start === 0
+
+  // The snapshot the table shows, and what the polls report about it.
+  const [rows, setRows] = useState<JobSummary[] | null>(null)
+  const [total, setTotal] = useState(0)
+  const [scanned, setScanned] = useState<number>()
+  const [sortNote, setSortNote] = useState<string>()
+  const [counts, setCounts] = useState<Record<JobTab, number> | null>(null)
+  const [since, setSince] = useState<number>()
+  const [fresh, setFresh] = useState(0)
+  const [pageSize, setPageSize] = useState(PAGE_SIZE)
+  const [error, setError] = useState<string>()
+  const [tick, setTick] = useState(0)
+  const [inserted, setInserted] = useState(false)
+  const loaded = useRef<string | null>(null)
+
+  const [selected, setSelected] = useState<Map<string, JobState>>(new Map())
+  const [hovering, setHovering] = useState(false)
+  const [auto, setAuto] = useAutoUpdate()
+  const [tinted, setTinted] = useState<Set<string>>(new Set())
+  const [above, setAbove] = useState(0)
+  const [cursor, setCursor] = useState(0)
+  const [popover, setPopover] = useState<{ field: FilterField | null } | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [searchInput, setSearchInput] = useState(q)
+  const tableRef = useRef<HTMLTableElement>(null)
+  const searchRef = useRef<HTMLInputElement>(null)
+  const anchor = useRef<{ id: string; top: number } | null>(null)
+
+  const tabCount = (t: JobTab) => (detail ? JOB_TABS[t].reduce((n, s) => n + detail.counts[s], 0) : undefined)
+  const countsNow = () => (detail ? (Object.fromEntries(Object.keys(JOB_TABS).map((t) => [t, tabCount(t as JobTab)!])) as Record<JobTab, number>) : null)
+
+  // A new view starts from scratch; changing tab or filters also drops the selection.
+  useEffect(() => {
+    loaded.current = null
+    setRows(null)
+    setSince(undefined)
+    setFresh(0)
+    setPageSize(PAGE_SIZE)
+    setInserted(false)
+    setAbove(0)
+    setCursor(0)
+  }, [view])
+  useEffect(() => setSelected(new Map()), [tab, fq])
+  useEffect(() => {
+    if (searchInput === q) return
+    const t = setTimeout(() => set({ q: searchInput, start: undefined }), 250)
+    return () => clearTimeout(t)
+  }, [searchInput])
+
+  const listPath = (size: number, withSince: boolean) =>
+    `${base}/jobs?tab=${tab}&pageSize=${size}&start=${start}${sort ? `&sort=${sort}&dir=${dir}` : ''}${fq}${withSince && since ? `&since=${since}` : ''}`
+
+  const onData = useRef<(res: JobListResponse, forView: string) => void>(() => {})
+  onData.current = (res, forView) => {
+    if (forView !== view) return
+    if (loaded.current !== view) {
+      loaded.current = view
+      setRows(res.jobs)
+      setTotal(res.total)
+      setScanned(res.scanned)
+      setSortNote(res.sortNote)
+      setSince(res.now)
+      setCounts(countsNow())
+      return
+    }
+    // Same view: refresh the rows on screen in place, and count arrivals. Nothing moves.
+    const byId = new Map(res.jobs.map((j) => [j.id, j]))
+    setRows((prev) => prev && prev.map((r) => byId.get(r.id) ?? r))
+    setFresh(res.fresh ?? 0)
+  }
+
+  const path = listPath(pageSize, true)
+  useEffect(() => {
+    const controller = new AbortController()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let stopped = false
+    const forView = view
+    const load = async () => {
+      if (document.visibilityState === 'visible') {
+        try {
+          const res = await api<JobListResponse>(path, { signal: controller.signal })
+          if (!stopped) {
+            onData.current(res, forView)
+            setError(undefined)
+          }
+        } catch (e) {
+          if (!stopped && !controller.signal.aborted) setError((e as Error).message)
+        }
+      }
+      if (!stopped) timer = setTimeout(load, POLL_MS)
+    }
+    load()
+    return () => {
+      stopped = true
+      controller.abort()
+      clearTimeout(timer)
+    }
+  }, [path, tick])
+
+  /** Reloads the view from scratch, after an action changed jobs. */
+  const refresh = () => {
+    loaded.current = null
+    setTick((t) => t + 1)
+    props.reloadDetail()
+  }
+
+  /** Brings in the jobs that arrived, where the current sort puts them. */
+  const applying = useRef(false)
+  const insert = async () => {
+    if (applying.current || !rows) return
+    applying.current = true
+    try {
+      const size = Math.min(MAX_PAGE, Math.max(PAGE_SIZE, rows.length + fresh))
+      const res = await api<JobListResponse>(listPath(size, false))
+      const old = new Set(rows.map((r) => r.id))
+      const arrived = ARRIVED[tab]
+      const added = res.jobs.filter((j) => !old.has(j.id) && (arrived?.(j) ?? 0) > (since ?? 0)).map((j) => j.id)
+      captureAnchor()
+      const table = tableRef.current?.getBoundingClientRect()
+      if (table && table.top < TOPBAR) setAbove((n) => n + added.length)
+      setRows(res.jobs)
+      setTotal(res.total)
+      setScanned(res.scanned)
+      setPageSize(size)
+      setSince(res.now)
+      setFresh(0)
+      setCounts(countsNow())
+      setInserted(true)
+      if (added.length) {
+        setTinted((t) => new Set([...t, ...added]))
+        setTimeout(() => setTinted((t) => new Set([...t].filter((id) => !added.includes(id)))), TINT_MS)
+      }
+    } finally {
+      applying.current = false
+    }
+  }
+
+  // Scroll anchoring: while the table's top is scrolled away, the first visible row stays put.
+  const captureAnchor = () => {
+    anchor.current = null
+    const table = tableRef.current
+    if (!table || table.getBoundingClientRect().top >= TOPBAR) return
+    const headBottom = Math.max(TOPBAR, table.tHead?.getBoundingClientRect().bottom ?? TOPBAR)
+    for (const tr of table.tBodies[0]?.rows ?? []) {
+      const r = tr.getBoundingClientRect()
+      if (r.bottom > headBottom) {
+        anchor.current = { id: tr.dataset.id!, top: r.top }
+        return
+      }
+    }
+  }
+  useLayoutEffect(() => {
+    const a = anchor.current
+    anchor.current = null
+    if (!a) return
+    const tr = tableRef.current?.querySelector<HTMLElement>(`tr[data-id="${CSS.escape(a.id)}"]`)
+    if (tr) window.scrollBy(0, tr.getBoundingClientRect().top - a.top)
+  }, [rows])
+  useEffect(() => {
+    if (!above) return
+    const onScroll = () => {
+      if ((tableRef.current?.getBoundingClientRect().top ?? 0) >= TOPBAR - 1) setAbove(0)
+    }
+    window.addEventListener('scroll', onScroll, { passive: true })
+    return () => window.removeEventListener('scroll', onScroll)
+  }, [above])
+
+  const held = hovering || selected.size > 0
+  useEffect(() => {
+    if (auto && pillTab && fresh > 0 && !held) insert()
+  }, [auto, fresh, held, pillTab])
+
+  const jobs = rows ?? []
+  const showState = tab === 'all'
+  const showStarted = tab !== 'waiting' && tab !== 'delayed'
+  const showError = tab === 'all' || tab === 'failed'
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (isTyping(e) || e.metaKey || e.ctrlKey || e.altKey || document.querySelector('.overlay')) return
+      if (e.key === '/') searchRef.current?.focus()
+      else if (e.key === 'f' || e.key === 'F') {
+        // Bring the Filter button out from under the top bar, so the popover opens under it.
+        const top = document.querySelector('.filter-btn')?.getBoundingClientRect().top ?? TOPBAR
+        if (top < TOPBAR + 8) window.scrollBy({ top: top - TOPBAR - 16, behavior: 'instant' })
+        setPopover({ field: null })
+      }
+      else if (popover) return
+      else if (e.key === 'j' || e.key === 'ArrowDown') setCursor((c) => Math.min(jobs.length - 1, c + 1))
+      else if (e.key === 'k' || e.key === 'ArrowUp') setCursor((c) => Math.max(0, c - 1))
+      else if (e.key === 'Enter' && jobs[cursor]) go(jobHref(conn, queue, jobs[cursor].id))
+      else if (e.key === 'Escape') {
+        if (selected.size) setSelected(new Map())
+        else go(homeHref(conn, { sel: queue }))
+      } else return
+      e.preventDefault()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [jobs, cursor, conn, queue, popover, selected])
+
+  const run = async (fn: () => Promise<string>) => {
+    setBusy(true)
+    try {
+      props.setNote(await fn())
+      refresh()
+    } catch (e) {
+      props.setNote((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  const postJson = <T,>(p: string, body: unknown) => api<T>(p, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+
+  // Bulk actions for the current state tab, labelled with how many jobs they change.
+  const shownCounts = counts ?? countsNow()
+  const n = filtered ? total : (shownCounts?.[tab] ?? 0)
+  const nText = formatCount(n)
+  const capped = n > 1000 ? ' Bulk actions change up to 1,000 jobs at a time.' : ''
+  const onMatching = (action: 'retry' | 'promote' | 'remove', verb: string) =>
+    run(async () => {
+      const res = await postJson<{ done: number; skipped: string[] }>(`${base}/jobs-bulk/${action}`, { tab, filter: filterBody(filters, q) })
+      return `${verb} ${formatCount(res.done)} jobs.${res.skipped.length ? ` ${formatCount(res.skipped.length)} changed state first and were skipped.` : ''}`
+    })
+  const onState = (action: 'retry' | 'promote' | 'clean' | 'drain', state: string, verb: string) =>
+    run(async () => {
+      const res = await api<{ removed?: number | null }>(`${base}/bulk/${action}?state=${state}`, { method: 'POST' })
+      return res.removed != null ? `Deleted ${formatCount(res.removed)} jobs.` : `${verb} ${nText} jobs.`
+    })
+  const retry = () =>
+    ask({ title: `Retry ${nText} failed jobs?`, body: <p>Moves them back to waiting.{capped}</p>, confirmLabel: `Retry ${nText}` }).then(
+      (ok) => void (ok && (filtered ? onMatching('retry', 'Retried') : onState('retry', 'failed', 'Retried')))
+    )
+  const promote = () =>
+    ask({ title: `Promote ${nText} delayed jobs?`, body: <p>Moves them to waiting now instead of at their scheduled time.{capped}</p>, confirmLabel: `Promote ${nText}` }).then(
+      (ok) => void (ok && (filtered ? onMatching('promote', 'Promoted') : onState('promote', 'delayed', 'Promoted')))
+    )
+  const destroy = (what: string, action: 'clean' | 'drain', state: string, label: string) =>
+    ask({
+      title: `${label} ${what}?`,
+      body: <p>Permanently deletes {action === 'drain' ? `every waiting job in ${queue}` : `up to 1,000 of ${nText} ${state} jobs`}. This cannot be undone.</p>,
+      confirmLabel: label,
+      typeToConfirm: queue,
+      danger: true,
+    }).then((ok) => void (ok && (filtered ? onMatching('remove', 'Deleted') : onState(action, state, 'Deleted'))))
+  const bulkButtons: ReactNode = n === 0 ? null : tab === 'failed' ? (
+    <>
+      <button type="button" disabled={busy} onClick={retry}>
+        Retry {nText}
+      </button>
+      <button type="button" className="danger-ghost" disabled={busy} onClick={() => destroy(`${nText} failed jobs`, 'clean', 'failed', `Delete ${nText}`)}>
+        Delete {nText}…
+      </button>
+    </>
+  ) : tab === 'delayed' ? (
+    <button type="button" disabled={busy} onClick={promote}>
+      Promote {nText}
+    </button>
+  ) : tab === 'waiting' ? (
+    <button type="button" className="danger-ghost" disabled={busy} onClick={() => destroy(filtered ? `${nText} waiting jobs` : `the ${nText} waiting jobs`, 'drain', 'waiting', filtered ? `Delete ${nText}` : `Drain ${nText}`)}>
+      {filtered ? `Delete ${nText}…` : `Drain ${nText}…`}
+    </button>
+  ) : tab === 'completed' ? (
+    <button type="button" className="danger-ghost" disabled={busy} onClick={() => destroy(`${nText} completed jobs`, 'clean', 'completed', filtered ? `Delete ${nText}` : 'Clean')}>
+      {filtered ? `Delete ${nText}…` : 'Clean…'}
+    </button>
+  ) : null
+
+  // Selection: only the actions every selected job allows.
+  const states = [...selected.values()]
+  const anyActive = states.includes('active')
+  const canRetry = states.length > 0 && states.every((s) => s === 'failed' || s === 'completed')
+  const canPromote = states.length > 0 && states.every((s) => s === 'delayed')
+  const onSelected = (action: 'retry' | 'promote' | 'remove', verb: string) =>
+    run(async () => {
+      const res = await postJson<{ done: number; skipped: string[] }>(`${base}/jobs-bulk/${action}`, { ids: [...selected.keys()] })
+      setSelected(new Map())
+      return `${verb} ${formatCount(res.done)} jobs.${res.skipped.length ? ` ${formatCount(res.skipped.length)} changed state first and were skipped.` : ''}`
+    })
+  const toggle = (j: JobSummary) =>
+    setSelected((s) => {
+      const next = new Map(s)
+      if (next.has(j.id)) next.delete(j.id)
+      else next.set(j.id, j.state)
+      return next
+    })
+  const allSelected = jobs.length > 0 && jobs.every((j) => selected.has(j.id))
+  const someSelected = jobs.some((j) => selected.has(j.id))
+
+  const noun = filtered ? 'matching jobs' : tab === 'all' ? 'jobs' : `${tab} jobs`
+  const freshLabel = `${formatCount(fresh)} new ${filtered ? 'matching ' : ''}job${fresh === 1 ? '' : 's'}${!inserted && !filtered ? ' since you opened this' : ''}`
+  const filterCount = activeFields(filters).length
+
+  return (
+    <>
+      <div className="toolbar jobs-bar">
+        <div className="tabs" role="tablist" aria-label="Job states">
+          {(Object.keys(JOB_TABS) as JobTab[]).map((t) => {
+            const c = shownCounts?.[t]
+            return (
+              <button
+                key={t}
+                role="tab"
+                aria-selected={t === tab}
+                title={t === 'completed' ? 'Completed jobs Redis still keeps; BullMQ deletes older ones per removeOnComplete' : undefined}
+                onClick={() => set({ tab: t === 'all' ? undefined : t, start: undefined }, false)}
+              >
+                {TAB_LABEL[t]} <span className={t === 'failed' && c ? 'count danger-text' : 'count'}>{c !== undefined ? formatCount(c) : ''}</span>
+              </button>
+            )
+          })}
+        </div>
+        <span className="spacer" />
+        {bulkButtons}
+        <div className="filter-wrap">
+          <button type="button" className={filterCount ? 'filter-btn on' : 'filter-btn'} aria-expanded={!!popover} aria-keyshortcuts="F" onClick={() => setPopover(popover ? null : { field: null })}>
+            <ListFilter size={14} aria-hidden="true" />
+            Filter
+            {filterCount > 0 && <span className="filter-count">{filterCount}</span>}
+          </button>
+          {popover && (
+            <FilterPopover
+              base={base}
+              tab={tab}
+              filters={filters}
+              field={popover.field}
+              onApply={(p) => set({ ...p, start: undefined })}
+              onClose={() => setPopover(null)}
+            />
+          )}
+        </div>
+        <label className="search-input">
+          <Search size={14} aria-hidden="true" />
+          <input ref={searchRef} placeholder="Search job ID or name" aria-label="Search jobs by ID or name" aria-keyshortcuts="/" value={searchInput} onChange={(e) => setSearchInput(e.target.value)} />
+          <kbd aria-hidden="true">/</kbd>
+        </label>
+      </div>
+      <FilterChips
+        base={base}
+        filters={filters}
+        failed={detail?.counts.failed ?? 0}
+        matched={rows ? total : undefined}
+        scanned={scanned}
+        onEdit={(field) => setPopover({ field })}
+        onApply={(p) => set({ ...p, start: undefined })}
+      />
+      {error && <div className="error">{error}</div>}
+      {sortNote && <p className="caption">{sortNote}</p>}
+
+      {pillTab && (auto || fresh > 0) && (
+        <div className="nj-slot">
+          {auto ? (
+            <div className="nj-pill live" role="status">
+              <span className={held && fresh > 0 ? 'nj-dot held' : 'nj-dot'} aria-hidden="true" />
+              {held && fresh > 0 ? (
+                <span>
+                  <b>{formatCount(fresh)}</b> new job{fresh === 1 ? '' : 's'} held while {hovering ? 'your pointer is on the list' : 'jobs are selected'}
+                </span>
+              ) : (
+                <span>Live. New jobs appear at the top as they arrive.</span>
+              )}
+              <button type="button" className="link" onClick={() => (setAuto(false), setAbove(0))}>
+                Turn off
+              </button>
+            </div>
+          ) : (
+            <div className="nj-pill">
+              <button type="button" className="nj-main" onClick={insert}>
+                <ArrowUp size={13} aria-hidden="true" />
+                {freshLabel}
+              </button>
+              <span className="nj-auto">
+                <button type="button" role="switch" aria-checked={false} aria-label="Auto-update" className="mini-switch" onClick={() => setAuto(true)}>
+                  <span />
+                </button>
+                Auto-update
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+      {auto && above > 0 && (
+        <button
+          type="button"
+          className="above-chip"
+          onClick={() => {
+            const top = tableRef.current?.getBoundingClientRect().top ?? 0
+            window.scrollTo({ top: window.scrollY + top - TOPBAR - 60, behavior: 'instant' })
+            setAbove(0)
+          }}
+        >
+          <ArrowUp size={13} aria-hidden="true" />
+          {formatCount(above)} new job{above === 1 ? '' : 's'} above
+        </button>
+      )}
+
+      <table ref={tableRef} className="table jobs" onPointerEnter={() => setHovering(true)} onPointerLeave={() => setHovering(false)}>
+        <thead>
+          <tr>
+            <th className="check">
+              <input
+                type="checkbox"
+                aria-label="Select every job on this page"
+                checked={allSelected}
+                ref={(el) => {
+                  if (el) el.indeterminate = someSelected && !allSelected
+                }}
+                onChange={() =>
+                  setSelected((s) => {
+                    const next = new Map(s)
+                    if (allSelected) for (const j of jobs) next.delete(j.id)
+                    else for (const j of jobs) next.set(j.id, j.state)
+                    return next
+                  })
+                }
+              />
+            </th>
+            {(
+              [
+                ['id', 'Job'],
+                ['name', 'Name'],
+                showState && ['state', 'State'],
+                ['added', 'Added'],
+                showStarted && ['started', 'Started'],
+                ['finished', 'Finished'],
+                ['duration', 'Duration', true],
+                ['attempts', 'Attempts', true],
+                ['priority', 'Priority', true],
+                showError && ['error', 'Error'],
+              ].filter(Boolean) as Array<[JobSort, string, boolean?]>
+            ).map(([column, label, numeric]) => (
+              <th key={column} className={numeric ? 'num' : undefined}>
+                <SortHeader
+                  column={column}
+                  label={label}
+                  numeric={numeric}
+                  sort={sort}
+                  dir={dir}
+                  firstDir={FIRST_DIR[column]}
+                  onSort={(c, d) => set({ sort: c, dir: d, start: undefined })}
+                  title="Jobs without a value stay at the end in either direction"
+                />
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {jobs.map((j, i) => (
+            <JobRow
+              key={j.id}
+              j={j}
+              href={jobHref(conn, queue, j.id)}
+              cursor={i === cursor}
+              selected={selected.has(j.id)}
+              tinted={tinted.has(j.id)}
+              showState={showState}
+              showStarted={showStarted}
+              showError={showError}
+              onToggle={() => toggle(j)}
+            />
+          ))}
+          {jobs.length === 0 && (
+            <tr>
+              <td colSpan={11} className="caption">
+                {!rows ? 'Loading…' : filtered ? 'No jobs match.' : `No ${tab === 'all' ? '' : `${TAB_LABEL[tab].toLowerCase()} `}jobs.`}
+              </td>
+            </tr>
+          )}
+        </tbody>
+      </table>
+      {rows && total > 0 && (
+        <div className="pager">
+          <span className="caption">
+            {formatCount(start + 1)}–{formatCount(start + jobs.length)} of {formatCount(total)} {noun}
+          </span>
+          <span className="spacer" />
+          <button type="button" disabled={start === 0} onClick={() => set({ start: Math.max(0, start - PAGE_SIZE) || undefined }, false)}>
+            <ChevronLeft size={14} aria-hidden="true" />
+            Newer
+          </button>
+          <button type="button" disabled={start + jobs.length >= total} onClick={() => set({ start: start + jobs.length }, false)}>
+            Older
+            <ChevronRight size={14} aria-hidden="true" />
+          </button>
+        </div>
+      )}
+
+      {selected.size > 0 && (
+        <div className="sel-bar" role="toolbar" aria-label="Selected jobs">
+          <span>
+            <b>{formatCount(selected.size)}</b> selected
+          </span>
+          <span className="sel-div" aria-hidden="true" />
+          {canRetry && (
+            <button type="button" className="ghost sm" disabled={busy} onClick={() => onSelected('retry', 'Retried')}>
+              Retry
+            </button>
+          )}
+          {canPromote && (
+            <button type="button" className="ghost sm" disabled={busy} onClick={() => onSelected('promote', 'Promoted')}>
+              Promote
+            </button>
+          )}
+          {anyActive ? (
+            <span className="caption">Active jobs can't be changed</span>
+          ) : (
+            <button
+              type="button"
+              className="ghost sm danger-text"
+              disabled={busy}
+              onClick={() =>
+                ask({
+                  title: `Remove ${formatCount(selected.size)} jobs?`,
+                  body: <p>Deletes the selected jobs from {queue}. This cannot be undone.</p>,
+                  confirmLabel: 'Remove',
+                  danger: true,
+                }).then((ok) => void (ok && onSelected('remove', 'Removed')))
+              }
+            >
+              Remove
+            </button>
+          )}
+          <button type="button" className="icon-btn" aria-label="Clear selection" onClick={() => setSelected(new Map())}>
+            <X size={14} aria-hidden="true" />
+          </button>
+        </div>
+      )}
+    </>
+  )
+}
+
+function JobRow(props: {
+  j: JobSummary
+  href: string
+  cursor: boolean
+  selected: boolean
+  tinted: boolean
+  showState: boolean
+  showStarted: boolean
+  showError: boolean
+  onToggle: () => void
+}) {
+  const { j } = props
+  const ran = j.processedOn && j.finishedOn ? j.finishedOn - j.processedOn : undefined
+  const made = j.state === 'active' ? Math.max(1, j.attemptsMade) : j.attemptsMade
+  const retriedOk = j.state === 'completed' && j.attemptsMade > 1
+  const colon = j.failedReason?.indexOf(':') ?? -1
+  return (
+    <tr
+      data-id={j.id}
+      aria-selected={props.selected}
+      className={[props.cursor && 'cursor', props.tinted && 'arrived'].filter(Boolean).join(' ') || undefined}
+      onClick={() => go(props.href)}
+    >
+      <td className="check" onClick={(e) => (e.stopPropagation(), props.onToggle())}>
+        <input type="checkbox" aria-label={`Select job ${j.id}`} checked={props.selected} onChange={() => {}} onClick={(e) => (e.stopPropagation(), props.onToggle())} />
+      </td>
+      <td className="mono">
+        <Dot tone={STATE_TONE[j.state]} />
+        <a className="plain" href={props.href} onClick={(e) => e.stopPropagation()}>
+          #{j.id}
+        </a>
+      </td>
+      <td className="mono">{j.name}</td>
+      {props.showState && <td className={j.state === 'failed' ? 'danger-text' : 'muted'}>{j.state[0].toUpperCase() + j.state.slice(1)}</td>}
+      <td title={formatTime(j.timestamp)}>{clock(j.timestamp)}</td>
+      {props.showStarted && (
+        <td title={j.processedOn ? `Waited ${formatMs(j.processedOn - j.timestamp - (j.delay || 0))} in the queue` : undefined}>{clock(j.processedOn)}</td>
+      )}
+      <td title={formatTime(j.finishedOn)}>{clock(j.finishedOn)}</td>
+      <td className="num">
+        {ran !== undefined ? formatMs(ran) : j.state === 'active' && j.processedOn ? <span className="caption">running {formatMs(Date.now() - j.processedOn)}</span> : ''}
+      </td>
+      <td className={retriedOk ? 'num warn-text' : 'num'} title={retriedOk ? `Succeeded on attempt ${j.attemptsMade}` : undefined}>
+        {made ? `${made}${j.maxAttempts ? ` of ${j.maxAttempts}` : ''}` : ''}
+      </td>
+      <td className={j.priority ? 'num' : 'num zero'}>{j.priority}</td>
+      {props.showError && (
+        <td className="error-cell" title={j.state === 'failed' ? j.failedReason : undefined}>
+          {j.state === 'failed' && j.failedReason ? (
+            colon > 0 ? (
+              <>
+                <span className="err-class">{j.failedReason.slice(0, colon + 1)}</span>
+                {j.failedReason.slice(colon + 1)}
+              </>
+            ) : (
+              j.failedReason
+            )
+          ) : null}
+        </td>
+      )}
+    </tr>
+  )
+}

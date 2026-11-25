@@ -151,6 +151,54 @@ describe('queue page jobs', () => {
   })
 })
 
+describe('job filters', () => {
+  const queue = 'filters'
+  const t = 1_700_000_000_000
+  before(async () => {
+    // id, name, added, ran (ms), attempts made of 3, priority, error
+    const jobs: Array<[string, string, number, number, number, number, string]> = [
+      ['1', 'welcome', 0, 100, 3, 0, 'SMTPError: 421 for a@b.co'],
+      ['2', 'digest', 60_000, 6_000, 1, 2, 'SMTPError: 421 for c@d.co'],
+      ['3', 'welcome', 120_000, 200, 2, 5, 'TimeoutError: 30000 ms'],
+      ['4', 'receipt', 180_000, 9_000, 3, 0, 'SMTPError: 550 rejected'],
+    ]
+    for (const [id, name, added, ran, atm, priority, reason] of jobs) {
+      const at = t + added
+      await failedJob(queue, id, { name, timestamp: String(at), processedOn: String(at + 10), finishedOn: String(at + 10 + ran), atm: String(atm), priority: String(priority), opts: '{"attempts":3}', failedReason: reason }, at + 10 + ran)
+    }
+  })
+  const ids = async (filter: Record<string, unknown>) =>
+    (await service.jobs('t', queue, { tab: 'failed', dir: 'desc', start: 0, pageSize: 10, filter })).jobs.map((j) => j.id)
+
+  test('each field narrows the newest jobs inside Redis; errors match by signature, not text', async () => {
+    assert.deepEqual(await ids({ names: ['welcome', 'receipt'] }), ['4', '3', '1'])
+    assert.deepEqual(await ids({ att: 'exhausted' }), ['4', '1'])
+    assert.deepEqual(await ids({ att: 'retried' }), ['4', '3', '1'])
+    assert.deepEqual(await ids({ dmin: 5_000 }), ['4', '2'])
+    assert.deepEqual(await ids({ pmin: 1, pmax: 4 }), ['2'])
+    assert.deepEqual(await ids({ tf: 'timestamp', from: t + 60_000, to: t + 120_000 }), ['3', '2'])
+    // Emails and long numbers are masked, so both 421 errors share one signature.
+    assert.deepEqual(await ids({ err: 'SMTPError: 421 for <email>' }), ['2', '1'])
+    assert.deepEqual(await ids({ names: ['welcome'], att: 'exhausted' }), ['1'])
+  })
+
+  test('filters read only the newest jobs and say how many; fresh counts arrivals that match', async () => {
+    const cap = LIMITS.filterScan
+    LIMITS.filterScan = 2
+    try {
+      const res = await service.jobs('t', queue, { tab: 'failed', dir: 'desc', start: 0, pageSize: 10, filter: { names: ['welcome'] } })
+      assert.deepEqual([res.jobs.map((j) => j.id), res.total, res.scanned], [['3'], 1, 2])
+    } finally {
+      LIMITS.filterScan = cap
+    }
+    const fresh = async (filter: Record<string, unknown>) =>
+      (await service.jobs('t', queue, { tab: 'failed', dir: 'desc', start: 0, pageSize: 1, filter, since: t + 60_000 })).fresh
+    // Failed jobs arrive when they finish: 2, 3 and 4 finished after the minute mark.
+    assert.equal(await fresh({}), 3)
+    assert.equal(await fresh({ names: ['welcome'] }), 1)
+  })
+})
+
 describe('job attempts', () => {
   test('stack traces align with the newest failed attempts when older ones were dropped', async () => {
     await failedJob(

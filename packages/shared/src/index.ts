@@ -25,7 +25,7 @@ export const JOB_TABS = {
 } as const satisfies Record<string, readonly JobState[]>
 export type JobTab = keyof typeof JOB_TABS
 
-export const JOB_SORTS = ['id', 'name', 'state', 'added', 'finished', 'duration', 'attempts', 'priority'] as const
+export const JOB_SORTS = ['id', 'name', 'state', 'added', 'started', 'finished', 'duration', 'attempts', 'priority', 'error'] as const
 export type JobSort = (typeof JOB_SORTS)[number]
 export type SortDir = 'asc' | 'desc'
 
@@ -117,6 +117,9 @@ export interface ErrorGroup {
   signature: string
   count: number
   latestJobId: string
+  /** Earliest and latest finish time among the sampled jobs in the group. */
+  firstAt?: number
+  lastAt?: number
 }
 
 export interface QueueErrorsResponse {
@@ -180,7 +183,12 @@ export interface JobListResponse {
   sortNote?: string
   /** Present when the filter scans the tab in chunks: continue with ?cursor=nextCursor. */
   nextCursor?: number | null
+  /** With a filter: how many of the tab's newest jobs were read (filters read at most 5,000). */
   scanned?: number
+  /** Jobs that arrived in the tab after ?since= and match the filter; absent on tabs without the pill. */
+  fresh?: number
+  /** Server time of this response, the next ?since=. */
+  now: number
 }
 
 export interface JobSearchResponse {

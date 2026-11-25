@@ -28,7 +28,7 @@ import { JOB_STATES, JOB_TABS } from '@bullship/shared'
 import { SharedResults } from './cache.ts'
 import type { RedisPool } from './redis-pool.ts'
 import { DEFAULT_GROUPING, QUEUE_FILTER_MATCH, assignGroups, groupQueues, verdictOf, type GroupingSettings } from '@bullship/shared'
-import { ERROR_GROUPS, FILTER_JOBS, JOB_DETAIL, JOB_RUNS, QUEUE_BACKLOG, JOB_SUMMARIES, QUEUE_METRICS, SORT_JOBS } from './scripts.ts'
+import { ERROR_GROUPS, FILTER_JOBS, FRESH_JOBS, JOB_NAMES, JOB_DETAIL, JOB_RUNS, QUEUE_BACKLOG, JOB_SUMMARIES, QUEUE_METRICS, SORT_JOBS } from './scripts.ts'
 
 /** Hard limits that keep every request's memory bounded regardless of Redis size. */
 export const LIMITS = {
@@ -47,6 +47,10 @@ export const LIMITS = {
   maxEventScan: 20_000,
   /** Newest waiting jobs read to estimate how fast a stalled backlog grows. */
   backlogSample: 50,
+  /** Job filters BullMQ can't index read at most this many of a tab's newest jobs. */
+  filterScan: 5_000,
+  /** Newest jobs per state read to count new arrivals for the "N new jobs" pill. */
+  freshScan: 1_000,
 }
 
 const LIST_STATES = new Set<JobState>(['waiting', 'active', 'paused'])
@@ -70,6 +74,8 @@ type ScriptClient = Redis & {
   bsErrors(failedKey: string, prefix: string, sample: number, since?: number): Promise<unknown[]>
   bsBacklog(prefix: string, sample: number): Promise<number[]>
   bsSort(prefix: string, ...args: Array<string | number>): Promise<string[] | number[]>
+  bsFresh(prefix: string, ...args: Array<string | number>): Promise<number>
+  bsNames(prefix: string, ...args: Array<string | number>): Promise<Array<string | number>>
   bsRuns(eventsKey: string, jobId: string, start: string, end: string, maxScan: number): Promise<number[]>
 }
 
@@ -82,6 +88,8 @@ function scripts(client: Redis): ScriptClient {
     client.defineCommand('bsMetrics', { numberOfKeys: 4, lua: QUEUE_METRICS })
     client.defineCommand('bsErrors', { numberOfKeys: 2, lua: ERROR_GROUPS })
     client.defineCommand('bsSort', { numberOfKeys: 1, lua: SORT_JOBS })
+    client.defineCommand('bsFresh', { numberOfKeys: 1, lua: FRESH_JOBS })
+    client.defineCommand('bsNames', { numberOfKeys: 1, lua: JOB_NAMES })
     client.defineCommand('bsRuns', { numberOfKeys: 1, lua: JOB_RUNS })
     client.defineCommand('bsBacklog', { numberOfKeys: 1, lua: QUEUE_BACKLOG })
     withScripts.add(client)
@@ -337,8 +345,14 @@ export class QueueService {
     const base = this.queueKey(connectionId, queue)
     const row = (await redis.bsErrors(`${base}failed`, base, LIMITS.errorSample, ...(since ? [since] : []))) as Array<string | number>
     const groups: ErrorGroup[] = []
-    for (let i = 1; i < row.length; i += 3) {
-      groups.push({ signature: String(row[i]), count: Number(row[i + 1]), latestJobId: String(row[i + 2]) })
+    for (let i = 1; i < row.length; i += 5) {
+      groups.push({
+        signature: String(row[i]),
+        count: Number(row[i + 1]),
+        latestJobId: String(row[i + 2]),
+        firstAt: Number(row[i + 3]) || undefined,
+        lastAt: Number(row[i + 4]) || undefined,
+      })
     }
     groups.sort((a, b) => b.count - a.count)
     return { groups: groups.slice(0, 10), sampled: Number(row[0]) }
@@ -450,7 +464,7 @@ export class QueueService {
     const size = clamp(pageSize, 1, LIMITS.maxPageSize)
     const from = Math.max(0, start)
     const { ids, total } = await this.rangeIds(redis, base, state, from, from + size - 1)
-    return { jobs: await this.summarize(redis, base, ids, state), total, start: from, pageSize: size, sort: null }
+    return { jobs: await this.summarize(redis, base, ids, state), total, start: from, pageSize: size, sort: null, now: Date.now() }
   }
 
   private async stateTotals(redis: Redis, base: string, states: readonly JobState[]): Promise<number[]> {
@@ -538,34 +552,40 @@ export class QueueService {
 
   /**
    * The queue page's jobs: one tab (a set of states), optionally filtered and sorted.
-   * - Unsorted pages read only the requested range from Redis.
+   * - Unsorted, unfiltered pages read only the requested range from Redis.
    * - Sorts run inside Redis (SORT_JOBS) and send back one page of ids, for tabs of up to
    *   LIMITS.maxSortJobs jobs; larger tabs fall back to Redis order and say so in sortNote.
-   * - Filters without a sort, or on tabs too large to sort, scan in chunks (nextCursor).
+   * - Filters read the tab's newest LIMITS.filterScan jobs (BullMQ can't index job fields) and
+   *   report how many they read in `scanned`; filtered results are newest first unless sorted.
+   * - With `since`, `fresh` counts jobs that arrived in the tab after it and match the filter.
    */
   async jobs(
     connectionId: string,
     queue: string,
-    opts: { tab: JobTab; sort?: JobSort; dir: SortDir; start: number; pageSize: number; name?: string; data?: string; cursor?: number }
+    opts: { tab: JobTab; sort?: JobSort; dir: SortDir; start: number; pageSize: number; filter?: JobFilter; since?: number }
   ): Promise<JobListResponse> {
     const redis = await this.pool.get(connectionId)
     const base = this.queueKey(connectionId, queue)
     const states = JOB_TABS[opts.tab]
     const size = clamp(opts.pageSize, 1, LIMITS.maxPageSize)
     const from = Math.max(0, Math.floor(opts.start) || 0)
-    const name = (opts.name ?? '').toLowerCase()
-    const data = opts.data ?? ''
-    const filtering = !!(name || data)
+    const filter = opts.filter ?? {}
+    const filtering = Object.keys(filter).length > 0
+    const spec = JSON.stringify(filter)
+    const fresh = opts.since ? this.freshCount(redis, base, opts.tab, opts.since, spec) : undefined
+    const now = Date.now()
     let sortNote: string | undefined
 
-    if (opts.sort) {
-      const args: Array<string | number> = [SORT_FIELD[opts.sort], opts.dir, from, size, LIMITS.maxSortJobs, name, data]
+    if (opts.sort || filtering) {
+      const sort = opts.sort ?? 'added'
+      const dir = opts.sort ? opts.dir : 'desc'
+      const args: Array<string | number> = [SORT_FIELD[sort], dir, from, size, LIMITS.maxSortJobs, LIMITS.filterScan, spec]
       for (const state of states) args.push(state, STATE_KEY[state], LIST_STATES.has(state) ? 'l' : 'z')
       const row = (await scripts(redis).bsSort(base, ...args)) as Array<string | number>
       if (Number(row[0]) !== -1) {
         const stateOf = new Map<string, JobState>()
         const ids: string[] = []
-        for (let i = 1; i < row.length; i += 2) {
+        for (let i = 2; i < row.length; i += 2) {
           ids.push(String(row[i]))
           stateOf.set(String(row[i]), row[i + 1] as JobState)
         }
@@ -574,16 +594,15 @@ export class QueueService {
           total: Number(row[0]),
           start: from,
           pageSize: size,
-          sort: { by: opts.sort, dir: opts.dir },
+          sort: opts.sort ? { by: opts.sort, dir: opts.dir } : null,
+          scanned: filtering ? Number(row[1]) : undefined,
+          fresh: await fresh,
+          now,
         }
       }
       sortNote = `Sorting works on up to ${LIMITS.maxSortJobs.toLocaleString('en-US')} jobs; this tab has ${Number(row[1]).toLocaleString('en-US')}, so it is shown in queue order.`
     }
 
-    if (filtering) {
-      const res = await this.searchJobs(connectionId, queue, states, { name, data }, opts.cursor ?? 0, size)
-      return { jobs: res.jobs, total: res.total, start: opts.cursor ?? 0, pageSize: size, sort: null, sortNote, nextCursor: res.nextCursor, scanned: res.scanned }
-    }
     const { rows, total } = await this.concatenatedPage(redis, base, states, from, size)
     const stateOf = new Map(rows.map((r) => [r.id, r.state]))
     return {
@@ -593,7 +612,41 @@ export class QueueService {
       pageSize: size,
       sort: null,
       sortNote,
+      fresh: await fresh,
+      now,
     }
+  }
+
+  /** Jobs in the tab that arrived after `since` and match the filter; see FRESH_JOBS. */
+  private async freshCount(redis: Redis, base: string, tab: JobTab, since: number, spec: string): Promise<number | undefined> {
+    const field = FRESH_FIELD[tab]
+    if (!field) return undefined
+    const args: Array<string | number> = [field, since, LIMITS.freshScan, spec]
+    for (const state of JOB_TABS[tab]) args.push(STATE_KEY[state], LIST_STATES.has(state) ? 'l' : 'z', ORDERED_STATES.has(state) ? '1' : '0')
+    return Number(await scripts(redis).bsFresh(base, ...args))
+  }
+
+  /** Job names among the tab's newest jobs with their counts, most common first (at most 50). */
+  async jobNames(connectionId: string, queue: string, tab: JobTab): Promise<Array<{ name: string; count: number }>> {
+    const redis = await this.pool.get(connectionId)
+    const args: Array<string | number> = [LIMITS.filterScan]
+    for (const state of JOB_TABS[tab]) args.push(STATE_KEY[state], LIST_STATES.has(state) ? 'l' : 'z')
+    const row = await scripts(redis).bsNames(this.queueKey(connectionId, queue), ...args)
+    const out: Array<{ name: string; count: number }> = []
+    for (let i = 0; i < row.length; i += 2) out.push({ name: String(row[i]), count: Number(row[i + 1]) })
+    return out.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)).slice(0, 50)
+  }
+
+  /** Ids of up to LIMITS.maxBulk jobs in a tab that match a filter, for bulk actions on a filtered view. */
+  async matchingIds(connectionId: string, queue: string, tab: JobTab, filter: JobFilter): Promise<Array<{ id: string; state: JobState }>> {
+    const redis = await this.pool.get(connectionId)
+    const base = this.queueKey(connectionId, queue)
+    const args: Array<string | number> = ['timestamp', 'desc', 0, LIMITS.maxBulk, LIMITS.maxSortJobs, LIMITS.filterScan, JSON.stringify(filter)]
+    for (const state of JOB_TABS[tab]) args.push(state, STATE_KEY[state], LIST_STATES.has(state) ? 'l' : 'z')
+    const row = (await scripts(redis).bsSort(base, ...args)) as Array<string | number>
+    const out: Array<{ id: string; state: JobState }> = []
+    for (let i = 2; i < row.length; i += 2) out.push({ id: String(row[i]), state: row[i + 1] as JobState })
+    return out
   }
 
   private async jobState(redis: Redis, base: string, id: string): Promise<JobState | 'unknown'> {
@@ -813,13 +866,43 @@ const SORT_FIELD: Record<JobSort, string> = {
   name: 'name',
   state: 'state',
   added: 'timestamp',
+  started: 'processedOn',
   finished: 'finishedOn',
+  error: 'failedReason',
   duration: 'duration',
   attempts: 'atm',
   priority: 'priority',
 }
 
 const QUEUE_FILTER = QUEUE_FILTER_MATCH
+
+/** The time a job enters each tab, for the "N new jobs" pill; Delayed and Completed have no pill. */
+const FRESH_FIELD: Partial<Record<JobTab, 'timestamp' | 'processedOn' | 'finishedOn'>> = {
+  all: 'timestamp',
+  waiting: 'timestamp',
+  active: 'processedOn',
+  failed: 'finishedOn',
+}
+/** States whose list or set is newest first by a time no earlier than the job's add time. */
+const ORDERED_STATES = new Set<JobState>(['waiting', 'paused', 'active', 'completed', 'failed'])
+
+/**
+ * Job filter fields BullMQ can't index, matched inside Redis (see MATCH_LUA in scripts.ts).
+ * Times and durations are ms; q is the lowercase search box text, matching the id or name.
+ */
+export interface JobFilter {
+  q?: string
+  names?: string[]
+  tf?: 'timestamp' | 'processedOn' | 'finishedOn'
+  from?: number
+  to?: number
+  pmin?: number
+  pmax?: number
+  att?: 'retried' | 'exhausted'
+  dmin?: number
+  err?: string
+  data?: string
+}
 
 const QUEUE_SORT_VALUE: Record<QueueSort, (q: QueueSummary) => number | string | null> = {
   name: (q) => q.name,

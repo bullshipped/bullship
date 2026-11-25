@@ -246,58 +246,130 @@ end
 return {enabled, out[1][1], out[2][1], out[1][2], out[2][2], out[1][3], out[2][3], out[1][4], out[2][4]}
 `
 
+
+/** Lua: an error's first line with ids, emails and long numbers replaced, so similar errors group. */
+const SIGNATURE_LUA = `
+local function signature(reason)
+  local line = string.match(reason or '', '[^\\n]*') or ''
+  line = string.sub(line, 1, 300)
+  line = string.gsub(line, '[%w%._%%+%-]+@[%w%.%-]+%.%a+', '<email>')
+  line = string.gsub(line, '%x%x%x%x%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%x%x%x%x%x%x%x%x', '<uuid>')
+  line = string.gsub(line, '%d%d%d%d+', '<n>')
+  line = string.sub(line, 1, 160)
+  if line == '' then line = '(no reason)' end
+  return line
+end
+`
+
+/**
+ * Lua: the job filter. spec is decoded JSON (see JobFilter in queues.ts): q (lowercase, id or
+ * name), names (exact), tf/from/to (a time field between two ms values), pmin/pmax, att
+ * ('retried' or 'exhausted'), dmin (ms), err (error signature), data (text in the payload).
+ * Reads the job hash once with HMGET, and the payload only when asked to search it.
+ */
+const MATCH_LUA = `${SIGNATURE_LUA}
+local function prepare(spec)
+  if spec.names then
+    local set = {}
+    for _, n in ipairs(spec.names) do set[n] = true end
+    spec.nameSet = set
+  end
+  return spec
+end
+local function matches(jk, id, spec)
+  local f = redis.call('HMGET', jk, 'name', 'timestamp', 'processedOn', 'finishedOn', 'priority', 'atm', 'failedReason', 'opts')
+  local name = f[1]
+  if not name then return false end
+  if spec.q and not string.find(string.lower(name), spec.q, 1, true) and not string.find(string.lower(id), spec.q, 1, true) then return false end
+  if spec.nameSet and not spec.nameSet[name] then return false end
+  if spec.tf then
+    local v = tonumber(f[spec.tf == 'processedOn' and 3 or spec.tf == 'finishedOn' and 4 or 2] or '')
+    if not v or (spec.from and v < spec.from) or (spec.to and v > spec.to) then return false end
+  end
+  if spec.pmin or spec.pmax then
+    local p = tonumber(f[5] or '') or 0
+    if (spec.pmin and p < spec.pmin) or (spec.pmax and p > spec.pmax) then return false end
+  end
+  if spec.att then
+    local atm = tonumber(f[6] or '') or 0
+    if spec.att == 'retried' and atm < 2 then return false end
+    if spec.att == 'exhausted' then
+      local max = tonumber(string.match(f[8] or '', '"attempts"%s*:%s*(%d+)') or '') or 1
+      if atm < max then return false end
+    end
+  end
+  if spec.dmin then
+    local p, e = tonumber(f[3] or ''), tonumber(f[4] or '')
+    if not p or not e or e - p < spec.dmin then return false end
+  end
+  if spec.err and (not f[7] or signature(f[7]) ~= spec.err) then return false end
+  if spec.data then
+    local data = redis.call('HGET', jk, 'data')
+    if not data or not string.find(data, spec.data, 1, true) then return false end
+  end
+  return true
+end
+`
+
 /**
  * Sorts and filters the jobs of one or more states inside Redis and returns one page.
- * KEYS[1] queue key prefix. ARGV: field, dir, start, count, cap, name needle (lowercase),
- * data needle, then (state, key suffix, 'l' for list or 'z' for sorted set) triples.
- * Fields: id, name, state, timestamp, finishedOn, duration, atm, priority. Jobs without a value
- * (unfinished jobs for finishedOn and duration) sort last in both directions.
- * Returns {-1, total} when the states hold more than cap jobs, else {matched, id, state, ...}.
+ * KEYS[1] queue key prefix. ARGV: field, dir, start, count, cap, scan limit, filter spec (JSON,
+ * '{}' for none), then (state, key suffix, 'l' for list or 'z' for sorted set) triples.
+ * Fields: id, name, state, timestamp, processedOn, finishedOn, duration, atm, priority,
+ * failedReason. Jobs without a value sort last in both directions.
+ * Without a filter: returns {-1, total} when the states hold more than cap jobs. With a filter:
+ * reads only the newest `scan limit` jobs (by add time) and filters those.
+ * Returns {matched, scanned, id, state, ...}.
  */
-export const SORT_JOBS = `
+export const SORT_JOBS = `${MATCH_LUA}
 local base = KEYS[1]
 local field, desc = ARGV[1], ARGV[2] == 'desc'
-local start, count, cap = tonumber(ARGV[3]), tonumber(ARGV[4]), tonumber(ARGV[5])
-local nameNeedle, dataNeedle = ARGV[6], ARGV[7]
+local start, count, cap, limit = tonumber(ARGV[3]), tonumber(ARGV[4]), tonumber(ARGV[5]), tonumber(ARGV[6])
+local spec = prepare(cjson.decode(ARGV[7]))
+local filtering = next(spec) ~= nil
 local total = 0
 for i = 8, #ARGV, 3 do
   local key = base .. ARGV[i + 1]
   if ARGV[i + 2] == 'l' then total = total + redis.call('LLEN', key) else total = total + redis.call('ZCARD', key) end
 end
-if total > cap then return {-1, total} end
+if not filtering and total > cap then return {-1, total} end
 
-local rows = {}
+-- Candidates: every job, or with a filter the newest \`limit\` of each state, then the newest \`limit\` overall.
+local cand = {}
+local each = filtering and limit - 1 or -1
 for i = 8, #ARGV, 3 do
   local state, key = ARGV[i], base .. ARGV[i + 1]
   local ids
-  if ARGV[i + 2] == 'l' then ids = redis.call('LRANGE', key, 0, -1) else ids = redis.call('ZRANGE', key, 0, -1) end
+  if ARGV[i + 2] == 'l' then ids = redis.call('LRANGE', key, 0, each) else ids = redis.call('ZREVRANGE', key, 0, each) end
   for _, id in ipairs(ids) do
-    if string.sub(id, 1, 2) ~= '0:' then
-      local jk = base .. id
-      local keep = true
-      if nameNeedle ~= '' then
-        local name = redis.call('HGET', jk, 'name') or ''
-        keep = string.find(string.lower(name), nameNeedle, 1, true) ~= nil or string.find(string.lower(id), nameNeedle, 1, true) ~= nil
-      end
-      if keep and dataNeedle ~= '' then
-        local data = redis.call('HGET', jk, 'data')
-        keep = data ~= false and data ~= nil and string.find(data, dataNeedle, 1, true) ~= nil
-      end
-      if keep then
-        local v
-        if field == 'id' then v = tonumber(id) or id
-        elseif field == 'state' then v = state
-        elseif field == 'name' then v = string.lower(redis.call('HGET', jk, 'name') or '')
-        elseif field == 'duration' then
-          local f = redis.call('HMGET', jk, 'processedOn', 'finishedOn')
-          if f[1] and f[2] then v = tonumber(f[2]) - tonumber(f[1]) end
-        else
-          v = tonumber(redis.call('HGET', jk, field) or '')
-          if v == nil and (field == 'atm' or field == 'priority') then v = 0 end
-        end
-        rows[#rows + 1] = {v, id, state}
-      end
+    if string.sub(id, 1, 2) ~= '0:' then cand[#cand + 1] = {id, state} end
+  end
+end
+if filtering and #cand > limit then
+  for _, c in ipairs(cand) do c[3] = tonumber(redis.call('HGET', base .. c[1], 'timestamp') or '') or 0 end
+  table.sort(cand, function(a, b) return a[3] > b[3] end)
+  for i = #cand, limit + 1, -1 do cand[i] = nil end
+end
+
+local rows = {}
+for _, c in ipairs(cand) do
+  local id, state = c[1], c[2]
+  local jk = base .. id
+  if not filtering or matches(jk, id, spec) then
+    local v
+    if field == 'id' then v = tonumber(id) or id
+    elseif field == 'state' then v = state
+    elseif field == 'name' then v = string.lower(redis.call('HGET', jk, 'name') or '')
+    elseif field == 'failedReason' then
+      if state == 'failed' then v = redis.call('HGET', jk, 'failedReason') or nil end
+    elseif field == 'duration' then
+      local f = redis.call('HMGET', jk, 'processedOn', 'finishedOn')
+      if f[1] and f[2] then v = tonumber(f[2]) - tonumber(f[1]) end
+    else
+      v = tonumber(redis.call('HGET', jk, field) or '')
+      if v == nil and (field == 'atm' or field == 'priority') then v = 0 end
     end
+    rows[#rows + 1] = {v, id, state}
   end
 end
 
@@ -316,7 +388,7 @@ table.sort(rows, function(a, b)
   return a[2] < b[2]
 end)
 
-local out = {#rows}
+local out = {#rows, #cand}
 for i = start + 1, math.min(#rows, start + count) do
   out[#out + 1] = rows[i][2]
   out[#out + 1] = rows[i][3]
@@ -325,11 +397,40 @@ return out
 `
 
 /**
+ * Counts jobs that arrived in a tab since a time and match the filter, for the "N new jobs" pill.
+ * KEYS[1] queue key prefix. ARGV: field (timestamp, processedOn or finishedOn), after (ms),
+ * per-state cap, filter spec (JSON), then (key suffix, 'l' | 'z', ordered) triples. An ordered
+ * state lists newest first by a time that is never earlier than \`field\`, so the scan stops at
+ * the first job at or before \`after\`. Returns the count.
+ */
+export const FRESH_JOBS = `${MATCH_LUA}
+local base, field, after, cap = KEYS[1], ARGV[1], tonumber(ARGV[2]), tonumber(ARGV[3])
+local spec = prepare(cjson.decode(ARGV[4]))
+local filtering = next(spec) ~= nil
+local n = 0
+for i = 5, #ARGV, 3 do
+  local key, kind, ordered = base .. ARGV[i], ARGV[i + 1], ARGV[i + 2] == '1'
+  local ids
+  if kind == 'l' then ids = redis.call('LRANGE', key, 0, cap - 1) else ids = redis.call('ZREVRANGE', key, 0, cap - 1) end
+  for _, id in ipairs(ids) do
+    local jk = base .. id
+    local v = tonumber(redis.call('HGET', jk, field) or '')
+    if v and v > after then
+      if not filtering or matches(jk, id, spec) then n = n + 1 end
+    elseif ordered and (kind == 'l' or field ~= 'timestamp') then
+      break
+    end
+  end
+end
+return n
+`
+
+/**
  * Groups the newest ARGV[1] failed jobs by error signature inside Redis.
  * KEYS[1] failed zset, KEYS[2] queue key prefix.
- * Returns flat triples: signature, count, newest job id.
+ * Returns the number read, then per group: signature, count, newest job id, first and last finish time (ms).
  */
-export const ERROR_GROUPS = `
+export const ERROR_GROUPS = `${SIGNATURE_LUA}
 local ids
 if ARGV[2] and ARGV[2] ~= '' then
   -- Only jobs that failed since ARGV[2] (ms); the failed set is scored by finish time.
@@ -337,30 +438,53 @@ if ARGV[2] and ARGV[2] ~= '' then
 else
   ids = redis.call('ZREVRANGE', KEYS[1], 0, tonumber(ARGV[1]) - 1)
 end
-local counts = {}
-local latest = {}
-local order = {}
+local counts, latest, first, last, order = {}, {}, {}, {}, {}
 for _, id in ipairs(ids) do
-  local reason = redis.call('HGET', KEYS[2] .. id, 'failedReason') or ''
-  local line = string.match(reason, '[^\\n]*') or ''
-  line = string.sub(line, 1, 300)
-  line = string.gsub(line, '[%w%._%%+%-]+@[%w%.%-]+%.%a+', '<email>')
-  line = string.gsub(line, '%x%x%x%x%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%x%x%x%x%x%x%x%x', '<uuid>')
-  line = string.gsub(line, '%d%d%d%d+', '<n>')
-  line = string.sub(line, 1, 160)
-  if line == '' then line = '(no reason)' end
+  local f = redis.call('HMGET', KEYS[2] .. id, 'failedReason', 'finishedOn')
+  local line = signature(f[1])
+  local at = tonumber(f[2] or '') or 0
   if not counts[line] then
     counts[line] = 0
     latest[line] = id
+    first[line] = at
+    last[line] = at
     order[#order + 1] = line
   end
   counts[line] = counts[line] + 1
+  if at > 0 and (first[line] == 0 or at < first[line]) then first[line] = at end
+  if at > last[line] then last[line] = at end
 end
 local out = {#ids}
 for _, line in ipairs(order) do
   out[#out + 1] = line
   out[#out + 1] = counts[line]
   out[#out + 1] = latest[line]
+  out[#out + 1] = first[line]
+  out[#out + 1] = last[line]
 end
+return out
+`
+
+/**
+ * Counts job names among the newest ARGV[1] jobs of each state, for the Name filter.
+ * KEYS[1] queue key prefix; ARGV[2..] (key suffix, 'l' | 'z') pairs. Returns name, count pairs.
+ */
+export const JOB_NAMES = `
+local base, limit = KEYS[1], tonumber(ARGV[1])
+local counts, order = {}, {}
+for i = 2, #ARGV, 2 do
+  local key = base .. ARGV[i]
+  local ids
+  if ARGV[i + 1] == 'l' then ids = redis.call('LRANGE', key, 0, limit - 1) else ids = redis.call('ZREVRANGE', key, 0, limit - 1) end
+  for _, id in ipairs(ids) do
+    local name = redis.call('HGET', base .. id, 'name')
+    if name then
+      if not counts[name] then counts[name] = 0; order[#order + 1] = name end
+      counts[name] = counts[name] + 1
+    end
+  end
+end
+local out = {}
+for _, name in ipairs(order) do out[#out + 1] = name; out[#out + 1] = counts[name] end
 return out
 `

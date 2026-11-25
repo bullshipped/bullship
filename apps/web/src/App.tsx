@@ -10,6 +10,7 @@ import { JobPage } from './JobPage.tsx'
 import { QueuePage } from './QueuePage.tsx'
 import { usePins } from './pins.ts'
 import { homeHref, queueHref, settingsHref, useRoute, type Route } from './router.ts'
+import { Logo } from './Logo.tsx'
 import { SettingsPage } from './SettingsPage.tsx'
 
 const enc = encodeURIComponent
@@ -81,6 +82,12 @@ function Sidebar({ conn, current, connections, route }: { conn?: string; current
   return (
     <nav className="sidebar" aria-label="Main">
       <div className="side-top">
+        <a className="logo" href={conn ? homeHref(conn) : '#/'} aria-label="Bullship home">
+          <Logo />
+        </a>
+        <span className="logo-sep" aria-hidden="true">
+          /
+        </span>
         <ConnectionSwitcher conn={conn} current={current} connections={connections} />
         <button type="button" className="icon-btn tip" aria-label="Search" aria-keyshortcuts="Meta+K Control+K" data-tip="Search ⌘K" onClick={openPalette}>
           <Search size={15} aria-hidden="true" />

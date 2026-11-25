@@ -3,7 +3,7 @@ import type { Context } from 'hono'
 import type { ConnectionsResponse, HealthResponse, JobState, JobTab, NewConnection } from '@bullship/shared'
 import { JOB_SORTS, JOB_STATES, JOB_TABS, QUEUE_FILTERS, QUEUE_SORTS } from '@bullship/shared'
 import { ConnectionInputError, type ConnectionStore } from './connections.ts'
-import { LIMITS, NotFoundError, type QueueService } from './queues.ts'
+import { LIMITS, NotFoundError, type JobFilter, type QueueService } from './queues.ts'
 import { RedisUnavailableError, type RedisPool } from './redis-pool.ts'
 
 const RETRYABLE = new Set<JobState>(['failed', 'completed'])
@@ -90,9 +90,8 @@ export function createApi(pool: RedisPool, service: QueueService, store: Connect
           dir: oneOf(c.req.query('dir'), ['asc', 'desc'] as const, 'dir') ?? 'desc',
           start: num(c, 'start', 0),
           pageSize: num(c, 'pageSize', 50),
-          name: c.req.query('name') || undefined,
-          data: c.req.query('data') || undefined,
-          cursor: num(c, 'cursor', 0),
+          filter: jobFilter(c),
+          since: num(c, 'since', 0) || undefined,
         })
       )
     }
@@ -108,6 +107,10 @@ export function createApi(pool: RedisPool, service: QueueService, store: Connect
       await service.listJobs(c.req.param('conn')!, c.req.param('queue'), state, num(c, 'start', 0), num(c, 'pageSize', 25))
     )
   })
+
+  q.get('/:queue/job-names', async (c) =>
+    c.json(await service.jobNames(c.req.param('conn')!, c.req.param('queue'), oneOf(c.req.query('tab'), Object.keys(JOB_TABS) as JobTab[], 'tab') ?? 'all'))
+  )
 
   q.get('/:queue/jobs/:id', async (c) =>
     c.json(await service.jobDetail(c.req.param('conn')!, c.req.param('queue'), c.req.param('id')))
@@ -152,8 +155,51 @@ export function createApi(pool: RedisPool, service: QueueService, store: Connect
     return c.json({ ok: true })
   })
 
-  /** Bulk retry/promote are batched inside BullMQ's scripts; clean is capped per call. */
-  q.post('/:queue/bulk/:action{retry|promote|clean}', async (c) => {
+  /**
+   * Retry, promote or remove chosen jobs: body { ids } for a selection, or { tab, filter }
+   * (the same fields as the jobs list) for every matching job, up to LIMITS.maxBulk.
+   */
+  q.post('/:queue/jobs-bulk/:action{retry|promote|remove}', async (c) => {
+    const action = c.req.param('action')
+    const body = (await c.req.json().catch(() => ({}))) as { ids?: unknown; tab?: string; filter?: Record<string, string> }
+    let ids: string[]
+    if (Array.isArray(body.ids)) ids = body.ids.map(String).slice(0, LIMITS.maxBulk)
+    else {
+      const tab = oneOf(body.tab, Object.keys(JOB_TABS) as JobTab[], 'tab') ?? 'all'
+      const filter = jobFilterFrom((k) => body.filter?.[k])
+      if (!Object.keys(filter).length) throw new BadRequest('Give ids or a filter')
+      ids = (await service.matchingIds(c.req.param('conn')!, c.req.param('queue'), tab, filter)).map((j) => j.id)
+    }
+    let done = 0
+    const skipped: string[] = []
+    await service.mutate(c.req.param('conn')!, c.req.param('queue'), async (queue) => {
+      for (let i = 0; i < ids.length; i += 50) {
+        await Promise.all(
+          ids.slice(i, i + 50).map(async (id) => {
+            const job = await queue.getJob(id)
+            const state = job && (await job.getState())
+            try {
+              if (!job || state === 'active') throw new Error()
+              if (action === 'retry') {
+                if (state !== 'failed' && state !== 'completed') throw new Error()
+                await job.retry(state)
+              } else if (action === 'promote') {
+                if (state !== 'delayed') throw new Error()
+                await job.promote()
+              } else await job.remove()
+              done++
+            } catch {
+              skipped.push(id)
+            }
+          })
+        )
+      }
+    })
+    return c.json({ ok: true, done, skipped })
+  })
+
+  /** Bulk retry/promote are batched inside BullMQ's scripts; clean is capped per call; drain empties the wait list. */
+  q.post('/:queue/bulk/:action{retry|promote|clean|drain}', async (c) => {
     const state = parseState(c.req.query('state'))
     const action = c.req.param('action')
     const count = await service.mutate(c.req.param('conn')!, c.req.param('queue'), async (queue) => {
@@ -164,6 +210,10 @@ export function createApi(pool: RedisPool, service: QueueService, store: Connect
       }
       if (action === 'promote') {
         await queue.promoteJobs({ count: LIMITS.maxBulk })
+        return null
+      }
+      if (action === 'drain') {
+        await queue.drain()
         return null
       }
       const graceMs = num(c, 'graceMs', 0)
@@ -196,6 +246,44 @@ class BadRequest extends Error {}
 function list(c: Context, name: string): string[] {
   const value = c.req.query(name)
   return value ? value.split(',').map(decodeURIComponent).filter(Boolean) : []
+}
+
+/** The jobs list's filter from query parameters (see JobFilter); absent fields are left out. */
+function jobFilter(c: Context): JobFilter {
+  return jobFilterFrom((k) => c.req.query(k))
+}
+
+function jobFilterFrom(get: (key: string) => string | undefined): JobFilter {
+  const f: JobFilter = {}
+  const n = (key: string) => {
+    const v = get(key)
+    if (v === undefined || v === '') return undefined
+    const x = Number(v)
+    if (!Number.isFinite(x)) throw new BadRequest(`${key} must be a number`)
+    return x
+  }
+  const q = get('name')
+  if (q) f.q = q.toLowerCase()
+  const names = get('names')
+  if (names) f.names = names.split(',').map(decodeURIComponent).filter(Boolean)
+  const tf = oneOf(get('tf'), ['timestamp', 'processedOn', 'finishedOn'] as const, 'tf')
+  const from = n('from')
+  const to = n('to')
+  if (from !== undefined || to !== undefined) Object.assign(f, { tf: tf ?? 'timestamp', from, to })
+  const pmin = n('pmin')
+  const pmax = n('pmax')
+  if (pmin !== undefined) f.pmin = pmin
+  if (pmax !== undefined) f.pmax = pmax
+  const att = oneOf(get('att'), ['retried', 'exhausted'] as const, 'att')
+  if (att) f.att = att
+  const dmin = n('dmin')
+  if (dmin !== undefined) f.dmin = dmin
+  const err = get('err')
+  if (err) f.err = err
+  const data = get('data')
+  if (data) f.data = data
+  for (const k of ['from', 'to'] as const) if (f[k] === undefined) delete f[k]
+  return f
 }
 
 function num(c: Context, name: string, fallback: number): number {

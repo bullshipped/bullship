@@ -119,7 +119,7 @@ causes are in how it reads Redis, and they are still there:
 | Durabull (v1.49.0) | Bullship |
 | --- | --- |
 | A BullMQ `Queue`, with its own Redis connection, for every queue ever viewed, kept until the process exits | One Redis connection per configured Redis, shared by every request |
-| Job search loads every job in the state, payloads included, into memory | Search runs in Redis in chunks of 500, 5,000 per request, and returns matches with a cursor |
+| Job search loads every job in the state, payloads included, into memory | Search and filters run in Redis over at most 5,000 jobs per request and return one page |
 | Job lists send each job's full `data` to the browser | Lists send the payload's size; the payload is only read on the job page, capped at 256 KB per field |
 | Queue list and workers page each run their own `CLIENT LIST` per queue | One `CLIENT LIST` per connection, shared for 5 seconds |
 | Offline command queue grows while Redis is down | Offline queue off; commands fail fast while a down host backs off up to 60 s |
@@ -156,8 +156,10 @@ Bullship's heap stayed between 26 and 84 MB with no upward trend, RSS leveled of
 and it never held more than one Redis connection.
 
 Job sorting runs inside Redis and returns one page of ids, for tabs of up to 10,000 jobs; larger
-tabs are shown in queue order and say so. Filters scan in chunks of 500 and continue with
-"Load more", so neither ever loads a whole queue into the server.
+tabs are shown in queue order and say so. Job filters (name, time, priority, attempts, duration,
+error, payload text) match inside Redis over the tab's newest 5,000 jobs and say how many they
+read, so neither ever loads a whole queue into the server. The "N new jobs" count is a bounded
+Redis script too: it reads at most 1,000 of each state's newest jobs and stops at the first old one.
 
 ## Layout
 

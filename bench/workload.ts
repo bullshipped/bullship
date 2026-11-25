@@ -38,6 +38,8 @@ function fleet() {
   ]
 }
 
+const EMAIL_NAMES = ['welcome-email', 'password-reset', 'invoice-receipt', 'digest-weekly', 'trial-ending']
+
 for (const plan of plans) {
   const queue = new Queue(plan.name, { connection: conn() })
   await queue.waitUntilReady()
@@ -47,6 +49,8 @@ for (const plan of plans) {
       plan.name,
       async (job) => {
         await job.log(`start ${job.id}`)
+        // Real work takes a while, so durations and the Started column mean something.
+        await new Promise((r) => setTimeout(r, 50 + Math.random() * (job.name === 'digest-weekly' ? 2500 : 600)))
         if (Math.random() < plan.failRate) throw new Error(plan.err(job.data.i))
         return { ok: true }
       },
@@ -57,7 +61,11 @@ for (const plan of plans) {
   if (plan.perMin) {
     setInterval(() => {
       const n = i++
-      queue.add('job', { i: n, user: `user-${n}@example.com` }, { removeOnComplete: 500, removeOnFail: 2000, ...(plan.name === 'email.send' ? { attempts: 3, backoff: { type: 'exponential', delay: 1000 } } : {}) })
+      const email = plan.name === 'email.send'
+      const name = email ? EMAIL_NAMES[n % EMAIL_NAMES.length] : 'job'
+      // Some email jobs are prioritized or scheduled for later, so every tab and filter has something in it.
+      const extra = email ? { attempts: 3, backoff: { type: 'exponential', delay: 1000 }, ...(n % 9 === 0 && { priority: 1 + (n % 5) }), ...(n % 13 === 0 && { delay: 10 * 60_000 }) } : {}
+      queue.add(name, { i: n, user: `user-${n}@example.com` }, { removeOnComplete: 500, removeOnFail: 2000, ...extra })
     }, 60_000 / plan.perMin)
   }
 }

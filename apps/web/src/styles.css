@@ -407,7 +407,8 @@ a.btn.sm { height: 24px; padding: 0 8px; font-size: var(--text-sm); }
 .grp-name .mono { font-size: var(--text-sm); }
 .grp-att { font-size: var(--text-sm); font-weight: 400; }
 .warn-text { color: var(--pill-warning-fg); }
-.qrow.in-grp > :first-child { padding-left: 18px; }
+/* Lines a queue's dot up under its group's name: past the group's chevron (14px), its dot (8px) and two gaps. */
+.qrow.in-grp > :first-child { padding-left: calc(14px + 8px + 2 * var(--space-2)); }
 .search-input kbd { flex: none; }
 .group-hint a { margin-left: 2px; }
 .more-link { display: flex; align-items: center; gap: 6px; padding: 3px 8px; border-radius: var(--radius); color: var(--muted); font-size: var(--text-sm); }

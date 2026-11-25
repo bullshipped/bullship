@@ -685,3 +685,77 @@ button.wk-more { height: 22px; padding: 0 8px; border-radius: 6px; border: 1px s
 .person .row-end { display: flex; gap: 4px; }
 .dialog.pw-dialog { width: min(420px, 92vw); gap: var(--space-4); }
 .pw-dialog .pw input { width: 100%; height: 32px; }
+
+/* Schedulers tab */
+.schedulers { display: grid; gap: 16px; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.table.sched-table { table-layout: fixed; }
+.sched-table th, .sched-table td { white-space: normal; }
+.sched-table td { padding-top: 12px; padding-bottom: 12px; vertical-align: middle; }
+.sched-table tbody tr.sc-row { cursor: pointer; }
+.sc-axis { display: flex; justify-content: space-between; margin-top: 2px; font-size: 11px; color: var(--faint); }
+.sc-id { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
+.sc-id > div { min-width: 0; }
+.sc-chev { flex: none; margin-top: 3px; color: var(--muted); transition: transform 0.15s; }
+tr.sc-row.open .sc-chev { transform: rotate(90deg); }
+.one-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sc-sub { font-size: 12px; color: var(--muted); }
+.sc-sub.mono, .sc-sub .mono { font-size: 12px; }
+.sc-mini { position: relative; height: 22px; border-radius: 4px; background: var(--hover); overflow: hidden; }
+.sc-mini i { position: absolute; top: 5px; bottom: 5px; width: 2px; margin-left: -1px; background: color-mix(in oklab, var(--blue) 55%, transparent); }
+.sc-mini i.next { top: 2px; bottom: 2px; background: var(--blue); }
+.sc-mini.band { display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 0 3px; }
+.sc-mini.band .ends { display: flex; align-items: center; gap: 3px; flex: none; }
+.sc-mini.band i { position: static; height: 12px; margin: 0; }
+.sc-mini.band i.next { height: 16px; }
+.sc-mini.band .lbl { min-width: 0; color: var(--muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sc-later { display: inline-flex; align-items: center; gap: 2px; max-width: 100%; height: 22px; padding: 0 8px; border-radius: 4px; background: var(--hover); color: var(--muted); font-size: 11.5px; white-space: nowrap; overflow: hidden; }
+.sc-ticks { display: flex; gap: 3px; height: 20px; }
+.sc-ticks i { flex: 1; max-width: 8px; border-radius: 2px; background: var(--hover); }
+.sc-ticks i.ok { background: color-mix(in oklab, var(--green) 55%, transparent); }
+.sc-ticks i.fail { background: var(--red); }
+:root[data-theme='dark'] .sc-ticks i.ok { background: color-mix(in oklab, var(--green) 80%, transparent); }
+.sc-actions { display: flex; justify-content: flex-end; gap: 6px; }
+.sc-actions > button.sm, .sc-actions .emenu-wrap > button.sm { height: 28px; }
+.sc-menu { width: 200px; }
+.table tbody tr.sc-detail > td, .table tbody tr.sc-detail:hover > td { padding: 16px 20px 20px 46px; background: var(--sidebar); white-space: normal; }
+.sc-sheet { border-radius: 10px; background: var(--panel); box-shadow: 0 0 0 1px var(--border); }
+.sc-sheet > section { padding: 18px 24px; }
+.sc-sheet > section + section { border-top: 1px solid var(--border); }
+.sc-facts { display: flex; flex-wrap: wrap; gap: 8px; }
+.sc-fact { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 999px; box-shadow: inset 0 0 0 1px var(--border); font-size: 12.5px; white-space: nowrap; }
+.sc-fact > span:first-child { color: var(--muted); }
+.sc-fact .mono { font-size: 12px; }
+.sc-h { font-weight: 500; }
+.sc-track { position: relative; height: 32px; margin-top: 24px; border-radius: 6px; background: var(--hover); }
+.sc-track .grid { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--border); }
+.sc-track .tick { position: absolute; top: 8px; bottom: 8px; width: 2px; margin-left: -1px; background: color-mix(in oklab, var(--blue) 55%, transparent); }
+.sc-track .tick.next { top: 4px; bottom: 4px; background: var(--blue); }
+.sc-track .tick-label { position: absolute; bottom: calc(100% + 4px); transform: translateX(-50%); color: var(--blue); font-size: 11px; white-space: nowrap; }
+.sc-track .sc-later { position: absolute; top: 5px; right: 6px; }
+.sc-track-axis { position: relative; height: 16px; margin-top: 6px; color: var(--faint); font-size: 11px; }
+.sc-track-axis span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+.sc-track-axis span:first-child { transform: none; }
+.sc-track-axis span:last-child { transform: translateX(-100%); }
+.sc-two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 40px; }
+.sc-h2 { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 28px; margin-bottom: 6px; font-weight: 500; }
+.sc-h2 .mono { font-size: 13px; }
+.sc-kv > div { display: flex; justify-content: space-between; gap: 16px; padding: 7px 0; border-bottom: 1px solid var(--border); font-family: var(--mono); font-size: 12.5px; }
+.sc-kv > div:last-child { border-bottom: 0; }
+.sc-kv .k { color: var(--muted); }
+.sc-kv .v { text-align: right; overflow-wrap: anywhere; }
+.sc-kv .jn { color: var(--blue); }
+.sc-none { margin: 4px 0 0; font-size: 12px; }
+.sc-runs-head { color: var(--muted); font-size: 12px; font-weight: 400; }
+.sc-runs-head b { color: var(--fg); font-weight: 500; }
+.sc-runs-head b.danger { color: var(--red); }
+a.btn.sc-all { box-shadow: none; color: var(--muted); }
+a.btn.sc-all:hover { color: var(--fg); }
+.sc-runchips { display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); gap: 8px; margin-top: 6px; }
+.sc-runchip { display: flex; align-items: center; justify-content: center; gap: 6px; min-width: 0; height: 28px; padding: 0 8px; border: 1px solid var(--border); border-radius: 999px; color: var(--fg); font-size: 12px; white-space: nowrap; overflow: hidden; }
+.sc-runchip:hover { background: var(--hover); text-decoration: none; }
+.sc-runchip .faint { font-variant-numeric: tabular-nums; }
+.sc-runchip.fail { border-color: color-mix(in oklab, var(--red) 40%, var(--border)); background: color-mix(in oklab, var(--red) 8%, transparent); }
+.sc-runchip.fail:hover { background: color-mix(in oklab, var(--red) 14%, transparent); }
+.sc-track .band { position: absolute; top: 8px; bottom: 8px; display: flex; align-items: center; justify-content: center; background: repeating-linear-gradient(90deg, color-mix(in oklab, var(--blue) 40%, transparent) 0 2px, transparent 2px 6px); }
+.sc-track .band span { padding: 0 8px; border-radius: 4px; background: var(--panel); color: var(--muted); font-size: 11px; white-space: nowrap; }

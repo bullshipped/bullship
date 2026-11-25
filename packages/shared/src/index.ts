@@ -337,14 +337,49 @@ export interface JobLogsResponse {
   start: number
 }
 
-export interface SchedulerInfo {
-  key: string
+/** One run a scheduler added, from its finished jobs (ids "repeat:<scheduler>:<millis>"). */
+export interface SchedulerRun {
+  id: string
+  failed: boolean
+  /** When it finished. */
+  at: number
+  /** finishedOn - processedOn, when both are known. */
+  duration?: number
+  /** First line of failedReason, for failed runs. */
+  reason?: string
+}
+
+export interface SchedulerRow {
+  /** The scheduler id given to upsertJobScheduler. */
+  id: string
+  /** The job name it adds. */
   name: string
   pattern?: string
   every?: number
+  offset?: number
   tz?: string
+  /** When it runs next (the score in the repeat set). */
   next?: number
+  /** Jobs added so far. */
   iterationCount?: number
+  limit?: number
+  startDate?: number
+  endDate?: number
+  /** The template: the data and options each added job gets. Null when larger than the field cap. */
+  data: unknown
+  opts: Record<string, unknown>
+  /** Run times in the next 24 h, at most 300; `upcomingCount` is the full count. */
+  upcoming: number[]
+  upcomingCount: number
+  /** Newest first, at most 10. */
+  runs: SchedulerRun[]
+}
+
+export interface SchedulersResponse {
+  now: number
+  schedulers: SchedulerRow[]
+  /** Newest finished jobs read, per state, to find runs. */
+  scanned: number
 }
 
 export interface HealthResponse {

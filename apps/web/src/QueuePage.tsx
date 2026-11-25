@@ -1,5 +1,5 @@
-// One queue: the health overview, then section tabs (?view=jobs|errors|workers). Schedulers and
-// Settings tabs come once they are designed; until then job schedulers stay under Jobs.
+// One queue: the health overview, then section tabs (?view=jobs|errors|workers|schedulers). The
+// Settings tab comes once it is designed.
 import { Pause, Pin, Play, RotateCcw } from 'lucide-react'
 import { useState } from 'react'
 import type { ErrorTabResponse, QueueDetail } from '@bullship/shared'
@@ -10,14 +10,14 @@ import { ErrorsTab } from './ErrorsTab.tsx'
 import { JobsTab } from './JobsTab.tsx'
 import { usePins } from './pins.ts'
 import { QueueHealth } from './QueueHealth.tsx'
-import { SchedulersSection } from './sections.tsx'
+import { SchedulersTab } from './SchedulersTab.tsx'
 import { WorkersTab } from './WorkersTab.tsx'
 import { go, homeHref, queueHref, withParams } from './router.ts'
 import { useDenied } from './auth.tsx'
 
 const enc = encodeURIComponent
-const VIEWS = ['jobs', 'errors', 'workers'] as const
-const VIEW_LABEL: Record<(typeof VIEWS)[number], string> = { jobs: 'Jobs', errors: 'Errors', workers: 'Workers' }
+const VIEWS = ['jobs', 'errors', 'workers', 'schedulers'] as const
+const VIEW_LABEL: Record<(typeof VIEWS)[number], string> = { jobs: 'Jobs', errors: 'Errors', workers: 'Workers', schedulers: 'Schedulers' }
 type View = (typeof VIEWS)[number]
 
 export function QueuePage({ conn, connName, queue, params }: { conn: string; connName: string; queue: string; params: URLSearchParams }) {
@@ -113,7 +113,7 @@ export function QueuePage({ conn, connName, queue, params }: { conn: string; con
 
         <nav className="sections" role="tablist" aria-label="Queue sections">
           {VIEWS.map((v) => {
-            const count = v === 'workers' ? detail?.workerList.length : v === 'errors' ? openErrors : undefined
+            const count = v === 'workers' ? detail?.workerList.length : v === 'errors' ? openErrors : v === 'schedulers' ? detail?.schedulerCount : undefined
             const red = v === 'errors' && !!openErrors && detail && verdictOf(detail).word === 'Failing'
             return (
               <a key={v} role="tab" aria-selected={v === view} href={queueHref(conn, queue, v === 'jobs' ? {} : { view: v })}>
@@ -125,14 +125,13 @@ export function QueuePage({ conn, connName, queue, params }: { conn: string; con
         </nav>
 
         {view === 'jobs' ? (
-          <>
-            <JobsTab conn={conn} queue={queue} base={base} params={params} detail={detail} set={set} reloadDetail={reload} ask={ask} setNote={setNote} />
-            {detail && detail.schedulerCount > 0 && <SchedulersSection path={`${base}/schedulers`} />}
-          </>
+          <JobsTab conn={conn} queue={queue} base={base} params={params} detail={detail} set={set} reloadDetail={reload} ask={ask} setNote={setNote} />
         ) : view === 'errors' ? (
           <ErrorsTab conn={conn} queue={queue} base={base} params={params} set={set} ask={ask} setNote={setNote} />
-        ) : (
+        ) : view === 'workers' ? (
           <WorkersTab conn={conn} queue={queue} base={base} />
+        ) : (
+          <SchedulersTab conn={conn} queue={queue} base={base} ask={ask} setNote={setNote} />
         )}
       </div>
     </Frame>

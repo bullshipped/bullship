@@ -162,6 +162,10 @@ export function createApi(pool: RedisPool, service: QueueService, store: Connect
 
   q.get('/:queue/schedulers', async (c) => c.json(await service.schedulers(c.req.param('conn')!, c.req.param('queue'))))
 
+  q.post('/:queue/schedulers/:id/run', async (c) => c.json({ jobId: await service.runScheduler(c.req.param('conn')!, c.req.param('queue'), c.req.param('id')) }))
+
+  q.delete('/:queue/schedulers/:id', async (c) => c.json({ removed: await service.removeScheduler(c.req.param('conn')!, c.req.param('queue'), c.req.param('id')) }))
+
   // Writes
 
   q.post('/:queue/pause', async (c) => {

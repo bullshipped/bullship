@@ -643,3 +643,31 @@ for _, id in ipairs(redis.call('LRANGE', KEYS[1] .. 'active', 0, activeCap - 1))
 end
 return cjson.encode({ since = since, workers = workers, active = active, last = last or false })
 `
+
+/**
+ * The Schedulers tab's last runs. A scheduler's jobs have ids "repeat:<scheduler id>:<millis>".
+ * KEYS[1] queue key prefix. ARGV: jobs to read per state (newest first), runs kept per
+ * scheduler, max reason chars. Returns JSON { [scheduler id]: [[id, failed, finishedOn,
+ * processedOn, reason], ...] } with at most that many runs per state, never job data.
+ */
+export const SCHEDULER_RUNS = `
+local cap, per, maxReason = tonumber(ARGV[1]), tonumber(ARGV[2]), tonumber(ARGV[3])
+local out, seen = {}, {}
+for _, state in ipairs({ 'completed', 'failed' }) do
+  local failed = state == 'failed'
+  local counted = {}
+  for _, id in ipairs(redis.call('ZREVRANGE', KEYS[1] .. state, 0, cap - 1)) do
+    local sid = string.match(id, '^repeat:(.+):%d+$')
+    if sid and (counted[sid] or 0) < per then
+      counted[sid] = (counted[sid] or 0) + 1
+      local f = redis.call('HMGET', KEYS[1] .. id, 'finishedOn', 'processedOn', 'failedReason')
+      local reason = ''
+      if failed and f[3] then reason = string.sub(string.match(f[3], '^[^\\n]*') or '', 1, maxReason) end
+      if not out[sid] then out[sid] = {} seen[#seen + 1] = sid end
+      table.insert(out[sid], { id, failed and 1 or 0, tonumber(f[1]) or 0, tonumber(f[2]) or 0, reason })
+    end
+  end
+end
+if #seen == 0 then return '{}' end
+return cjson.encode(out)
+`

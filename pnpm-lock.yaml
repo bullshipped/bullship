@@ -141,6 +141,9 @@ importers:
       bullmq:
         specifier: ^6.7.10
         version: 6.7.10(ioredis@6.1.0)
+      cron-parser:
+        specifier: 5.10.6
+        version: 5.10.6
       hono:
         specifier: ^4.13.21
         version: 4.13.21

@@ -24,7 +24,8 @@ import type {
   QueueListResponse,
   QueueSort,
   QueueSummary,
-  SchedulerInfo,
+  SchedulerRow,
+  SchedulersResponse,
   SortDir,
   TextField,
   WorkerInfo,
@@ -35,7 +36,8 @@ import { JOB_STATES, JOB_TABS } from '@bullship/shared'
 import { SharedResults } from './cache.ts'
 import type { RedisPool } from './redis-pool.ts'
 import { DEFAULT_GROUPING, QUEUE_FILTER_MATCH, assignGroups, groupQueues, verdictOf, type GroupingSettings } from '@bullship/shared'
-import { ERROR_GROUPS, ERROR_TAB, FILTER_JOBS, FRESH_JOBS, JOB_NAMES, JOB_DETAIL, JOB_RUNS, QUEUE_BACKLOG, JOB_SUMMARIES, QUEUE_METRICS, SORT_JOBS, WORKER_ACTIVITY } from './scripts.ts'
+import { CronExpressionParser } from 'cron-parser'
+import { ERROR_GROUPS, ERROR_TAB, FILTER_JOBS, FRESH_JOBS, JOB_NAMES, JOB_DETAIL, JOB_RUNS, QUEUE_BACKLOG, JOB_SUMMARIES, QUEUE_METRICS, SCHEDULER_RUNS, SORT_JOBS, WORKER_ACTIVITY } from './scripts.ts'
 
 /** Hard limits that keep every request's memory bounded regardless of Redis size. */
 export const LIMITS = {
@@ -63,6 +65,10 @@ export const LIMITS = {
   /** Newest completed and failed jobs (each) the Workers tab reads for the last hour, and active jobs it reads. */
   workerScan: 20_000,
   workerActive: 1_000,
+  /** Newest completed and failed jobs (each) read to find schedulers' last runs. */
+  schedulerRunScan: 5_000,
+  /** Run times listed per scheduler for the next 24 h. */
+  schedulerUpcoming: 300,
 }
 
 const LIST_STATES = new Set<JobState>(['waiting', 'active', 'paused'])
@@ -91,6 +97,7 @@ type ScriptClient = Redis & {
   bsErrorTab(failedKey: string, prefix: string, ...args: Array<string | number>): Promise<[number, number, string]>
   bsRuns(eventsKey: string, jobId: string, start: string, end: string, maxScan: number): Promise<number[]>
   bsWorkers(prefix: string, ...args: Array<string | number>): Promise<string>
+  bsSchedulerRuns(prefix: string, ...args: Array<string | number>): Promise<string>
 }
 
 const withScripts = new WeakSet<Redis>()
@@ -107,6 +114,7 @@ function scripts(client: Redis): ScriptClient {
     client.defineCommand('bsErrorTab', { numberOfKeys: 2, lua: ERROR_TAB })
     client.defineCommand('bsRuns', { numberOfKeys: 1, lua: JOB_RUNS })
     client.defineCommand('bsWorkers', { numberOfKeys: 1, lua: WORKER_ACTIVITY })
+    client.defineCommand('bsSchedulerRuns', { numberOfKeys: 1, lua: SCHEDULER_RUNS })
     client.defineCommand('bsBacklog', { numberOfKeys: 1, lua: QUEUE_BACKLOG })
     withScripts.add(client)
   }
@@ -943,27 +951,90 @@ export class QueueService {
     return { logs: logs.map((line) => (line.length > 4096 ? `${line.slice(0, 4096)}…` : line)), total, start: from }
   }
 
-  async schedulers(connectionId: string, queue: string): Promise<SchedulerInfo[]> {
+  /**
+   * The Schedulers tab, read straight from BullMQ's keys: each scheduler's hash in
+   * "<queue>:repeat:<id>" (the same fields getJobScheduler returns) and its next run from the
+   * "repeat" set. Upcoming runs come from cron-parser, which BullMQ itself uses; last runs from
+   * the newest finished jobs (SCHEDULER_RUNS), so a rarely-run scheduler in a busy queue may
+   * show none.
+   */
+  async schedulers(connectionId: string, queue: string): Promise<SchedulersResponse> {
     const redis = await this.pool.get(connectionId)
     const base = this.queueKey(connectionId, queue)
-    const entries = await redis.zrange(`${base}repeat`, 0, LIMITS.maxPageSize - 1, 'WITHSCORES')
+    const now = Date.now()
+    const [entries, runsJson] = await Promise.all([
+      redis.zrange(`${base}repeat`, 0, LIMITS.maxPageSize - 1, 'WITHSCORES'),
+      scripts(redis).bsSchedulerRuns(base, LIMITS.schedulerRunScan, 10, 120),
+    ])
     const pipeline = redis.pipeline()
     for (let i = 0; i < entries.length; i += 2) {
-      pipeline.hmget(`${base}repeat:${entries[i]}`, 'name', 'pattern', 'every', 'tz', 'ic')
+      pipeline.hmget(`${base}repeat:${entries[i]}`, 'name', 'pattern', 'every', 'tz', 'ic', 'limit', 'startDate', 'endDate', 'offset', 'data', 'opts')
     }
     const rows = (await pipeline.exec()) ?? []
-    return rows.map(([, value], i) => {
-      const [name, pattern, every, tz, ic] = (value as Array<string | null>) ?? []
-      return {
-        key: entries[i * 2],
-        name: name ?? entries[i * 2],
+    const runs = JSON.parse(runsJson) as Record<string, Array<[string, number, number, number, string]>>
+    const num = (v: string | null | undefined) => (v ? Number(v) : undefined)
+    const json = (v: string | null | undefined, fallback: unknown) => {
+      if (!v) return fallback
+      if (v.length > LIMITS.maxFieldBytes) return null
+      try {
+        return JSON.parse(v) as unknown
+      } catch {
+        return fallback
+      }
+    }
+    const schedulers = rows.map(([, value], i): SchedulerRow => {
+      const [name, pattern, every, tz, ic, limit, startDate, endDate, offset, data, opts] = (value as Array<string | null>) ?? []
+      const id = entries[i * 2]
+      const row = {
+        id,
+        name: name ?? id,
         pattern: pattern ?? undefined,
-        every: every ? Number(every) : undefined,
+        every: num(every),
+        offset: num(offset),
         tz: tz ?? undefined,
         next: Number(entries[i * 2 + 1]) || undefined,
-        iterationCount: ic ? Number(ic) : undefined,
+        iterationCount: num(ic),
+        limit: num(limit),
+        startDate: num(startDate),
+        endDate: num(endDate),
+        data: json(data, {}),
+        opts: (json(opts, {}) ?? {}) as Record<string, unknown>,
+      }
+      const { times, count } = upcomingRuns(row, now, now + 86_400_000, LIMITS.schedulerUpcoming)
+      return {
+        ...row,
+        upcoming: times,
+        upcomingCount: count,
+        runs: (runs[id] ?? [])
+          .map(([jobId, failed, at, started, reason]) => ({
+            id: jobId,
+            failed: failed === 1,
+            at,
+            duration: at && started ? at - started : undefined,
+            reason: failed === 1 ? reason : undefined,
+          }))
+          .sort((a, b) => b.at - a.at)
+          .slice(0, 10),
       }
     })
+    return { now, schedulers, scanned: LIMITS.schedulerRunScan }
+  }
+
+  /** Run now: adds one job from the scheduler's template, leaving the schedule as it is. */
+  async runScheduler(connectionId: string, queue: string, id: string): Promise<string | undefined> {
+    return this.mutate(connectionId, queue, async (q) => {
+      const s = await q.getJobScheduler(id)
+      if (!s) throw new NotFoundError(`Scheduler not found: ${id}`)
+      // The template's options minus what made it a scheduled run, so this is a plain one-off job.
+      const opts = { ...s.template?.opts } as Record<string, unknown>
+      for (const key of ['repeat', 'jobId', 'prevMillis', 'repeatJobKey', 'delay', 'timestamp']) delete opts[key]
+      const job = await q.add(s.name, s.template?.data ?? {}, opts)
+      return job.id
+    })
+  }
+
+  async removeScheduler(connectionId: string, queue: string, id: string): Promise<boolean> {
+    return this.mutate(connectionId, queue, (q) => q.removeJobScheduler(id))
   }
 
   /**
@@ -1205,4 +1276,44 @@ function parseClientLine(line: string): Record<string, string> {
     if (eq > 0) fields[part.slice(0, eq)] = part.slice(eq + 1)
   }
   return fields
+}
+
+/**
+ * A scheduler's run times in [from, to): every N ms on BullMQ's grid (multiples of `every`,
+ * plus the offset), or the cron pattern in its timezone. Stops at the end date and the run
+ * limit. Lists at most `max` times and counts up to 5,000.
+ */
+export function upcomingRuns(
+  s: { pattern?: string; every?: number; offset?: number; tz?: string; next?: number; limit?: number; iterationCount?: number; startDate?: number; endDate?: number },
+  from: number,
+  to: number,
+  max: number
+): { times: number[]; count: number } {
+  const end = Math.min(to, s.endDate ?? Infinity)
+  let left = s.limit ? Math.max(0, s.limit - (s.iterationCount ?? 0) + 1) : Infinity
+  const times: number[] = []
+  let count = 0
+  const push = (t: number) => {
+    if (t < from || t >= end || left <= 0) return
+    left--
+    count++
+    if (times.length < max) times.push(t)
+  }
+  if (s.every) {
+    const first = s.next && s.next >= from ? s.next : Math.floor(from / s.every) * s.every + s.every + (s.offset ?? 0)
+    for (let t = first; t < end && count < 5_000 && left > 0; t += s.every) push(t)
+  } else if (s.pattern) {
+    try {
+      const start = Math.max(from, s.startDate ?? 0) - 1
+      const it = CronExpressionParser.parse(s.pattern, { currentDate: new Date(start), tz: s.tz })
+      while (count < 5_000 && left > 0) {
+        const t = it.next().getTime()
+        if (t >= end) break
+        push(t)
+      }
+    } catch {
+      // An unparseable pattern or no more runs: list none.
+    }
+  }
+  return { times, count }
 }

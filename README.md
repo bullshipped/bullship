@@ -230,7 +230,7 @@ A pnpm workspace:
   the system until the user picks a theme in the sidebar). Colors and fonts live in
   `looks/geist.css`; sizes and spacing in `tokens.css`; components in `styles.css` use only
   those variables. To try another look, add `looks/<name>.css` defining the same variables and
-  change the import in `main.tsx`. The home screen, queue page and job page follow the chosen
-  designs; schedulers and workers are plain.
+  change the import in `main.tsx`. The home screen, queue page (with its Jobs, Errors, Workers
+  and Schedulers tabs) and job page follow the chosen designs.
 - `packages/shared`: response types and constants shared by the API and the UI.
 - `bench`: seeding, the demo workload, and the Durabull comparison.

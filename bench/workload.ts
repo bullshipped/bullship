@@ -54,6 +54,16 @@ for (const plan of plans) {
   const queue = new Queue(plan.name, { connection: conn() })
   await queue.waitUntilReady()
   if (plan.name === 'reports.nightly') await queue.upsertJobScheduler('nightly', { pattern: '0 2 * * *' }, { name: 'nightly-rollup' })
+  // Schedulers of each shape the Schedulers tab draws: a fast interval (a band), a cron every few
+  // minutes, daily ones (one with a run limit and end date), and a weekly one.
+  if (plan.name === 'email.send') {
+    const keep = { removeOnComplete: 3000, removeOnFail: 2000 }
+    await queue.upsertJobScheduler('trial-ending-sweep', { every: 60_000 }, { name: 'trial-ending', data: { daysLeft: 3, template: 'trial-ending' }, opts: { attempts: 3, backoff: { type: 'exponential', delay: 5000 }, ...keep } })
+    await queue.upsertJobScheduler('password-reset-retry', { pattern: '*/5 * * * *' }, { name: 'password-reset', data: { batch: 50 }, opts: keep })
+    await queue.upsertJobScheduler('invoice-receipts-daily', { pattern: '0 6 * * *', tz: 'UTC' }, { name: 'invoice-receipt', data: { template: 'invoice-receipt', batch: 500 }, opts: { attempts: 5, backoff: { type: 'fixed', delay: 60_000 }, ...keep } })
+    await queue.upsertJobScheduler('onboarding-drip', { pattern: '0 10 * * *', tz: 'Europe/Berlin', limit: 30, endDate: Date.now() + 25 * 86_400_000 }, { name: 'welcome-email', data: { step: 'drip' }, opts: keep })
+    await queue.upsertJobScheduler('digest-weekly', { pattern: '0 9 * * 1', tz: 'Europe/Berlin' }, { name: 'digest-weekly', data: { period: 'week' }, opts: keep })
+  }
   // email.send runs on four named workers, so the Workers tab can compare them; sync.erp's worker
   // has no name option, so it shows up by connection id.
   const names = plan.noWorker ? [] : plan.name === 'email.send' ? ['email-7f9c', 'email-a21e', 'email-3bd0', 'email-c88f'] : [plan.name === 'sync.erp' ? undefined : `${plan.name}-w1`]

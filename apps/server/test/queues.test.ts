@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { after, before, describe, test } from 'node:test'
 import { Queue, Worker } from 'bullmq'
 import { Redis } from 'ioredis'
-import { LIMITS, QueueService, healthOf } from '../src/queues.ts'
+import { LIMITS, QueueService, healthOf, upcomingRuns } from '../src/queues.ts'
 import { RedisPool } from '../src/redis-pool.ts'
 import { DEFAULT_GROUPING, groupQueues, verdictOf } from '@bullship/shared'
 
@@ -236,6 +236,37 @@ describe('errors tab', () => {
     assert.equal((await rows())[te].status, 'muted')
     await service.setErrorState('t', queue, { fp: te, action: 'unmute' })
     assert.equal((await rows())[te].status, 'open')
+  })
+})
+
+describe('schedulers tab', () => {
+  test('next 24 hours: every-N runs on the grid, cron in its timezone, stopping at the limit and end date', () => {
+    const HOUR = 3_600_000
+    const from = Date.UTC(2026, 10, 25, 0, 0, 1) // one second past midnight UTC
+    const day = from + 24 * HOUR
+    // 00:15, 00:30, … 24:00 (the 24:00 run is inside the window because it starts 1 s late).
+    assert.equal(upcomingRuns({ every: 15 * 60_000 }, from, day, 300).count, 96)
+    // 10:00 in Berlin in November is 09:00 UTC.
+    assert.deepEqual(upcomingRuns({ pattern: '0 10 * * *', tz: 'Europe/Berlin' }, from, day, 300).times, [Date.UTC(2026, 10, 25, 9)])
+    // 28 of 30 added; the 28th is the one waiting, so 3 runs are left.
+    assert.equal(upcomingRuns({ every: HOUR, limit: 30, iterationCount: 28 }, from, day, 300).count, 3)
+    assert.equal(upcomingRuns({ every: HOUR, endDate: from + 5 * HOUR }, from, day, 300).count, 5)
+  })
+
+  test('reads the template and finds each scheduler\'s runs by job id', async () => {
+    const name = 'scheds'
+    const queue = new Queue(name, { connection: { url }, prefix })
+    try {
+      await queue.upsertJobScheduler('sweep', { every: 60_000 }, { name: 'trial-ending', data: { daysLeft: 3 }, opts: { attempts: 3 } })
+      await failedJob(name, 'repeat:sweep:1000', { failedReason: 'SMTPError: 421 busy\nat x', processedOn: '5000', finishedOn: '5900' }, 5900)
+      await failedJob(name, 'repeat:other:1000', { failedReason: 'nope' }, 6000)
+      const res = await service.schedulers('t', name)
+      const sweep = res.schedulers.find((s) => s.id === 'sweep')!
+      assert.deepEqual([sweep.name, sweep.every, sweep.data, sweep.opts.attempts], ['trial-ending', 60_000, { daysLeft: 3 }, 3])
+      assert.deepEqual(sweep.runs, [{ id: 'repeat:sweep:1000', failed: true, at: 5900, duration: 900, reason: 'SMTPError: 421 busy' }])
+    } finally {
+      await queue.close()
+    }
   })
 })
 

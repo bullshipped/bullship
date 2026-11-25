@@ -1,4 +1,5 @@
-// The Horn stack mark. It takes the text color; public/favicon.svg is the same path.
+// The Horn stack mark ("horn +33%"). It takes the text color; public/bullship-mark.svg and
+// public/favicon.svg are the same path.
 export function Logo({ size = 18 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 64 64" fill="currentColor" aria-hidden="true">

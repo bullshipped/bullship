@@ -10,7 +10,8 @@ import { ErrorsTab } from './ErrorsTab.tsx'
 import { JobsTab } from './JobsTab.tsx'
 import { usePins } from './pins.ts'
 import { QueueHealth } from './QueueHealth.tsx'
-import { SchedulersSection, WorkersSection } from './sections.tsx'
+import { SchedulersSection } from './sections.tsx'
+import { WorkersTab } from './WorkersTab.tsx'
 import { go, homeHref, queueHref, withParams } from './router.ts'
 import { useDenied } from './auth.tsx'
 
@@ -130,10 +131,8 @@ export function QueuePage({ conn, connName, queue, params }: { conn: string; con
           </>
         ) : view === 'errors' ? (
           <ErrorsTab conn={conn} queue={queue} base={base} params={params} set={set} ask={ask} setNote={setNote} />
-        ) : detail && detail.workerList.length > 0 ? (
-          <WorkersSection workers={detail.workerList} />
         ) : (
-          <p className="caption">{detail ? 'No workers are connected to this queue.' : 'Loading…'}</p>
+          <WorkersTab conn={conn} queue={queue} base={base} />
         )}
       </div>
     </Frame>

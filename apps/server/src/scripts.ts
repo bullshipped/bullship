@@ -572,3 +572,74 @@ for _, fp in ipairs(order) do
 end
 return {#ids / 2, oldest, cjson.encode(out)}
 `
+
+/**
+ * The Workers tab: who ran what, from each job's processedBy ("pb", set when the worker has a
+ * name option). KEYS[1] queue key prefix. ARGV: hourFrom, stripFrom, slotMs, slots, cap per
+ * state, active cap, sample jobs per strip block. Reads at most `cap` of the newest completed
+ * and failed jobs since hourFrom and returns per-worker counts and strip blocks as JSON, never
+ * the jobs themselves. `since` moves later when Redis no longer holds the whole hour.
+ */
+export const WORKER_ACTIVITY = `
+local hourFrom, stripFrom, slotMs, slots = tonumber(ARGV[1]), tonumber(ARGV[2]), tonumber(ARGV[3]), tonumber(ARGV[4])
+local cap, activeCap, per = tonumber(ARGV[5]), tonumber(ARGV[6]), tonumber(ARGV[7])
+local W, since, last = {}, hourFrom, nil
+local function worker(pb)
+  local x = W[pb]
+  if not x then x = { c = 0, f = 0, b = {} } W[pb] = x end
+  return x
+end
+-- Both lists must cover the same span, so first find where the shorter one starts.
+local read = {}
+for _, state in ipairs({ 'completed', 'failed' }) do
+  local key = KEYS[1] .. state
+  local ids = redis.call('ZREVRANGEBYSCORE', key, '+inf', hourFrom, 'WITHSCORES', 'LIMIT', 0, cap)
+  local oldest = redis.call('ZRANGE', key, 0, 0, 'WITHSCORES')
+  if #ids >= cap * 2 then
+    local s = tonumber(ids[#ids])
+    if s > since then since = s end
+  elseif oldest[2] and tonumber(oldest[2]) > since then
+    since = tonumber(oldest[2])
+  end
+  read[state] = ids
+end
+for _, state in ipairs({ 'completed', 'failed' }) do
+  local ids, failed = read[state], state == 'failed'
+  for i = 1, #ids, 2 do
+    local id, at = ids[i], tonumber(ids[i + 1])
+    if at < since then break end
+    local f = redis.call('HMGET', KEYS[1] .. id, 'pb', 'name')
+    local pb = f[1] or ''
+    if not last or at > last[2] then last = { pb, at } end
+    local x = worker(pb)
+    if failed then x.f = x.f + 1 else x.c = x.c + 1 end
+    if at >= stripFrom then
+      local s = math.min(slots - 1, math.floor((at - stripFrom) / slotMs))
+      local b = x.b[s + 1]
+      if not b then b = { s, 0, 0, {} } x.b[s + 1] = b end
+      if failed then b[3] = b[3] + 1 else b[2] = b[2] + 1 end
+      if #b[4] < per then table.insert(b[4], { id, f[2] or '', failed and 1 or 0 }) end
+    end
+  end
+end
+if not last then
+  for _, state in ipairs({ 'completed', 'failed' }) do
+    local newest = redis.call('ZREVRANGE', KEYS[1] .. state, 0, 0, 'WITHSCORES')
+    if newest[1] and (not last or tonumber(newest[2]) > last[2]) then
+      last = { redis.call('HGET', KEYS[1] .. newest[1], 'pb') or '', tonumber(newest[2]) }
+    end
+  end
+end
+local workers = {}
+for pb, x in pairs(W) do
+  local blocks = {}
+  for s = 1, slots do if x.b[s] then table.insert(blocks, x.b[s]) end end
+  table.insert(workers, { pb, x.c, x.f, blocks })
+end
+local active = {}
+for _, id in ipairs(redis.call('LRANGE', KEYS[1] .. 'active', 0, activeCap - 1)) do
+  local f = redis.call('HMGET', KEYS[1] .. id, 'pb', 'name', 'processedOn')
+  table.insert(active, { id, f[1] or '', f[2] or '', tonumber(f[3]) or 0 })
+end
+return cjson.encode({ since = since, workers = workers, active = active, last = last or false })
+`

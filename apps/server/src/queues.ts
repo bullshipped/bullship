@@ -28,12 +28,14 @@ import type {
   SortDir,
   TextField,
   WorkerInfo,
+  WorkerTabResponse,
+  WorkerTabRow,
 } from '@bullship/shared'
 import { JOB_STATES, JOB_TABS } from '@bullship/shared'
 import { SharedResults } from './cache.ts'
 import type { RedisPool } from './redis-pool.ts'
 import { DEFAULT_GROUPING, QUEUE_FILTER_MATCH, assignGroups, groupQueues, verdictOf, type GroupingSettings } from '@bullship/shared'
-import { ERROR_GROUPS, ERROR_TAB, FILTER_JOBS, FRESH_JOBS, JOB_NAMES, JOB_DETAIL, JOB_RUNS, QUEUE_BACKLOG, JOB_SUMMARIES, QUEUE_METRICS, SORT_JOBS } from './scripts.ts'
+import { ERROR_GROUPS, ERROR_TAB, FILTER_JOBS, FRESH_JOBS, JOB_NAMES, JOB_DETAIL, JOB_RUNS, QUEUE_BACKLOG, JOB_SUMMARIES, QUEUE_METRICS, SORT_JOBS, WORKER_ACTIVITY } from './scripts.ts'
 
 /** Hard limits that keep every request's memory bounded regardless of Redis size. */
 export const LIMITS = {
@@ -58,6 +60,9 @@ export const LIMITS = {
   freshScan: 1_000,
   /** Newest failed jobs the Errors tab groups (it reads each job's reason, finish time and name). */
   errorTabSample: 10_000,
+  /** Newest completed and failed jobs (each) the Workers tab reads for the last hour, and active jobs it reads. */
+  workerScan: 20_000,
+  workerActive: 1_000,
 }
 
 const LIST_STATES = new Set<JobState>(['waiting', 'active', 'paused'])
@@ -85,6 +90,7 @@ type ScriptClient = Redis & {
   bsNames(prefix: string, ...args: Array<string | number>): Promise<Array<string | number>>
   bsErrorTab(failedKey: string, prefix: string, ...args: Array<string | number>): Promise<[number, number, string]>
   bsRuns(eventsKey: string, jobId: string, start: string, end: string, maxScan: number): Promise<number[]>
+  bsWorkers(prefix: string, ...args: Array<string | number>): Promise<string>
 }
 
 const withScripts = new WeakSet<Redis>()
@@ -100,6 +106,7 @@ function scripts(client: Redis): ScriptClient {
     client.defineCommand('bsNames', { numberOfKeys: 1, lua: JOB_NAMES })
     client.defineCommand('bsErrorTab', { numberOfKeys: 2, lua: ERROR_TAB })
     client.defineCommand('bsRuns', { numberOfKeys: 1, lua: JOB_RUNS })
+    client.defineCommand('bsWorkers', { numberOfKeys: 1, lua: WORKER_ACTIVITY })
     client.defineCommand('bsBacklog', { numberOfKeys: 1, lua: QUEUE_BACKLOG })
     withScripts.add(client)
   }
@@ -506,6 +513,83 @@ export class QueueService {
       }
     }
     return workers
+  }
+
+  /**
+   * The Workers tab. Connected workers come from CLIENT LIST; what each one ran comes from the
+   * jobs' processedBy, which BullMQ only writes for workers with a name option. Named connections
+   * that share a name are one row. Jobs without processedBy go to the only unnamed worker when
+   * there is exactly one; with several, they can't be told apart and their counts stay null.
+   */
+  async workerTab(connectionId: string, queue: string): Promise<WorkerTabResponse> {
+    const redis = await this.pool.get(connectionId)
+    const base = `${this.prefix(connectionId)}:${Buffer.from(queue).toString('base64')}`
+    const now = Date.now()
+    const slotMs = 20_000
+    const slots = 90
+    const stripFrom = Math.floor(now / slotMs) * slotMs - (slots - 1) * slotMs
+    const [list, json] = await Promise.all([
+      this.clientList(connectionId),
+      scripts(redis).bsWorkers(this.queueKey(connectionId, queue), now - 3_600_000, stripFrom, slotMs, slots, LIMITS.workerScan, LIMITS.workerActive, 6),
+    ])
+    const act = JSON.parse(json) as {
+      since: number
+      workers: Array<[string, number, number, unknown]> | Record<string, never>
+      active: Array<[string, string, string, number]> | Record<string, never>
+      last: [string, number] | false
+    }
+    // cjson encodes an empty table as {}, so lists may arrive as objects.
+    const runs = new Map((Array.isArray(act.workers) ? act.workers : []).map(([pb, c, f, b]) => [pb, { c, f, blocks: (Array.isArray(b) ? b : []) as Array<[number, number, number, Array<[string, string, number]> | object]> }]))
+    const active = Array.isArray(act.active) ? act.active : []
+
+    const rows = new Map<string, WorkerTabRow & { pb: string }>()
+    for (const line of (list ?? '').split('\n')) {
+      const f = parseClientLine(line)
+      if (!f.name || !(f.name === base || f.name.startsWith(`${base}:w:`))) continue
+      const named = f.name !== base
+      const name = named ? f.name.slice(base.length + 3) : `conn ${f.id}`
+      const row = rows.get(name) ?? { name, named, pb: named ? name : '', addrs: [], age: 0, idle: Infinity, active: [], completed: 0, failed: 0, blocks: [] }
+      row.addrs.push(f.addr ?? '')
+      row.age = Math.max(row.age, Number(f.age) || 0)
+      row.idle = Math.min(row.idle, Number(f.idle) || 0)
+      rows.set(name, row)
+    }
+    const unnamed = [...rows.values()].filter((r) => !r.named)
+    const owner = (pb: string) => (pb ? rows.get(pb) : unnamed.length === 1 ? unnamed[0] : undefined)
+    for (const row of rows.values()) {
+      const r = owner(row.pb) === row ? runs.get(row.pb) : undefined
+      if (!row.named && unnamed.length > 1) {
+        row.completed = row.failed = null
+        continue
+      }
+      row.completed = r?.c ?? 0
+      row.failed = r?.f ?? 0
+      row.blocks = (r?.blocks ?? []).map(([slot, completed, failed, jobs]) => ({
+        slot,
+        completed,
+        failed,
+        jobs: (Array.isArray(jobs) ? jobs : []).map(([id, name, f]) => ({ id, name, failed: f === 1 })),
+      }))
+    }
+    let unmatchedActive = 0
+    for (const [id, pb, name, startedAt] of active.sort((a, b) => a[3] - b[3])) {
+      const row = owner(pb)
+      if (row) row.active.push({ id, name, startedAt })
+      else unmatchedActive++
+    }
+    const last = act.last ? { name: act.last[0], at: act.last[1] } : null
+    return {
+      now,
+      canList: list !== null,
+      workers: [...rows.values()].map((r) => ({ name: r.name, named: r.named, addrs: r.addrs, age: r.age, idle: Number.isFinite(r.idle) ? r.idle : 0, active: r.active, completed: r.completed, failed: r.failed, blocks: r.blocks })),
+      since: act.since,
+      stripFrom,
+      slotMs,
+      slots,
+      unmatchedActive,
+      activeTotal: active.length,
+      last,
+    }
   }
 
   async queueDetail(connectionId: string, queue: string): Promise<QueueDetail> {

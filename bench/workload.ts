@@ -54,17 +54,21 @@ for (const plan of plans) {
   const queue = new Queue(plan.name, { connection: conn() })
   await queue.waitUntilReady()
   if (plan.name === 'reports.nightly') await queue.upsertJobScheduler('nightly', { pattern: '0 2 * * *' }, { name: 'nightly-rollup' })
-  if (!plan.noWorker) {
+  // email.send runs on four named workers, so the Workers tab can compare them; sync.erp's worker
+  // has no name option, so it shows up by connection id.
+  const names = plan.noWorker ? [] : plan.name === 'email.send' ? ['email-7f9c', 'email-a21e', 'email-3bd0', 'email-c88f'] : [plan.name === 'sync.erp' ? undefined : `${plan.name}-w1`]
+  for (const name of names) {
     new Worker(
       plan.name,
       async (job) => {
         await job.log(`start ${job.id}`)
-        // Real work takes a while, so durations and the Started column mean something.
-        await new Promise((r) => setTimeout(r, 50 + Math.random() * (job.name === 'digest-weekly' ? 2500 : 600)))
+        // Real work takes a while, so durations, the Started column and "Working on" mean something.
+        const slow = plan.name === 'email.send' ? 4000 : job.name === 'digest-weekly' ? 2500 : 600
+        await new Promise((r) => setTimeout(r, 50 + Math.random() * slow))
         if (Math.random() < plan.failRate) throw new Error(plan.err(job.data.i))
         return { ok: true }
       },
-      { connection: conn(), name: `${plan.name}-w1`, metrics: { maxDataPoints: MetricsTime.ONE_WEEK }, concurrency: 5 }
+      { connection: conn(), ...(name && { name }), metrics: { maxDataPoints: MetricsTime.ONE_WEEK }, concurrency: plan.name === 'email.send' ? 3 : 5 }
     )
   }
   let i = 0
@@ -75,7 +79,7 @@ for (const plan of plans) {
       const name = email ? EMAIL_NAMES[n % EMAIL_NAMES.length] : 'job'
       // Some email jobs are prioritized or scheduled for later, so every tab and filter has something in it.
       const extra = email ? { attempts: 3, backoff: { type: 'exponential', delay: 1000 }, ...(n % 9 === 0 && { priority: 1 + (n % 5) }), ...(n % 13 === 0 && { delay: 10 * 60_000 }) } : {}
-      queue.add(name, { i: n, user: `user-${n}@example.com` }, { removeOnComplete: 500, removeOnFail: 2000, ...extra }).catch((e: Error) => console.error(e.message))
+      queue.add(name, { i: n, user: `user-${n}@example.com` }, { removeOnComplete: email ? 3000 : 500, removeOnFail: 2000, ...extra }).catch((e: Error) => console.error(e.message))
     }, 60_000 / plan.perMin)
   }
 }

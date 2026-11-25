@@ -138,6 +138,8 @@ export function createApi(pool: RedisPool, service: QueueService, store: Connect
     return c.json(await service.errorGroups(c.req.param('conn')!, c.req.param('queue'), since))
   })
 
+  q.get('/:queue/workers', async (c) => c.json(await service.workerTab(c.req.param('conn')!, c.req.param('queue'))))
+
   q.get('/:queue/error-groups', async (c) =>
     c.json(await service.errorTab(c.req.param('conn')!, c.req.param('queue'), oneOf(c.req.query('window'), ERROR_WINDOWS, 'window') ?? '24h', num(c, 'tz', 0)))
   )

@@ -296,17 +296,31 @@ describe('job attempts', () => {
 })
 
 describe('workers and writes', () => {
-  test('counts connected BullMQ workers per queue, ignoring Queue clients', async () => {
+  test('counts connected BullMQ workers per queue, ignoring Queue clients; the Workers tab credits runs by processedBy', async () => {
     const name = 'with-worker'
     const queue = new Queue(name, { connection: { url }, prefix })
     await queue.waitUntilReady()
-    const worker = new Worker(name, async () => {}, { connection: { url }, prefix, name: 'w-a' })
+    const worker = new Worker(
+      name,
+      async (job) => {
+        if (job.data.fail) throw new Error('nope')
+      },
+      { connection: { url }, prefix, name: 'w-a' }
+    )
     await worker.waitUntilReady()
+    // A run by a worker that has since gone away: it isn't credited to w-a.
+    await failedJob(name, 'gone', { failedReason: 'old', pb: 'w-old', finishedOn: String(Date.now() - 60_000) }, Date.now() - 60_000)
+    await queue.addBulk([{ name: 'a', data: {} }, { name: 'b', data: {} }, { name: 'c', data: { fail: true } }])
     try {
       service.forgetQueues('t')
       await new Promise((r) => setTimeout(r, 5_100)) // CLIENT LIST results are shared for 5 s
       const res = await service.listQueues('t', { page: 1, pageSize: 100, search: name })
       assert.equal(res.queues.find((q) => q.name === name)?.workers, 1)
+      const tab = await service.workerTab('t', name)
+      assert.deepEqual(
+        tab.workers.map((w) => [w.name, w.named, w.addrs.length, w.completed, w.failed, w.blocks.reduce((n, b) => n + b.completed + b.failed, 0)]),
+        [['w-a', true, 1, 2, 1, 3]]
+      )
     } finally {
       await worker.close()
       await queue.close()

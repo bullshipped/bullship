@@ -189,6 +189,43 @@ export interface WorkerInfo {
   idle: number
 }
 
+/** One worker on the Workers tab: a named worker (every connection with that name), or one unnamed connection. */
+export interface WorkerTabRow {
+  /** The worker's name option, or "conn <client id>" for an unnamed worker. */
+  name: string
+  named: boolean
+  /** Connection addresses (host:port), one per connection. */
+  addrs: string[]
+  /** Longest connection age and shortest idle time, in seconds. */
+  age: number
+  idle: number
+  /** Jobs it is running now, oldest first. */
+  active: Array<{ id: string; name: string; startedAt: number }>
+  /** Runs it finished since `since`, or null when its jobs can't be told apart (several unnamed workers). */
+  completed: number | null
+  failed: number | null
+  /** Strip blocks for the last 30 minutes: slot index, completed, failed, and a few of the jobs. */
+  blocks: Array<{ slot: number; completed: number; failed: number; jobs: Array<{ id: string; name: string; failed: boolean }> }>
+}
+
+export interface WorkerTabResponse {
+  now: number
+  /** False when the server refuses CLIENT LIST, so connected workers are unknown. */
+  canList: boolean
+  workers: WorkerTabRow[]
+  /** Start of the hour the counts cover; later than an hour ago when Redis no longer holds older finished jobs. */
+  since: number
+  stripFrom: number
+  slotMs: number
+  slots: number
+  /** Jobs running now that no connected worker can be matched to (several unnamed workers). */
+  unmatchedActive: number
+  /** Active jobs in the queue (read up to a cap). */
+  activeTotal: number
+  /** The newest finished job's worker and finish time, for the empty state. */
+  last: { name: string; at: number } | null
+}
+
 export interface QueueDetail extends QueueSummary {
   workerList: WorkerInfo[]
   schedulerCount: number

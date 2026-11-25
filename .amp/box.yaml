@@ -1,0 +1,30 @@
+# The live demo on the Box muros/bullship-demo: Bullship, a Redis-compatible server (Valkey) and
+# the bench workload. Every service starts at boot; state lives in the deployment's data directory.
+build: >-
+  pnpm install --frozen-lockfile && pnpm build &&
+  rm -rf .box && mkdir -p .box &&
+  pnpm --filter @bullship/bench --prod deploy --legacy .box/bench &&
+  curl -fsSL https://download.valkey.io/releases/valkey-8.1.4-noble-x86_64.tar.gz | tar xz -C .box &&
+  mv .box/valkey-8.1.4-noble-x86_64/bin .box/valkey
+source: false
+artifacts: [apps/server/dist, .box]
+services:
+  # 256 MB cap with noeviction: Redis never grows past it, and BullMQ keys are never evicted
+  # (writes fail instead). RDB snapshots every 5 minutes and on shutdown keep the data over stops.
+  redis:
+    command: >-
+      sh -c 'mkdir -p "$AMP_DEPLOYMENT_DATA_DIRECTORY/redis" && exec .box/valkey/valkey-server
+      --bind 127.0.0.1 --port 6390 --dir "$AMP_DEPLOYMENT_DATA_DIRECTORY/redis"
+      --save "300 1" --appendonly no --maxmemory 256mb --maxmemory-policy noeviction'
+  workload:
+    cwd: .box/bench
+    command: node workload.ts
+    env:
+      REDIS_URL: redis://127.0.0.1:6390
+  web:
+    cwd: apps/server/dist
+    command: >-
+      sh -c 'mkdir -p "$AMP_DEPLOYMENT_DATA_DIRECTORY/bullship" &&
+      BULLSHIP_DATA_DIR="$AMP_DEPLOYMENT_DATA_DIRECTORY/bullship" exec node --max-semi-space-size=1 server.js'
+    env:
+      REDIS_URL: redis://127.0.0.1:6390

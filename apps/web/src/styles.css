@@ -561,3 +561,16 @@ button.more-msgs { justify-self: start; height: 28px; margin-top: 4px; }
 .err-msgs-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 16px; border-top: 1px solid var(--border); }
 .err-msgs-foot button { height: 28px; }
 .toast { display: flex; align-items: center; gap: 10px; }
+button.icon-btn.pin { width: 32px; height: 32px; }
+.conn-rows { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.conn-rows li { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 4px 8px; border-radius: var(--radius); }
+.conn-rows li:hover { background: var(--hover); }
+.conn-rows .conn-text { display: grid; flex: 1; min-width: 0; line-height: 18px; }
+.conn-dialog { width: min(480px, 92vw); }
+.conn-form { display: flex; flex-direction: column; gap: var(--space-3); }
+.conn-form .error { margin: 0; }
+.onboarding { min-height: 100vh; display: flex; align-items: flex-start; justify-content: center; padding: 14vh var(--space-5) var(--space-5); background: var(--bg); }
+.onboarding-card { width: min(440px, 100%); display: flex; flex-direction: column; gap: var(--space-3); }
+.onboarding-card h1 { font-size: var(--text-xl); font-weight: 600; letter-spacing: -0.02em; margin: 0; }
+.onboarding-card > p { margin: 0 0 var(--space-2); }
+.onboarding-brand { display: flex; align-items: center; gap: 8px; font-weight: 600; margin-bottom: var(--space-4); }

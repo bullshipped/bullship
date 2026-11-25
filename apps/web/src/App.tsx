@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { ConnectionInfo, ConnectionsResponse, QueueListResponse, QueueSummary } from '@bullship/shared'
 import { formatCount, usePolled } from './api.ts'
 import { CommandPalette } from './CommandPalette.tsx'
+import { AddConnectionDialog, AddConnectionForm, ManageConnectionsDialog } from './ConnectionDialogs.tsx'
 import { verdictOf } from '@bullship/shared'
 import { Dot, openPalette } from './components.tsx'
 import { HomePage } from './HomePage.tsx'
@@ -17,14 +18,31 @@ const enc = encodeURIComponent
 
 export function App() {
   const route = useRoute()
-  const { data: connectionList, error } = usePolled<ConnectionsResponse>('/connections', 10_000)
+  const { data: connectionList, error, reload } = usePolled<ConnectionsResponse>('/connections', 10_000)
   const connections = connectionList?.connections
-  const conn = route.conn ?? connections?.[0]?.id
+  // A link to a connection that was removed falls back to the first one.
+  const known = !connections || connections.some((c) => c.id === route.conn)
+  const conn = (known ? route.conn : undefined) ?? connections?.[0]?.id
   const current = connections?.find((c) => c.id === conn)
+  const [dialog, setDialog] = useState<'add' | 'manage'>()
+  const editable = connectionList?.editable ?? false
+
+  // A fresh instance opens on onboarding, without the sidebar, until it has a connection.
+  if (connections && connections.length === 0) {
+    return (
+      <Onboarding
+        editable={editable}
+        onAdded={(c) => {
+          reload()
+          location.hash = homeHref(c.id)
+        }}
+      />
+    )
+  }
 
   return (
     <div className="shell">
-      <Sidebar conn={conn} current={current} connections={connections ?? []} route={route} />
+      <Sidebar conn={conn} current={current} connections={connections ?? []} route={route} editable={editable} openDialog={setDialog} />
       <main>
         {error && <div className="error">{error}</div>}
         {!conn ? null : route.view === 'job' ? (
@@ -49,7 +67,51 @@ export function App() {
           <HomePage conn={conn} connName={current?.name ?? conn} host={current?.host} params={route.params} />
         )}
       </main>
+      {dialog === 'add' && (
+        <AddConnectionDialog
+          onClose={() => setDialog(undefined)}
+          onAdded={(c) => {
+            setDialog(undefined)
+            reload()
+            location.hash = homeHref(c.id)
+          }}
+        />
+      )}
+      {dialog === 'manage' && (
+        <ManageConnectionsDialog
+          connections={connections ?? []}
+          editable={editable}
+          onClose={() => setDialog(undefined)}
+          onAdd={() => setDialog('add')}
+          onRemoved={(id) => {
+            reload()
+            if (id === conn) location.hash = '#/'
+          }}
+        />
+      )}
       <CommandPalette conn={conn} currentQueue={route.view === 'home' ? (route.params.get('sel') ?? undefined) : route.view === 'settings' ? undefined : route.queue} />
+    </div>
+  )
+}
+
+function Onboarding({ editable, onAdded }: { editable: boolean; onAdded: (c: ConnectionInfo) => void }) {
+  return (
+    <div className="onboarding">
+      <div className="onboarding-card">
+        <div className="onboarding-brand">
+          <Logo size={20} />
+          Bullship
+        </div>
+        <h1>Connect your first Redis</h1>
+        <p className="muted">Bullship shows the BullMQ queues in a Redis. Point it at the one your apps use; you can add more later.</p>
+        {editable ? (
+          <AddConnectionForm onAdded={onAdded} submitLabel="Connect" />
+        ) : (
+          <p className="muted">
+            Ask an admin to add one, or set <code>REDIS_URL</code> or <code>BULLSHIP_REDIS_URL_&lt;NAME&gt;</code> and restart Bullship.
+          </p>
+        )}
+      </div>
     </div>
   )
 }
@@ -58,7 +120,7 @@ export function App() {
 const SIDEBAR_ALL = 20
 const SIDEBAR_ATTENTION = 6
 
-function Sidebar({ conn, current, connections, route }: { conn?: string; current?: ConnectionInfo; connections: ConnectionInfo[]; route: Route }) {
+function Sidebar({ conn, current, connections, route, editable, openDialog }: { conn?: string; current?: ConnectionInfo; connections: ConnectionInfo[]; route: Route; editable: boolean; openDialog: (d: 'add' | 'manage') => void }) {
   const base = conn ? `/c/${enc(conn)}/queues?list=flat&sort=health&dir=asc` : null
   // Up to 20 queues, worst first: all of them when that is every queue. The server caches the list.
   const { data } = usePolled<QueueListResponse>(base && `${base}&pageSize=${SIDEBAR_ALL}`, 10_000)
@@ -88,7 +150,7 @@ function Sidebar({ conn, current, connections, route }: { conn?: string; current
         <span className="logo-sep" aria-hidden="true">
           /
         </span>
-        <ConnectionSwitcher conn={conn} current={current} connections={connections} />
+        <ConnectionSwitcher conn={conn} current={current} connections={connections} editable={editable} openDialog={openDialog} />
         <button type="button" className="icon-btn tip" aria-label="Search" aria-keyshortcuts="Meta+K Control+K" data-tip="Search ⌘K" onClick={openPalette}>
           <Search size={15} aria-hidden="true" />
         </button>
@@ -152,7 +214,7 @@ function Sidebar({ conn, current, connections, route }: { conn?: string; current
 }
 
 /** Connection name with a menu of every connection. Stays visible with one connection, since the menu will hold Add connection. */
-function ConnectionSwitcher({ conn, current, connections }: { conn?: string; current?: ConnectionInfo; connections: ConnectionInfo[] }) {
+function ConnectionSwitcher({ conn, current, connections, editable, openDialog }: { conn?: string; current?: ConnectionInfo; connections: ConnectionInfo[]; editable: boolean; openDialog: (d: 'add' | 'manage') => void }) {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -175,7 +237,7 @@ function ConnectionSwitcher({ conn, current, connections }: { conn?: string; cur
     <div className="conn" ref={ref}>
       <button type="button" className="conn-sw" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)} title={current?.lastError}>
         <Dot tone={connected(current) ? 'success' : 'idle'} />
-        <span className="truncate">{current?.name ?? 'Connecting…'}</span>
+        <span className="truncate">{current?.name ?? (connections.length === 0 && conn === undefined ? 'No connection' : 'Connecting…')}</span>
         <ChevronDown size={13} aria-hidden="true" />
       </button>
       {open && (
@@ -188,22 +250,22 @@ function ConnectionSwitcher({ conn, current, connections }: { conn?: string; cur
             }} />
           ))}
           <div className="sep" role="separator" />
-          <button type="button" role="menuitem" disabled title={CONFIG_HINT}>
+          <button type="button" role="menuitem" disabled={!editable} title={editable ? undefined : LOCKED_HINT} onClick={() => { setOpen(false); openDialog('add') }}>
             <Plus size={14} aria-hidden="true" />
             Add connection…
           </button>
-          <button type="button" role="menuitem" disabled title={CONFIG_HINT}>
+          <button type="button" role="menuitem" onClick={() => { setOpen(false); openDialog('manage') }}>
             <Database size={14} aria-hidden="true" />
             Manage connections
           </button>
-          <span className="menu-hint">{CONFIG_HINT}</span>
+          {!editable && <span className="menu-hint">{LOCKED_HINT}</span>}
         </div>
       )}
     </div>
   )
 }
 
-const CONFIG_HINT = 'Connections come from BULLSHIP_REDIS_URL_<NAME> for now.'
+const LOCKED_HINT = 'Connections are locked to environment variables.'
 const connected = (c?: ConnectionInfo) => !!c && !c.lastError
 
 /** One connection with its queue summary, read only while the menu is open. */

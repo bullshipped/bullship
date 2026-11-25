@@ -1,23 +1,18 @@
-// Job detail, "One page" layout: header, attempt pills, the selected attempt's error, logs,
-// then data and options side by side. The selected attempt lives in the URL (?attempt=N).
-import { Copy, RotateCcw } from 'lucide-react'
-import { Fragment, useEffect, useState, type ReactNode } from 'react'
+// Job detail, "Inspector" layout: a header with the result, a timestamp card (when it was added,
+// started and finished, then each attempt on a lifecycle bar), tabs for the error, logs, data and
+// options, and a properties rail on the right. Everything comes from the job hash, its logs, and
+// the queue's event stream for earlier attempts' times while the stream still has them.
+import { Check, Copy, Ellipsis, Pencil, RotateCcw, Trash2, Zap } from 'lucide-react'
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { JobAttempt, JobDetail, JobLogsResponse, TextField } from '@bullship/shared'
 import { JOB_TABS } from '@bullship/shared'
-import { formatBytes, formatCount, formatTime, post, usePolled } from './api.ts'
+import { api, formatBytes, formatCount, post, usePolled } from './api.ts'
 import { useDenied } from './auth.tsx'
-import { Action, Dot, Frame, Pager, Skeleton } from './components.tsx'
+import { Frame, KV, Pager, Skeleton, useConfirm } from './components.tsx'
 import { go, homeHref, isTyping, jobHref, queueHref, withParams } from './router.ts'
 
 const enc = encodeURIComponent
-const LOG_PAGE = 100
-
-const TONE: Record<JobAttempt['outcome'], 'danger' | 'success' | 'info' | undefined> = {
-  failed: 'danger',
-  completed: 'success',
-  active: 'info',
-  pending: undefined,
-}
+const LOG_PAGE = 200
 
 export function pretty(field: TextField): string {
   if (field.truncated) return field.value
@@ -61,123 +56,95 @@ export function Json({ text }: { text: string }) {
   )
 }
 
-function duration(ms: number) {
-  return ms < 1000 ? `${Math.max(0, ms)} ms` : `${(ms / 1000).toFixed(2)} s`
+/** 264 ms, 6.94 s, 12.3 s, 4 min 12 s, 2 h 5 min. */
+function dur(ms: number) {
+  ms = Math.max(0, ms)
+  if (ms < 1000) return `${Math.round(ms)} ms`
+  if (ms < 10_000) return `${(ms / 1000).toFixed(2)} s`
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)} s`
+  const s = Math.round(ms / 1000)
+  if (s < 3600) return `${Math.floor(s / 60)} min${s % 60 ? ` ${s % 60} s` : ''}`
+  const m = Math.round(s / 60)
+  if (m < 1440) return `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}`
+  return `${Math.floor(m / 1440)} d ${Math.floor((m % 1440) / 60)} h`
 }
 
-function clock(ms?: number) {
-  return ms ? new Date(ms).toLocaleTimeString() : undefined
+const pad = (n: number, w = 2) => String(n).padStart(w, '0')
+/** 14:21:02.840 */
+function clock(ms: number) {
+  const d = new Date(ms)
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}`
 }
+const day = (ms: number) =>
+  new Date(ms).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }).replace(',', '')
 
-function statusLine(job: JobDetail): { tone?: string; text: string } {
+type Tone = 'danger' | 'success' | 'info' | undefined
+
+function statusOf(job: JobDetail): { tone: Tone; text: string; short: string } {
   const of = job.maxAttempts ? ` of ${job.maxAttempts}` : ''
   const last = job.attempts[job.attempts.length - 1]
   switch (job.state) {
     case 'failed':
       return {
         tone: 'danger',
-        text: `Failed after ${job.attemptsMade}${of} attempt${job.attemptsMade === 1 ? '' : 's'}`,
+        short: 'Failed',
+        text: `Failed after ${job.attemptsMade}${of} attempt${job.attemptsMade === 1 && !of ? '' : 's'}`,
       }
     case 'completed':
-      return { tone: 'success', text: `Completed on attempt ${last?.n ?? 1}${of}` }
+      return { tone: 'success', short: 'Completed', text: `Completed on attempt ${last?.n ?? 1}${of}` }
     case 'active':
-      return { tone: 'info', text: `Running attempt ${last?.n ?? 1}${of}${job.progress ? `, ${job.progress}` : ''}` }
+      return { tone: 'info', short: 'Running', text: `Running attempt ${last?.n ?? 1}${of}` }
     case 'delayed':
-      return { text: `Delayed${job.attemptsMade ? `, retrying as attempt ${job.attemptsMade + 1}${of}` : ''}` }
+      return {
+        tone: undefined,
+        short: 'Delayed',
+        text: job.attemptsMade ? `Delayed, then attempt ${job.attemptsMade + 1}${of}` : 'Delayed',
+      }
     case 'unknown':
-      return { text: 'Not in any state list (it may be moving between states)' }
+      return { tone: undefined, short: 'Unknown', text: 'Not in any state list' }
     default:
       return {
-        text:
-          job.state === 'waiting'
-            ? 'Waiting for a worker'
-            : `${job.state[0].toUpperCase()}${job.state.slice(1)}, not started`,
+        tone: undefined,
+        short: job.state[0].toUpperCase() + job.state.slice(1),
+        text: job.state === 'waiting' ? 'Waiting for a worker' : `${job.state[0].toUpperCase()}${job.state.slice(1)}`,
       }
   }
 }
 
-/** A stack trace with the error line first and library frames (node_modules) dimmed. */
-function Trace({ field }: { field: TextField }) {
-  const [head, ...frames] = field.value.split('\n')
-  return (
-    <pre className="codebox trace">
-      <span className="trace-head">{head}</span>
-      {frames.map((line, i) => (
-        <span
-          key={i}
-          className={line.includes('node_modules') || line.includes('node:internal') ? 'frame' : 'frame app'}
-        >
-          {'\n'}
-          {line}
-        </span>
-      ))}
-      {field.truncated && <span className="caption">{`\n… ${formatBytes(field.bytes)} in total`}</span>}
-    </pre>
-  )
+const LIB = /node_modules|node:internal|\(node:|^\s*at (async )?(new )?Promise/
+
+interface Frame {
+  fn: string
+  file: string
+  lib: boolean
 }
 
-function firstLine(f?: TextField) {
-  return f?.value.split('\n')[0]
+/** One V8 stack line ("    at fn (file:1:2)" or "    at file:1:2") as a function and a file. */
+function parseFrame(line: string): Frame | undefined {
+  const m = /^\s*at (?:async )?(?:(.+?) \((.+)\)|(.+))$/.exec(line)
+  if (!m) return undefined
+  const raw = (m[2] ?? m[3]).replace(/^file:\/\//, '')
+  const lib = LIB.test(line)
+  const nm = raw.lastIndexOf('node_modules/')
+  const src = raw.search(/\/(src|lib|app|dist)\//)
+  const file = nm >= 0 ? raw.slice(nm) : src >= 0 ? raw.slice(src + 1) : raw
+  return { fn: m[1] ?? '<anonymous>', file, lib }
 }
 
-function Outcome({ job, attempt }: { job: JobDetail; attempt: JobAttempt }) {
-  if (attempt.outcome === 'failed') {
-    const sameAs = job.attempts.filter(
-      (a) => a.n !== attempt.n && a.outcome === 'failed' && a.trace && firstLine(a.trace) === firstLine(attempt.trace)
-    )
-    return (
-      <>
-        {attempt.trace ? (
-          <Trace field={attempt.trace} />
-        ) : attempt.reason ? (
-          <pre className="codebox trace">
-            <span className="trace-head">{attempt.reason.value}</span>
-          </pre>
-        ) : (
-          <p className="caption">
-            BullMQ kept no stack trace for this attempt. Traces past the job's stackTraceLimit are dropped.
-          </p>
-        )}
-        {sameAs.length > 0 && (
-          <p className="caption">
-            {sameAs.length === 1 ? `Attempt ${sameAs[0].n}` : `Attempts ${sameAs.map((a) => a.n).join(', ')}`} failed
-            with the same error.
-          </p>
-        )}
-      </>
-    )
-  }
-  if (attempt.outcome === 'completed') {
-    return job.returnvalue ? (
-      <pre className="codebox">
-        <Json text={pretty(job.returnvalue)} />
-      </pre>
-    ) : (
-      <p className="caption">Completed with no return value.</p>
-    )
-  }
-  if (attempt.outcome === 'active') {
-    const pct = Number(job.progress)
-    return Number.isFinite(pct) && pct >= 0 && pct <= 100 ? (
-      <>
-        <div className="bar">
-          <i style={{ width: `${pct}%` }} />
-        </div>
-        <span className="caption">{pct}%, reported by job.updateProgress</span>
-      </>
-    ) : (
-      <p className="caption">{job.progress ? `Progress: ${job.progress}` : 'Running. No progress reported.'}</p>
-    )
-  }
-  return <p className="caption">Not started yet.</p>
+function splitTrace(text: string) {
+  const lines = text.split('\n')
+  const at = lines.findIndex((l) => /^\s*at /.test(l))
+  const head = (at < 0 ? lines : lines.slice(0, at)).join('\n').trim()
+  const frames = at < 0 ? [] : lines.slice(at).flatMap((l) => parseFrame(l) ?? [])
+  return { head, frames }
 }
 
-function CopyButton({ text, label = 'Copy', small = true }: { text: string; label?: string; small?: boolean }) {
+function CopyButton({ text, label = 'Copy', ghost = false }: { text: string; label?: string; ghost?: boolean }) {
   const [done, setDone] = useState(false)
   return (
     <button
       type="button"
-      className={small ? 'sm' : undefined}
+      className={ghost ? 'ghost' : undefined}
       onClick={() => {
         navigator.clipboard?.writeText(text).then(
           () => {
@@ -188,28 +155,482 @@ function CopyButton({ text, label = 'Copy', small = true }: { text: string; labe
         )
       }}
     >
-      <Copy size={small ? 12 : 14} aria-hidden="true" />
+      {done ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
       {done ? 'Copied' : label}
     </button>
   )
 }
 
-function FieldBlock({ title, field }: { title: string; field: TextField }) {
+/** The Added → Started → Finished strip, then each attempt on one time axis. */
+function Timeline({ job, now }: { job: JobDetail; now: number }) {
+  const ran = job.attempts.filter((a) => a.outcome !== 'pending')
+  const first = ran[0]
+  const firstStart = first?.startedAt
+  const started = firstStart ?? job.processedOn
+  const end = job.state === 'failed' || job.state === 'completed' ? job.finishedOn : undefined
+  const tone: Tone = job.state === 'failed' ? 'danger' : job.state === 'completed' ? 'success' : 'info'
+  const running = job.state === 'active'
+  const n = ran.length
+
   return (
-    <section className="sec">
-      <div className="sec-head">
-        <h2>
-          {title} <span className="caption">{formatBytes(field.bytes)}</span>
-        </h2>
-        <CopyButton text={field.value} />
+    <section className="ji-card">
+      <div className="ji-strip">
+        <div className="ji-cell">
+          <span className="ji-label">
+            <i className="ji-dot hollow" />
+            Added
+          </span>
+          <b className="ji-time">{clock(job.timestamp)}</b>
+          <span className="ji-sub">
+            {day(job.timestamp)}
+            {job.parent ? ' · by parent' : ''}
+          </span>
+        </div>
+        <Gap
+          label={started ? `waited ${dur(started - job.timestamp)}` : job.state === 'delayed' ? 'delayed' : 'waiting'}
+        />
+        <div className="ji-cell">
+          <span className="ji-label">
+            <i className="ji-dot" data-tone="info" />
+            Started
+          </span>
+          {started ? (
+            <>
+              <b className="ji-time">{clock(started)}</b>
+              <span className="ji-sub">
+                {firstStart && n > 1 && job.processedOn
+                  ? `latest attempt ${clock(job.processedOn)}`
+                  : firstStart && job.worker
+                    ? `on ${job.worker}`
+                    : ' '}
+              </span>
+            </>
+          ) : (
+            <>
+              <b className="ji-time not-yet">Not yet</b>
+              <span className="ji-sub">
+                {job.state === 'delayed' ? `runs at ${clock(job.timestamp + job.delay).slice(0, 8)}` : ' '}
+              </span>
+            </>
+          )}
+        </div>
+        <Gap
+          label={
+            started && end
+              ? `took ${dur(end - started)}${n > 1 ? ` · ${n} attempts` : ''}`
+              : started && running
+                ? `running ${dur(now - started)}${n > 1 ? ` · ${n} attempts` : ''}`
+                : ''
+          }
+        />
+        <div className="ji-cell end">
+          <span className="ji-label">
+            <i className={`ji-dot${running ? ' pulse' : ''}`} data-tone={end || running ? tone : undefined} />
+            {job.state === 'failed' ? 'Failed' : 'Finished'}
+          </span>
+          {end ? (
+            <>
+              <b className="ji-time" data-tone={job.state === 'failed' ? 'danger' : undefined}>
+                {clock(end)}
+              </b>
+              <span className="ji-sub">{dur(end - job.timestamp)} after it was added</span>
+            </>
+          ) : (
+            <>
+              <b className="ji-time not-yet">Not yet</b>
+              <span className="ji-sub">
+                {running && job.processedOn ? `running for ${dur(now - job.processedOn)}` : ' '}
+              </span>
+            </>
+          )}
+        </div>
       </div>
-      {field.truncated && (
-        <p className="caption">
-          Showing the first {formatBytes(field.value.length)} of {formatBytes(field.bytes)}.
+      <Lifecycle job={job} now={now} />
+    </section>
+  )
+}
+
+function Gap({ label }: { label: string }) {
+  return (
+    <div className="ji-gap">
+      <span>{label}</span>
+      <i />
+    </div>
+  )
+}
+
+/**
+ * A 14px track from when the job was added to when it finished (or now). Waiting is dotted, each
+ * attempt a solid segment coloured by its result, and the time between attempts (backoff) hatched.
+ * Attempts whose times the event stream no longer has are left out.
+ */
+function Lifecycle({ job, now }: { job: JobDetail; now: number }) {
+  const timed = job.attempts.filter((a): a is JobAttempt & { startedAt: number } => !!a.startedAt)
+  if (!timed.length) return null
+  const t0 = job.timestamp
+  const t1 = Math.max(job.finishedOn ?? now, ...timed.map((a) => a.finishedAt ?? now))
+  const span = Math.max(1, t1 - t0)
+  const pct = (t: number) => `${(((t - t0) / span) * 100).toFixed(3)}%`
+  const w = (a: number, b: number) => `${(((b - a) / span) * 100).toFixed(3)}%`
+  const missing = timed[0].n > 1
+  return (
+    <div className="ji-life">
+      <div className="ji-life-labels">
+        {timed.map((a) => {
+          const right = (a.startedAt - t0) / span > 0.7
+          return (
+            <span
+              key={a.n}
+              style={right ? { right: `calc(100% - ${pct(a.finishedAt ?? now)})` } : { left: pct(a.startedAt) }}
+            >
+              Attempt {a.n}
+              <em> · {a.finishedAt ? dur(a.finishedAt - a.startedAt) : 'running'}</em>
+            </span>
+          )
+        })}
+      </div>
+      <div className="ji-track">
+        <i
+          className="ji-wait"
+          style={{ left: 0, width: w(t0, timed[0].startedAt) }}
+          data-tip={
+            missing ? 'Earlier attempts: no longer in the event stream' : `Waiting · ${dur(timed[0].startedAt - t0)}`
+          }
+        />
+        {timed.map((a, i) => {
+          const end = a.finishedAt ?? now
+          const next = timed[i + 1]
+          return (
+            <Fragment key={a.n}>
+              <i
+                className={`ji-seg${a.outcome === 'active' ? ' pulse' : ''}`}
+                data-tone={a.outcome === 'failed' ? 'danger' : a.outcome === 'completed' ? 'success' : 'info'}
+                style={{ left: pct(a.startedAt), width: w(a.startedAt, end) }}
+                data-tip={`${clock(a.startedAt)} → ${a.finishedAt ? clock(a.finishedAt) : 'now'} · ${dur(end - a.startedAt)}`}
+              />
+              {next && a.finishedAt && (
+                <i
+                  className="ji-backoff"
+                  style={{ left: pct(a.finishedAt), width: w(a.finishedAt, next.startedAt) }}
+                  data-tip={`Backoff · ${dur(next.startedAt - a.finishedAt)}`}
+                />
+              )}
+            </Fragment>
+          )
+        })}
+        {job.state === 'delayed' && timed.at(-1)?.finishedAt && (
+          <i
+            className="ji-backoff"
+            style={{ left: pct(timed.at(-1)!.finishedAt!), right: 0 }}
+            data-tip="Backoff, then the next attempt"
+          />
+        )}
+      </div>
+      <div className="ji-life-gaps">
+        {timed.map((a, i) => {
+          const next = timed[i + 1]
+          if (!next || !a.finishedAt) return null
+          return (
+            <span key={a.n} style={{ left: pct((a.finishedAt + next.startedAt) / 2) }}>
+              backoff {dur(next.startedAt - a.finishedAt)}
+            </span>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+function ErrorView({
+  job,
+  selected,
+  setSelected,
+}: {
+  job: JobDetail
+  selected?: number
+  setSelected: (n: number) => void
+}) {
+  const failed = job.attempts.filter((a) => a.outcome === 'failed')
+  const attempt = failed.find((a) => a.n === selected) ?? failed[failed.length - 1]
+  if (!attempt) return <p className="ji-empty">No attempt has failed.</p>
+  const text = attempt.trace?.value ?? attempt.reason?.value
+  const { head, frames } = splitTrace(text ?? '')
+  const mine = frames.find((f) => !f.lib)
+  const heads = failed.map((a) => splitTrace(a.trace?.value ?? a.reason?.value ?? '').head)
+  const same = failed.length > 1 && heads.every((h) => h && h === heads[0])
+  return (
+    <div className="ji-error">
+      <div className="ji-error-head">
+        <div>
+          <p className="ji-msg">{head || attempt.reason?.value || 'Failed'}</p>
+          {mine && (
+            <p className="ji-thrown">
+              Thrown in <code>{mine.fn}</code> · {mine.file.replace(/:\d+$/, '')}
+            </p>
+          )}
+        </div>
+        {failed.length > 1 && (
+          <div className="seg" role="group" aria-label="Attempt">
+            {failed.map((a) => (
+              <button key={a.n} type="button" aria-pressed={a.n === attempt.n} onClick={() => setSelected(a.n)}>
+                Attempt {a.n}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+      {frames.length > 0 ? (
+        <div className="ji-frames">
+          {frames.map((f, i) => (
+            <div key={i} className={f.lib ? 'lib' : 'mine'}>
+              <span className="fn">{f.fn}</span>
+              <span className="file">{f.file}</span>
+            </div>
+          ))}
+        </div>
+      ) : (
+        !text && (
+          <p className="ji-empty">
+            BullMQ kept no stack trace for this attempt. Traces past the job's stackTraceLimit are dropped.
+          </p>
+        )
+      )}
+      {attempt.trace?.truncated && (
+        <p className="ji-note">Showing part of the trace; it is {formatBytes(attempt.trace.bytes)} in total.</p>
+      )}
+      {same && (
+        <p className="ji-note">
+          <Check size={13} aria-hidden="true" /> All {failed.length} failed attempts threw the same error.
         </p>
       )}
-      <pre className="codebox">{field.truncated ? field.value : <Json text={pretty(field)} />}</pre>
-    </section>
+    </div>
+  )
+}
+
+const LOG_LINE =
+  /^\[?(\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)?)\]?\s+(?:\[?(trace|debug|info|warn|warning|error|fatal)\]?:?\s+)?([\s\S]*)$/i
+const LEVEL_ONLY = /^\[?(trace|debug|info|warn|warning|error|fatal)\]?:?\s+([\s\S]*)$/i
+
+/**
+ * job.log() stores plain strings. When a line starts with an ISO time (and maybe a level), the
+ * time and level get their own columns and a divider marks where each attempt began.
+ */
+function Logs({ job, logs }: { job: JobDetail; logs: string[] }) {
+  const starts = job.attempts
+    .filter((a) => a.startedAt)
+    .map((a) => ({ n: a.n, at: a.startedAt!, failed: a.outcome === 'failed' }))
+  let prev: number | undefined
+  const rows: ReactNode[] = []
+  logs.forEach((line, i) => {
+    const m = LOG_LINE.exec(line)
+    const at = m ? Date.parse(m[1]) : NaN
+    const lv = m ? undefined : LEVEL_ONLY.exec(line)
+    const level = (m?.[2] ?? lv?.[1])?.toLowerCase()
+    const msg = m ? m[3] : lv ? lv[2] : line
+    if (!Number.isNaN(at) && starts.length) {
+      const idx = starts.findLastIndex((s) => s.at <= at + 50)
+      if (prev !== undefined && idx > prev && idx >= 0)
+        rows.push(
+          <div key={`d${i}`} className="ji-log-div">
+            <span>
+              {starts[idx - 1]?.failed ? `backoff, then attempt ${starts[idx].n}` : `attempt ${starts[idx].n}`}
+            </span>
+          </div>
+        )
+      prev = idx
+    }
+    rows.push(
+      <div key={i} className="ji-log">
+        <span className="t">{Number.isNaN(at) ? '' : clock(at)}</span>
+        <span className="lv" data-level={level}>
+          {level ?? ''}
+        </span>
+        <span className="m">{msg}</span>
+      </div>
+    )
+  })
+  return <div className="ji-logs">{rows}</div>
+}
+
+function DataView({
+  field,
+  editBlocked,
+  onSave,
+}: {
+  field: TextField
+  editBlocked: string | false
+  onSave: (v: unknown) => Promise<void>
+}) {
+  const [draft, setDraft] = useState<string>()
+  const [err, setErr] = useState<string>()
+  if (draft !== undefined)
+    return (
+      <div className="ji-edit">
+        <textarea
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          spellCheck={false}
+          rows={Math.min(24, draft.split('\n').length + 1)}
+          autoFocus
+        />
+        {err && <p className="ji-note danger">{err}</p>}
+        <div className="ji-edit-actions">
+          <button type="button" onClick={() => setDraft(undefined)}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="primary"
+            onClick={() => {
+              let value: unknown
+              try {
+                value = JSON.parse(draft)
+              } catch (e) {
+                setErr(`Not valid JSON: ${(e as Error).message}`)
+                return
+              }
+              onSave(value).then(
+                () => setDraft(undefined),
+                (e: Error) => setErr(e.message)
+              )
+            }}
+          >
+            Save data
+          </button>
+        </div>
+      </div>
+    )
+  return (
+    <>
+      <FieldKV field={field} empty="No data" />
+      {editBlocked === false && !field.truncated && (
+        <EditHint
+          onEdit={() => {
+            setErr(undefined)
+            setDraft(pretty(field))
+          }}
+        />
+      )}
+    </>
+  )
+}
+
+/** The Edit button lives in the tab bar; this registers it through a portal-free callback. */
+function EditHint({ onEdit }: { onEdit: () => void }) {
+  useEffect(() => {
+    window.addEventListener('bullship:edit-data', onEdit)
+    return () => window.removeEventListener('bullship:edit-data', onEdit)
+  }, [onEdit])
+  return null
+}
+
+function FieldKV({ field, empty }: { field: TextField; empty: string }) {
+  if (field.truncated)
+    return (
+      <>
+        <p className="ji-note">
+          Showing the first {formatBytes(field.value.length)} of {formatBytes(field.bytes)}.
+        </p>
+        <pre className="ji-raw">{field.value}</pre>
+      </>
+    )
+  let value: unknown = field.value
+  try {
+    value = JSON.parse(field.value)
+  } catch {}
+  return <KV value={value} empty={empty} />
+}
+
+function Progress({ job }: { job: JobDetail }) {
+  const pct = Number(job.progress)
+  const numeric = job.progress !== undefined && Number.isFinite(pct) && pct >= 0 && pct <= 100
+  return (
+    <div className="ji-progress">
+      {numeric ? (
+        <div className="ji-bar">
+          <div>
+            <i style={{ width: `${pct}%` }} />
+          </div>
+          <b>{pct}%</b>
+        </div>
+      ) : job.progress ? (
+        <FieldKV field={{ value: job.progress, bytes: job.progress.length, truncated: false }} empty="No progress" />
+      ) : (
+        <p className="ji-empty">No progress reported yet.</p>
+      )}
+      <p className="ji-note">
+        From <code>job.updateProgress</code>.
+        {job.worker && (
+          <>
+            {' '}
+            Running on <code>{job.worker}</code>, which renews the job's lock while it works.
+          </>
+        )}
+      </p>
+    </div>
+  )
+}
+
+type Tab = 'error' | 'return' | 'progress' | 'logs' | 'data' | 'options'
+
+function JobMenu({
+  items,
+}: {
+  items: Array<{ label: string; icon: ReactNode; onClick: () => void; danger?: boolean; disabled?: string | false }>
+}) {
+  const [open, setOpen] = useState(false)
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!open) return
+    const onDown = (e: PointerEvent) => !ref.current?.contains(e.target as Node) && setOpen(false)
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      // Escape closes the menu only; without this the page's handler goes back to the queue.
+      e.stopPropagation()
+      setOpen(false)
+    }
+    document.addEventListener('pointerdown', onDown)
+    document.addEventListener('keydown', onKey)
+    ref.current?.querySelector<HTMLElement>('.emenu button')?.focus()
+    return () => {
+      document.removeEventListener('pointerdown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [open])
+  return (
+    <div className="emenu-wrap" ref={ref}>
+      <button
+        type="button"
+        className="icon-only"
+        aria-label="More actions"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      >
+        <Ellipsis size={16} aria-hidden="true" />
+      </button>
+      {open && (
+        <div className="menu emenu ji-menu" role="menu">
+          {items.map((it) => (
+            <button
+              key={it.label}
+              type="button"
+              role="menuitem"
+              className={it.danger ? 'danger-text' : undefined}
+              disabled={!!it.disabled}
+              title={it.disabled || undefined}
+              onClick={() => {
+                setOpen(false)
+                it.onClick()
+              }}
+            >
+              {it.icon}
+              {it.label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
   )
 }
 
@@ -231,36 +652,56 @@ export function JobPage({
   const [logStart, setLogStart] = useState(0)
   const { data: logs } = usePolled<JobLogsResponse>(`${base}/logs?start=${logStart}&pageSize=${LOG_PAGE}`, 5_000)
   const [note, setNote] = useState<string>()
-  const [confirmRemove, setConfirmRemove] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [now, setNow] = useState(Date.now())
+  const [dialog, ask] = useConfirm()
   const denied = useDenied('operator')
 
-  const requested = Number(params.get('attempt')) || undefined
-  const selected = job
-    ? (job.attempts.find((a) => a.n === requested) ?? job.attempts[job.attempts.length - 1])
-    : undefined
-  const selectAttempt = (n: number) =>
-    go(`${jobHref(conn, queue, id)}${toQuery(withParams(params, { attempt: n }))}`, true)
+  const running = job?.state === 'active'
+  useEffect(() => {
+    if (!running) return
+    const t = setInterval(() => setNow(Date.now()), 250)
+    return () => clearInterval(t)
+  }, [running])
+
+  const setParam = (changes: Record<string, string | number | undefined>) =>
+    go(`${jobHref(conn, queue, id)}${toQuery(withParams(params, changes))}`, true)
+
+  const hasFailure = !!job?.attempts.some((a) => a.outcome === 'failed')
+  const firstTab: Tab | undefined = !job
+    ? undefined
+    : job.state === 'completed'
+      ? 'return'
+      : job.state === 'active'
+        ? 'progress'
+        : hasFailure
+          ? 'error'
+          : undefined
+  const tabs: Array<[Tab, string]> = [
+    ...(firstTab
+      ? [
+          [firstTab, firstTab === 'error' ? 'Error' : firstTab === 'return' ? 'Return value' : 'Progress'] as [
+            Tab,
+            string,
+          ],
+        ]
+      : []),
+    ['logs', 'Logs'],
+    ['data', 'Data'],
+    ['options', 'Options'],
+  ]
+  const wanted = params.get('tab') as Tab | null
+  const tab: Tab = tabs.some(([t]) => t === wanted) ? wanted! : (tabs[0]?.[0] ?? 'logs')
+  const selected = Number(params.get('attempt')) || undefined
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (isTyping(e) || e.metaKey || e.ctrlKey || document.querySelector('.overlay')) return
-      if (e.key === 'Escape') {
-        if (confirmRemove) setConfirmRemove(false)
-        else go(queueHref(conn, queue))
-      } else if (
-        (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'h' || e.key === 'l') &&
-        job &&
-        selected
-      ) {
-        const i = job.attempts.indexOf(selected)
-        const next = job.attempts[i + (e.key === 'ArrowRight' || e.key === 'l' ? 1 : -1)]
-        if (next) selectAttempt(next.n)
-      }
+      if (e.key === 'Escape') go(queueHref(conn, queue))
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [conn, queue, job, selected, confirmRemove, params])
+  }, [conn, queue])
 
   const act = async (action: 'retry' | 'promote' | 'remove') => {
     setBusy(true)
@@ -271,9 +712,8 @@ export function JobPage({
         setNote(
           action === 'retry'
             ? `Moved to waiting. Attempt ${(job?.attemptsMade ?? 0) + 1} runs when a worker picks it up.`
-            : `Promoted job ${id} to waiting.`
+            : 'Promoted to waiting.'
         )
-        go(jobHref(conn, queue, id), true)
         reload()
       }
     } catch (e) {
@@ -283,8 +723,64 @@ export function JobPage({
     }
   }
 
-  const finished = job?.state === 'failed' || job?.state === 'completed'
-  const status = job && statusLine(job)
+  const duplicate = async () => {
+    setBusy(true)
+    try {
+      const { id: newId } = await post<{ id: string }>(`${base}/duplicate`)
+      go(jobHref(conn, queue, newId))
+    } catch (e) {
+      setNote((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const remove = async () => {
+    if (
+      await ask({
+        title: `Remove job #${id}?`,
+        body: (
+          <>
+            Its data and logs are deleted from <code>{queue}</code>.
+          </>
+        ),
+        confirmLabel: 'Remove job',
+        danger: true,
+      })
+    )
+      await act('remove')
+  }
+
+  const saveData = async (data: unknown) => {
+    await api(`${base}/data`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ data }),
+    })
+    reload()
+  }
+
+  const status = job && statusOf(job)
+  const failedAttempts = job?.attempts.filter((a) => a.outcome === 'failed') ?? []
+  const errAttempt = failedAttempts.find((a) => a.n === selected) ?? failedAttempts.at(-1)
+  const copyText = !job
+    ? ''
+    : tab === 'error'
+      ? (errAttempt?.trace?.value ?? errAttempt?.reason?.value ?? '')
+      : tab === 'return'
+        ? pretty(job.returnvalue ?? { value: '', bytes: 0, truncated: false })
+        : tab === 'progress'
+          ? (job.progress ?? '')
+          : tab === 'logs'
+            ? (logs?.logs.join('\n') ?? '')
+            : tab === 'data'
+              ? pretty(job.data)
+              : pretty(job.opts)
+  const editDenied =
+    denied ||
+    (running && 'A worker is running this job') ||
+    (job?.data.truncated && 'This data is too large to edit here')
+
   return (
     <Frame
       crumbs={[
@@ -297,7 +793,7 @@ export function JobPage({
         ...(job && job.state !== 'unknown'
           ? [
               <a key="s" href={queueHref(conn, queue, { tab: job.state in JOB_TABS ? job.state : undefined })}>
-                {job.state[0].toUpperCase() + job.state.slice(1)}
+                {job.state === 'active' ? 'Running' : job.state[0].toUpperCase() + job.state.slice(1)}
               </a>,
             ]
           : []),
@@ -306,192 +802,213 @@ export function JobPage({
         </span>,
       ]}
     >
-      <div className="page job">
-        {error && <div className="error">{error}</div>}
-
-        <header className="job-head">
-          <div className="stack tight">
-            <h1 className="job-title">
-              <span className="mono">{job?.name ?? <Skeleton width={160} />}</span> <span className="faint">#{id}</span>
-            </h1>
-            {status ? (
-              <span className="status" data-tone={status.tone}>
-                <span className="dot" />
-                {status.text}
-              </span>
-            ) : (
-              <Skeleton width={200} />
-            )}
+      <div className="ji">
+        <div className="ji-main">
+          {error && <div className="error">{error}</div>}
+          <header className="ji-head">
+            <div className="ji-title">
+              <h1>
+                <span className="mono">{job?.name ?? <Skeleton width={160} />}</span>{' '}
+                <span className="faint">#{id}</span>
+              </h1>
+              {status ? (
+                <span className="ji-pill" data-tone={status.tone}>
+                  <i />
+                  {status.text}
+                </span>
+              ) : (
+                <Skeleton width={200} />
+              )}
+            </div>
             {job && (
-              <p className="meta">
-                <span>
-                  Queue{' '}
-                  <a className="mono" href={queueHref(conn, queue)}>
-                    {queue}
-                  </a>
+              <div className="ji-actions">
+                {job.state === 'failed' && (
+                  <button
+                    type="button"
+                    className="primary"
+                    disabled={busy || !!denied}
+                    title={denied || undefined}
+                    onClick={() => void act('retry')}
+                  >
+                    <RotateCcw size={14} aria-hidden="true" />
+                    Retry
+                  </button>
+                )}
+                {!running && (
+                  <button
+                    type="button"
+                    disabled={busy || !!denied}
+                    title={denied || 'Add a new job with the same name, data and options'}
+                    onClick={() => void duplicate()}
+                  >
+                    <Copy size={14} aria-hidden="true" />
+                    Duplicate
+                  </button>
+                )}
+                <CopyButton text={id} label="Copy ID" />
+                <JobMenu
+                  items={[
+                    ...(job.state === 'delayed'
+                      ? [
+                          {
+                            label: 'Promote now',
+                            icon: <Zap size={14} aria-hidden="true" />,
+                            onClick: () => void act('promote'),
+                            disabled: denied,
+                          },
+                        ]
+                      : []),
+                    {
+                      label: 'Remove job',
+                      icon: <Trash2 size={14} aria-hidden="true" />,
+                      danger: true,
+                      onClick: () => void remove(),
+                      disabled: denied || (running && 'Active jobs are locked by a worker'),
+                    },
+                  ]}
+                />
+              </div>
+            )}
+          </header>
+          {note && (
+            <p className="ji-note" role="status">
+              {note}
+            </p>
+          )}
+
+          {job && (
+            <>
+              <Timeline job={job} now={running ? now : (job.finishedOn ?? Date.now())} />
+
+              <section className="ji-card ji-tabs-card">
+                <div className="ji-tabs" role="tablist">
+                  {tabs.map(([t, label]) => (
+                    <button
+                      key={t}
+                      type="button"
+                      role="tab"
+                      aria-selected={t === tab}
+                      onClick={() => setParam({ tab: t === tabs[0][0] ? undefined : t })}
+                    >
+                      {label}
+                      {t === 'logs' && <span className="n">{formatCount(logs?.total ?? job.logCount)}</span>}
+                    </button>
+                  ))}
+                  <span className="ji-tabs-end">
+                    {tab === 'data' && !job.data.truncated && (
+                      <button
+                        type="button"
+                        className="ghost"
+                        disabled={!!editDenied}
+                        title={editDenied || undefined}
+                        onClick={() => window.dispatchEvent(new Event('bullship:edit-data'))}
+                      >
+                        <Pencil size={13} aria-hidden="true" />
+                        Edit
+                      </button>
+                    )}
+                    {copyText && <CopyButton text={copyText} ghost />}
+                  </span>
+                </div>
+                <div className="ji-tab-body">
+                  {tab === 'error' && (
+                    <ErrorView job={job} selected={selected} setSelected={(n) => setParam({ attempt: n })} />
+                  )}
+                  {tab === 'return' &&
+                    (job.returnvalue ? (
+                      <FieldKV field={job.returnvalue} empty="No return value" />
+                    ) : (
+                      <p className="ji-empty">Completed with no return value.</p>
+                    ))}
+                  {tab === 'progress' && <Progress job={job} />}
+                  {tab === 'logs' &&
+                    (logs?.logs.length ? (
+                      <>
+                        <Logs job={job} logs={logs.logs} />
+                        {logs.total > LOG_PAGE && (
+                          <Pager
+                            page={Math.floor(logStart / LOG_PAGE) + 1}
+                            pages={Math.ceil(logs.total / LOG_PAGE)}
+                            setPage={(p) => setLogStart((p - 1) * LOG_PAGE)}
+                          />
+                        )}
+                      </>
+                    ) : (
+                      <p className="ji-empty">
+                        No logs. Workers write them with <code>job.log()</code>.
+                      </p>
+                    ))}
+                  {tab === 'data' && <DataView field={job.data} editBlocked={editDenied || false} onSave={saveData} />}
+                  {tab === 'options' && <FieldKV field={job.opts} empty="BullMQ's defaults" />}
+                </div>
+              </section>
+            </>
+          )}
+        </div>
+
+        {job && status && (
+          <aside className="ji-rail">
+            <h2>Properties</h2>
+            <dl>
+              <dt>Status</dt>
+              <dd>
+                <span className="ji-pill sm" data-tone={status.tone}>
+                  <i />
+                  {status.short}
                 </span>
-                <span title={formatTime(job.timestamp)}>
-                  Added <b>{clock(job.timestamp)}</b>
-                </span>
-                {job.parent && (
-                  <span>
-                    Parent{' '}
+              </dd>
+              <dt>Queue</dt>
+              <dd>
+                <a className="mono" href={queueHref(conn, queue)}>
+                  {queue}
+                </a>
+              </dd>
+              <dt>Job ID</dt>
+              <dd className="mono-num">{id}</dd>
+              <dt>Attempts</dt>
+              <dd>
+                {job.attempts.filter((a) => a.outcome !== 'pending').length}
+                {job.maxAttempts ? ` of ${job.maxAttempts}` : ''}
+              </dd>
+              <dt>Backoff</dt>
+              <dd className={job.backoff ? undefined : 'faint'}>{job.backoff ?? 'none'}</dd>
+              <dt>Priority</dt>
+              <dd>{job.priority}</dd>
+              {job.delay > 0 && (
+                <>
+                  <dt>Delay</dt>
+                  <dd>{dur(job.delay)}</dd>
+                </>
+              )}
+              {job.worker && (
+                <>
+                  <dt>Worker</dt>
+                  <dd className="mono">{job.worker}</dd>
+                </>
+              )}
+              {job.parent && (
+                <>
+                  <dt>Parent</dt>
+                  <dd>
                     <a className="mono" href={jobHref(conn, job.parent.queue, job.parent.id)}>
                       {job.parent.queue} #{job.parent.id}
                     </a>
-                  </span>
-                )}
-                <span>
-                  Priority <b>{job.priority}</b>
-                </span>
-                {job.delay > 0 && (
-                  <span>
-                    Delay <b>{formatCount(job.delay)} ms</b>
-                  </span>
-                )}
-              </p>
-            )}
-          </div>
-          {job && (
-            <div className="actions">
-              <Action
-                variant="primary"
-                busy={busy}
-                onClick={() => act('retry')}
-                disabledReason={denied || (!finished && 'Only failed or completed jobs can be retried')}
-              >
-                <RotateCcw size={14} aria-hidden="true" />
-                Retry
-              </Action>
-              {job.state === 'delayed' && (
-                <Action busy={busy} onClick={() => act('promote')} disabledReason={denied} quiet>
-                  Promote
-                </Action>
+                  </dd>
+                </>
               )}
-              <CopyButton text={id} label="Copy ID" small={false} />
-              <Action
-                busy={busy}
-                onClick={() => setConfirmRemove(true)}
-                disabledReason={denied || (job.state === 'active' && 'Active jobs are locked by a worker')}
-                quiet={!!denied}
-              >
-                Remove
-              </Action>
-            </div>
-          )}
-        </header>
-        {confirmRemove && (
-          <div className="confirm" role="alert">
-            <span>
-              Remove job #{id} from <code>{queue}</code>? Its data and logs are deleted.
-            </span>
-            <span className="actions">
-              <button className="danger solid" disabled={busy} onClick={() => act('remove')} autoFocus>
-                Remove job
-              </button>
-              <button onClick={() => setConfirmRemove(false)}>Cancel</button>
-            </span>
-          </div>
-        )}
-        {note && (
-          <p className="caption" role="status">
-            {note}
-          </p>
-        )}
-
-        {job && selected && (
-          <>
-            <section className="sec">
-              <h2>Attempts {job.backoff && <span className="caption">{job.backoff}</span>}</h2>
-              <div className="attempts" role="tablist" aria-label="Attempts">
-                {job.attempts.map((a, i) => {
-                  const prev = job.attempts[i - 1]
-                  const gap = prev?.finishedAt && a.startedAt ? a.startedAt - prev.finishedAt : undefined
-                  return (
-                    <Fragment key={a.n}>
-                      {i > 0 && (
-                        <span className="gap" title={gap !== undefined ? 'Wait between attempts (backoff)' : undefined}>
-                          {gap !== undefined ? duration(gap) : ''}
-                        </span>
-                      )}
-                      <button
-                        role="tab"
-                        className="attempt"
-                        aria-selected={a.n === selected.n}
-                        onClick={() => selectAttempt(a.n)}
-                      >
-                        <span className="attempt-name">
-                          <Dot tone={TONE[a.outcome]} />
-                          Attempt {a.n}
-                        </span>
-                        <span
-                          className="caption"
-                          title={
-                            a.startedAt || a.outcome === 'pending'
-                              ? undefined
-                              : 'BullMQ keeps times only for the latest attempt. Earlier ones come from the queue\u2019s event stream, which BullMQ trims to about 10,000 events, so this attempt\u2019s have been dropped.'
-                          }
-                        >
-                          {a.startedAt
-                            ? clock(a.startedAt)
-                            : a.outcome === 'pending'
-                              ? 'not started'
-                              : 'time no longer kept'}
-                          {a.startedAt && a.finishedAt
-                            ? `, ${duration(a.finishedAt - a.startedAt)}`
-                            : a.outcome === 'active'
-                              ? ', running'
-                              : ''}
-                        </span>
-                      </button>
-                    </Fragment>
-                  )
-                })}
-              </div>
-            </section>
-
-            <section className="sec">
-              <div className="sec-head">
-                <h2>
-                  {selected.outcome === 'failed'
-                    ? 'Error'
-                    : selected.outcome === 'completed'
-                      ? 'Return value'
-                      : 'Progress'}{' '}
-                  <span className="caption">attempt {selected.n}</span>
-                </h2>
-                {selected.outcome === 'failed' && (selected.trace || selected.reason) && (
-                  <CopyButton text={(selected.trace ?? selected.reason)!.value} />
-                )}
-              </div>
-              <Outcome job={job} attempt={selected} />
-            </section>
-
-            <section className="sec">
-              <h2>
-                Logs <span className="caption">{formatCount(logs?.total ?? job.logCount)}, all attempts</span>
-              </h2>
-              {logs?.logs.length ? (
-                <pre className="codebox logs">{logs.logs.join('\n')}</pre>
-              ) : (
-                <p className="caption">No logs. Workers write logs with job.log().</p>
+              {job.kept && (
+                <>
+                  <dt>Kept</dt>
+                  <dd>
+                    {job.kept.completed} done · {job.kept.failed} failed
+                  </dd>
+                </>
               )}
-              {logs && logs.total > LOG_PAGE && (
-                <Pager
-                  page={Math.floor(logStart / LOG_PAGE) + 1}
-                  pages={Math.ceil(logs.total / LOG_PAGE)}
-                  setPage={(p) => setLogStart((p - 1) * LOG_PAGE)}
-                />
-              )}
-            </section>
-
-            <div className="two">
-              <FieldBlock title="Data" field={job.data} />
-              <FieldBlock title="Options" field={job.opts} />
-            </div>
-          </>
+            </dl>
+          </aside>
         )}
       </div>
+      {dialog}
     </Frame>
   )
 }

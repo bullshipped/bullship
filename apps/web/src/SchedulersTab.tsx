@@ -7,6 +7,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { SchedulerRow, SchedulerRun, SchedulersResponse } from '@bullship/shared'
 import { api, formatCount, post, usePolled } from './api.ts'
 import { useDenied } from './auth.tsx'
+import { KV } from './components.tsx'
 import { hhmm } from './jobFilters.ts'
 import { jobHref, queueHref } from './router.ts'
 
@@ -653,29 +654,6 @@ function DayTrack({ s, from, now }: { s: SchedulerRow; from: number; now: number
         <span style={{ left: '100%' }}>tmrw {hhmm(from + DAY)}</span>
       </div>
     </>
-  )
-}
-
-/** An object flattened to dotted keys, one row each. */
-function KV({ value, empty }: { value: unknown; empty: string }) {
-  const rows: Array<[string, unknown]> = []
-  const walk = (v: unknown, key: string) => {
-    if (v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length) {
-      for (const [k, x] of Object.entries(v)) walk(x, key ? `${key}.${k}` : k)
-    } else rows.push([key || 'value', v])
-  }
-  walk(value, '')
-  if (!rows.length || (rows.length === 1 && rows[0][0] === 'value' && typeof rows[0][1] === 'object'))
-    return <p className="faint sc-none">{empty}</p>
-  return (
-    <div className="sc-kv">
-      {rows.map(([k, v]) => (
-        <div key={k}>
-          <span className="k">{k}</span>
-          <span className={typeof v === 'number' || typeof v === 'boolean' ? 'v jn' : 'v js'}>{JSON.stringify(v)}</span>
-        </div>
-      ))}
-    </div>
   )
 }
 

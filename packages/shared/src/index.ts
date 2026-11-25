@@ -343,7 +343,7 @@ export interface JobDetail {
   finishedOn?: number
   attemptsMade: number
   maxAttempts?: number
-  /** For example "exponential backoff, 2 s base". */
+  /** For example "exponential · 2 s" (the base delay). */
   backoff?: string
   delay: number
   priority: number
@@ -354,6 +354,10 @@ export interface JobDetail {
   attempts: JobAttempt[]
   parent?: { queue: string; id: string }
   logCount: number
+  /** processedBy: the worker's name option, or its connection name. */
+  worker?: string
+  /** How many finished jobs the job's removeOnComplete/removeOnFail keep: "1,000", "all", "none". */
+  kept?: { completed: string; failed: string }
 }
 
 export interface JobLogsResponse {

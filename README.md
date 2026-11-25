@@ -13,8 +13,9 @@ column.
 The Completed column counts the completed jobs Redis still keeps. BullMQ deletes older ones past
 `removeOnComplete`, so this is usually a fixed cap, not a total.
 Every view lives in the URL, `⌘K` searches queues and jumps to jobs, and `j`/`k` move through
-rows. The job page shows each attempt as a pill with its own stack trace, then logs, then data
-and options side by side.
+rows. The job page shows when the job was added, started and finished, each attempt and backoff on
+one time bar (earlier attempts' times come from the queue's event stream), each attempt's stack
+trace, logs split by attempt, and the job's data, which you can edit or duplicate into a new job.
 
 ## Run it
 

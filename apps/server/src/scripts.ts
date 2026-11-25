@@ -57,8 +57,8 @@ for _, field in ipairs({'data', 'opts', 'returnvalue', 'failedReason'}) do
   out[#out + 1] = value
   out[#out + 1] = len
 end
-local f = redis.call('HMGET', key, 'name', 'timestamp', 'processedOn', 'finishedOn', 'atm', 'ats', 'delay', 'priority', 'progress', 'parentKey')
-for i = 1, 10 do out[#out + 1] = f[i] or '' end
+local f = redis.call('HMGET', key, 'name', 'timestamp', 'processedOn', 'finishedOn', 'atm', 'ats', 'delay', 'priority', 'progress', 'parentKey', 'pb')
+for i = 1, 11 do out[#out + 1] = f[i] or '' end
 out[#out + 1] = redis.call('LLEN', KEYS[2])
 local tlen = redis.call('HSTRLEN', key, 'stacktrace')
 local traces = {}

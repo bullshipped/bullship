@@ -264,6 +264,40 @@ export function createApi(pool: RedisPool, service: QueueService, store: Connect
     return c.json({ ok: true })
   })
 
+  /** Adds a new job with the same name, data and options. Returns the new job's id. */
+  q.post('/:queue/jobs/:id/duplicate', async (c) => {
+    const id = c.req.param('id')
+    const newId = await service.mutate(c.req.param('conn')!, c.req.param('queue'), async (queue) => {
+      const job = await queue.getJob(id)
+      if (!job) throw new NotFoundError(`Job not found: ${id}`)
+      // A custom jobId would make BullMQ return the existing job; repeat options belong to a scheduler.
+      const {
+        jobId: _jobId,
+        repeat: _repeat,
+        repeatJobKey: _key,
+        parent: _parent,
+        ...opts
+      } = job.opts as Record<string, unknown>
+      return (await queue.add(job.name, job.data, opts)).id
+    })
+    return c.json({ id: newId })
+  })
+
+  /** Replaces the job's data (body { data }) with BullMQ's updateData. */
+  q.put('/:queue/jobs/:id/data', async (c) => {
+    const id = c.req.param('id')
+    const body = (await c.req.json().catch(() => undefined)) as { data?: unknown } | undefined
+    if (!body || !('data' in body)) throw new BadRequest('Give the new data as { data }')
+    await service.mutate(c.req.param('conn')!, c.req.param('queue'), async (queue) => {
+      const job = await queue.getJob(id)
+      if (!job) throw new NotFoundError(`Job not found: ${id}`)
+      if ((await job.getState()) === 'active')
+        throw new BadRequest('A worker is running this job; edit its data after it finishes')
+      await job.updateData(body.data)
+    })
+    return c.json({ ok: true })
+  })
+
   /**
    * Retry, promote or remove chosen jobs: body { ids } for a selection, or { tab, filter }
    * (the same fields as the jobs list) for every matching job, up to LIMITS.maxBulk.

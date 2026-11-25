@@ -1162,19 +1162,21 @@ export class QueueService {
     }
     const at = (i: number) => field(row[1 + i * 2], row[2 + i * 2])
     const optional = (i: number) => (Number(row[2 + i * 2]) > 0 ? at(i) : undefined)
-    const [name, timestamp, processedOn, finishedOn, atm, , delay, priority, progress, parentKey] = row
-      .slice(9, 19)
+    const [name, timestamp, processedOn, finishedOn, atm, , delay, priority, progress, parentKey, processedBy] = row
+      .slice(9, 20)
       .map(String)
     const traces: TextField[] = []
-    for (let i = 21; i < row.length; i += 2) traces.push(field(row[i], row[i + 1]))
+    for (let i = 22; i < row.length; i += 2) traces.push(field(row[i], row[i + 1]))
     const opts = at(1)
     let maxAttempts: number | undefined
     let backoff: string | undefined
+    let kept: JobDetail['kept']
     if (!opts.truncated) {
       try {
         const o = JSON.parse(opts.value)
         if (typeof o.attempts === 'number') maxAttempts = o.attempts
         backoff = describeBackoff(o.backoff)
+        kept = { completed: keptOf(o.removeOnComplete), failed: keptOf(o.removeOnFail) }
       } catch {}
     }
     const attempts = attemptsOf(
@@ -1216,7 +1218,9 @@ export class QueueService {
       returnvalue: optional(2),
       attempts,
       parent: parentId && parentQueue ? { queue: parentQueue, id: parentId } : undefined,
-      logCount: Number(row[19]),
+      logCount: Number(row[20]),
+      worker: processedBy || undefined,
+      kept,
     }
   }
 
@@ -1413,16 +1417,32 @@ function attemptsOf(
   return attempts
 }
 
+/** For example "exponential · 2 s" (the base delay) or "fixed · 500 ms". */
 function describeBackoff(b: unknown): string | undefined {
   const secs = (ms: number) => (ms % 1000 === 0 ? `${ms / 1000} s` : `${ms} ms`)
-  if (typeof b === 'number' && b > 0) return `fixed backoff, ${secs(b)}`
+  if (typeof b === 'number' && b > 0) return `fixed · ${secs(b)}`
   if (b && typeof b === 'object') {
     const { type, delay } = b as { type?: string; delay?: number }
     if (!type) return undefined
-    if (typeof delay !== 'number') return `${type} backoff`
-    return type === 'exponential' ? `exponential backoff, ${secs(delay)} base` : `${type} backoff, ${secs(delay)}`
+    return typeof delay === 'number' ? `${type} · ${secs(delay)}` : type
   }
   return undefined
+}
+
+/** How long BullMQ keeps a finished job, from removeOnComplete/removeOnFail. */
+function keptOf(v: unknown): string {
+  const age = (s: number) => (s % 86_400 === 0 ? `${s / 86_400} d` : s % 3600 === 0 ? `${s / 3600} h` : `${s} s`)
+  if (v === true) return 'none'
+  if (typeof v === 'number') return v.toLocaleString('en-US')
+  if (v && typeof v === 'object') {
+    const { count, age: a } = v as { count?: number; age?: number }
+    const parts = [
+      typeof count === 'number' ? count.toLocaleString('en-US') : '',
+      typeof a === 'number' ? `up to ${age(a)}` : '',
+    ].filter(Boolean)
+    if (parts.length) return parts.join(', ')
+  }
+  return 'all'
 }
 
 /** Connection-wide figures for the stat strip, summed over every queue. */

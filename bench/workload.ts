@@ -127,12 +127,24 @@ for (const plan of plans) {
     new Worker(
       plan.name,
       async (job) => {
-        await job.log(`start ${job.id}`)
+        // Logs start with an ISO time and a level, so the Job page can split them into columns.
+        const log = (level: string, msg: string) => job.log(`${new Date().toISOString()} ${level} ${msg}`)
+        await log('info', `start ${job.name} (attempt ${job.attemptsMade + 1})`)
         // Real work takes a while, so durations, the Started column and "Working on" mean something.
         const slow = plan.name === 'email.send' ? 4000 : job.name === 'digest-weekly' ? 2500 : 600
-        await new Promise((r) => setTimeout(r, 50 + Math.random() * slow))
-        if (Math.random() < plan.failRate) throw new Error(plan.err(job.data.i))
-        return { ok: true }
+        const wait = 50 + Math.random() * slow
+        await new Promise((r) => setTimeout(r, wait / 2))
+        await job.updateProgress(50)
+        await log('debug', 'halfway')
+        await new Promise((r) => setTimeout(r, wait / 2))
+        if (Math.random() < plan.failRate) {
+          const message = plan.err(job.data.i)
+          await log('error', message)
+          throw new Error(message)
+        }
+        await job.updateProgress(100)
+        await log('info', 'done')
+        return { ok: true, ms: Math.round(wait) }
       },
       {
         connection: conn(),

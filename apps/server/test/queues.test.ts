@@ -380,7 +380,8 @@ describe('job attempts', () => {
       '7',
       {
         atm: '3',
-        opts: '{"attempts":3,"backoff":{"type":"exponential","delay":2000}}',
+        opts: '{"attempts":3,"backoff":{"type":"exponential","delay":2000},"removeOnComplete":1000,"removeOnFail":{"age":86400}}',
+        pb: 'email-7f9c',
         failedReason: 'third',
         stacktrace: JSON.stringify(['Error: second\n    at a', 'Error: third\n    at b']),
         parentKey: `${prefix}:users.onboard:9921`,
@@ -397,7 +398,9 @@ describe('job attempts', () => {
       ]
     )
     assert.equal(detail.maxAttempts, 3)
-    assert.equal(detail.backoff, 'exponential backoff, 2 s base')
+    assert.equal(detail.backoff, 'exponential · 2 s')
+    assert.equal(detail.worker, 'email-7f9c')
+    assert.deepEqual(detail.kept, { completed: '1,000', failed: 'up to 1 d' })
     assert.deepEqual(detail.parent, { queue: 'users.onboard', id: '9921' })
   })
 

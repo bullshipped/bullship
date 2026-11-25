@@ -332,3 +332,26 @@ export function Frame({ crumbs, children }: { crumbs: ReactNode[]; children: Rea
     </div>
   )
 }
+
+/** An object flattened to dotted keys, one row each. */
+export function KV({ value, empty }: { value: unknown; empty: string }) {
+  const rows: Array<[string, unknown]> = []
+  const walk = (v: unknown, key: string) => {
+    if (v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length) {
+      for (const [k, x] of Object.entries(v)) walk(x, key ? `${key}.${k}` : k)
+    } else rows.push([key || 'value', v])
+  }
+  walk(value, '')
+  if (!rows.length || (rows.length === 1 && rows[0][0] === 'value' && typeof rows[0][1] === 'object'))
+    return <p className="faint kv-none">{empty}</p>
+  return (
+    <div className="kv">
+      {rows.map(([k, v]) => (
+        <div key={k}>
+          <span className="k">{k}</span>
+          <span className={typeof v === 'number' || typeof v === 'boolean' ? 'v jn' : 'v js'}>{JSON.stringify(v)}</span>
+        </div>
+      ))}
+    </div>
+  )
+}

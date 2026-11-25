@@ -68,7 +68,12 @@ export async function createAuth(opts: { enabled: boolean; dataDir: string; secr
     // Unset, the URL comes from each request, so Bullship works on any host name without
     // configuration. Set it (BULLSHIP_URL=https://…) to pin the host and get Secure cookies.
     baseURL: opts.url,
-    advanced: { useSecureCookies: opts.url?.startsWith('https://') ?? false },
+    advanced: {
+      useSecureCookies: opts.url?.startsWith('https://') ?? false,
+      // Behind a TLS-terminating proxy the request arrives as http://, so without this the
+      // browser's https:// Origin fails the check. A cross-site page can't set these headers.
+      trustedProxyHeaders: !opts.url,
+    },
     emailAndPassword: { enabled: true, minPasswordLength: 8 },
     rateLimit: { enabled: true },
     telemetry: { enabled: false },

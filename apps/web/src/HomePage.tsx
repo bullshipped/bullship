@@ -250,7 +250,7 @@ export function HomePage({
                 const token = g.key ?? OTHER_GROUP
                 return (
                   <Fragment key={token}>
-                    <GroupRow group={g} onToggle={() => toggleGroup(token)} />
+                    <GroupRow group={g} onToggle={() => toggleGroup(token, !g.open)} />
                     {g.rows.map((q) => (
                       <QueueRow key={q.name} q={q} conn={conn} sel={sel} onSelect={(n) => set({ sel: n })} child />
                     ))}
@@ -385,11 +385,12 @@ const encList = (xs: string[]) => enc(xs.map(enc).join(','))
 
 /**
  * Which groups the user opened or closed against their default, and which show every row.
- * Kept for the browser session, per connection.
+ * A group the user opens shows every row; only groups that open on their own start with just
+ * their problem queues. Kept for the browser session, per connection.
  */
 function useGroupState(
   conn: string
-): [{ flip: string[]; more: string[] }, (token: string) => void, (token: string) => void] {
+): [{ flip: string[]; more: string[] }, (token: string, opening: boolean) => void, (token: string) => void] {
   const key = `bullship-groups:${conn}`
   const read = () => {
     try {
@@ -405,8 +406,11 @@ function useGroupState(
     sessionStorage.setItem(key, JSON.stringify(next))
     setState(next)
   }
-  const toggle = (t: string) =>
-    update({ ...state, flip: state.flip.includes(t) ? state.flip.filter((x: string) => x !== t) : [...state.flip, t] })
+  const toggle = (t: string, opening: boolean) =>
+    update({
+      flip: state.flip.includes(t) ? state.flip.filter((x: string) => x !== t) : [...state.flip, t],
+      more: opening && !state.more.includes(t) ? [...state.more, t] : state.more,
+    })
   const expand = (t: string) => update({ ...state, more: [...state.more, t] })
   return [state, toggle, expand]
 }

@@ -1,6 +1,6 @@
 // One word for a queue's state, shared by the server (attention counts, health sort, filters)
 // and the UI (the home Status column, the attention bar and the queue page), so they agree.
-import type { QueueSummary } from './index.ts'
+import type { QueueFilter, QueueSummary } from './index.ts'
 
 export type VerdictWord = 'Paused' | 'Stalled' | 'Failing' | 'Degraded' | 'Idle' | 'Healthy'
 
@@ -40,4 +40,11 @@ export function verdictOf(q: Pick<QueueSummary, 'isPaused' | 'counts' | 'workers
   if (finished === 0 && waiting === 0 && q.counts.active === 0) return of('Idle')
   if (!q.recent && q.health.tone === 'warning') return of('Degraded')
   return of('Healthy')
+}
+
+/** What each queue filter keeps. The server filters with it, and so does the home page when it holds every queue. */
+export const QUEUE_FILTER_MATCH: Record<Exclude<QueueFilter, 'all'>, (q: QueueSummary) => boolean> = {
+  attention: (q) => verdictOf(q).attention,
+  failed: (q) => q.counts.failed > 0,
+  paused: (q) => q.isPaused,
 }

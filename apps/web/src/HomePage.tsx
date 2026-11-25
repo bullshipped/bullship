@@ -2,7 +2,7 @@ import { ChevronDown, RotateCcw, Search } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { QueueDetail, QueueErrorsResponse, QueueFilter, QueueListResponse, QueueSort, QueueSummary, SortDir } from '@bullship/shared'
 import { QUEUE_FILTERS, QUEUE_SORTS } from '@bullship/shared'
-import { verdictOf } from '@bullship/shared'
+import { QUEUE_FILTER_MATCH, verdictOf } from '@bullship/shared'
 import { formatCount, post, usePolled } from './api.ts'
 import { Dot, Frame, Pager, Skeleton, SortHeader, Sparkline, StepChart, useConfirm } from './components.tsx'
 import { verdict } from './QueueHealth.tsx'
@@ -42,12 +42,20 @@ export function HomePage({ conn, connName, params }: { conn: string; connName: s
   const set = (changes: Record<string, string | number | undefined | null>, replace = true) =>
     go(homeHref(conn, withParams(params, changes)), replace)
 
+  // When every queue fits on one page, fetch them all once and filter and search in the
+  // browser, so switching a filter needs no round trip. Larger fleets filter and page on the server.
+  const fleet = useRef<number | undefined>(undefined)
+  const local = fleet.current !== undefined && fleet.current <= PAGE_SIZE
   const { data, error } = usePolled<QueueListResponse>(
-    `/c/${enc(conn)}/queues?page=${page}&pageSize=${PAGE_SIZE}&sort=${sort}&dir=${dir}&filter=${show}&search=${enc(search)}`,
+    local
+      ? `/c/${enc(conn)}/queues?pageSize=${PAGE_SIZE}&sort=${sort}&dir=${dir}`
+      : `/c/${enc(conn)}/queues?page=${page}&pageSize=${PAGE_SIZE}&sort=${sort}&dir=${dir}&filter=${show}&search=${enc(search)}`,
     3_000
   )
+  if (data && (local || !search)) fleet.current = local ? data.total : data.filterCounts.all
+  const view = local && data ? filterLocally(data, show, search) : data
   // Live refreshes keep rows in place under the pointer; a sort, filter or page the user picks applies at once.
-  const rows = useStableOrder(data?.queues, `${sort}:${dir}:${show}:${search}:${page}`)
+  const rows = useStableOrder(view?.queues, `${sort}:${dir}:${show}:${search}:${page}`)
 
   // j/k and arrows move the keyboard cursor between rows; Enter opens that queue.
   useEffect(() => {
@@ -70,7 +78,7 @@ export function HomePage({ conn, connName, params }: { conn: string; connName: s
     return () => window.removeEventListener('keydown', onKey)
   }, [rows, sel, conn, params])
 
-  const pages = data ? Math.max(1, Math.ceil(data.total / PAGE_SIZE)) : 1
+  const pages = view ? Math.max(1, Math.ceil(view.total / PAGE_SIZE)) : 1
   return (
     <Frame crumbs={[<span key="c">{connName}</span>, <span key="q" className="here">Queues</span>]}>
       <div className="page home">
@@ -84,7 +92,7 @@ export function HomePage({ conn, connName, params }: { conn: string; connName: s
           <div className="tabs" role="tablist" aria-label="Filter queues">
             {QUEUE_FILTERS.map((f) => (
               <button key={f} role="tab" aria-selected={f === show} onClick={() => set({ show: f === 'all' ? undefined : f, page: undefined }, false)}>
-                {FILTER_LABEL[f]} <span className="count">{data ? formatCount(data.filterCounts[f]) : ''}</span>
+                {FILTER_LABEL[f]} <span className="count">{view ? formatCount(view.filterCounts[f]) : ''}</span>
               </button>
             ))}
           </div>
@@ -155,7 +163,7 @@ export function HomePage({ conn, connName, params }: { conn: string; connName: s
               </a>
             )
           })}
-          {data && rows.length === 0 && (
+          {view && rows.length === 0 && (
             <p className="caption empty">
               {search ? `No queue matches \u201c${search}\u201d.` : show !== 'all' ? `No queues under \u201c${FILTER_LABEL[show]}\u201d.` : 'No BullMQ queues found under this prefix.'}
             </p>
@@ -168,6 +176,16 @@ export function HomePage({ conn, connName, params }: { conn: string; connName: s
       </div>
     </Frame>
   )
+}
+
+/** The server's filter and name search, applied to a list that already holds every queue. */
+function filterLocally(data: QueueListResponse, show: QueueFilter, search: string): QueueListResponse {
+  const needle = search.toLowerCase()
+  const named = needle ? data.queues.filter((q) => q.name.toLowerCase().includes(needle)) : data.queues
+  const filterCounts = { all: named.length, attention: 0, failed: 0, paused: 0 }
+  for (const q of named) for (const f of ['attention', 'failed', 'paused'] as const) if (QUEUE_FILTER_MATCH[f](q)) filterCounts[f]++
+  const queues = show === 'all' ? named : named.filter(QUEUE_FILTER_MATCH[show])
+  return { ...data, queues, total: queues.length, filterCounts }
 }
 
 const ATTENTION_KEY = 'bullship-attention-open'

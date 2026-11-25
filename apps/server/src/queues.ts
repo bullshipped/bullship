@@ -27,7 +27,7 @@ import type {
 import { JOB_STATES, JOB_TABS } from '@bullship/shared'
 import { SharedResults } from './cache.ts'
 import type { RedisPool } from './redis-pool.ts'
-import { verdictOf } from '@bullship/shared'
+import { QUEUE_FILTER_MATCH, verdictOf } from '@bullship/shared'
 import { ERROR_GROUPS, FILTER_JOBS, JOB_DETAIL, JOB_RUNS, QUEUE_BACKLOG, JOB_SUMMARIES, QUEUE_METRICS, SORT_JOBS } from './scripts.ts'
 
 /** Hard limits that keep every request's memory bounded regardless of Redis size. */
@@ -779,11 +779,7 @@ const SORT_FIELD: Record<JobSort, string> = {
   priority: 'priority',
 }
 
-const QUEUE_FILTER: Record<Exclude<QueueFilter, 'all'>, (q: QueueSummary) => boolean> = {
-  attention: (q) => verdictOf(q).attention,
-  failed: (q) => q.counts.failed > 0,
-  paused: (q) => q.isPaused,
-}
+const QUEUE_FILTER = QUEUE_FILTER_MATCH
 
 const QUEUE_SORT_VALUE: Record<QueueSort, (q: QueueSummary) => number | string | null> = {
   name: (q) => q.name,

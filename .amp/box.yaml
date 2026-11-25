@@ -28,3 +28,5 @@ services:
       BULLSHIP_DATA_DIR="$AMP_DEPLOYMENT_DATA_DIRECTORY/bullship" exec node --max-semi-space-size=1 server.js'
     env:
       REDIS_URL: redis://127.0.0.1:6390
+      # The address people open: session cookies become Secure and sign-in accepts only this origin.
+      BULLSHIP_URL: https://bullship--muros.onamp.dev

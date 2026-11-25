@@ -8,6 +8,7 @@ import { Action, Frame, useConfirm } from './components.tsx'
 import { ErrorsTab } from './ErrorsTab.tsx'
 import { JobsTab } from './JobsTab.tsx'
 import { usePins } from './pins.ts'
+import { tzOffset } from './prefs.ts'
 import { QueueHealth } from './QueueHealth.tsx'
 import { SchedulersTab } from './SchedulersTab.tsx'
 import { SettingsTab } from './SettingsTab.tsx'
@@ -46,10 +47,7 @@ export function QueuePage({
   const base = `/c/${enc(conn)}/queues/${enc(queue)}`
   const { data: detail, error, reload } = usePolled<QueueDetail>(base, 3_000)
   // The Errors tab count: open error types in the last 24 hours.
-  const { data: errorTab } = usePolled<ErrorTabResponse>(
-    `${base}/error-groups?window=24h&tz=${new Date().getTimezoneOffset()}`,
-    15_000
-  )
+  const { data: errorTab } = usePolled<ErrorTabResponse>(`${base}/error-groups?window=24h&tz=${tzOffset()}`, 15_000)
   const openErrors = errorTab?.groups.filter((g) => g.status === 'open').length
   const [pins, togglePin] = usePins(conn)
   const pinned = pins.includes(queue)

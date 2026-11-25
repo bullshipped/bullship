@@ -1,6 +1,10 @@
 import { Hono } from 'hono'
 import type { Context } from 'hono'
+import bullmqPkg from 'bullmq/package.json' with { type: 'json' }
+import bullshipPkg from '../package.json' with { type: 'json' }
 import type {
+  GeneralSettings,
+  MembersActivity,
   AlertOperator,
   AlertRuleInput,
   AlertScope,
@@ -28,7 +32,8 @@ export function createApi(
   store: ConnectionStore,
   auth: Auth,
   alerts: AlertService,
-  monitor: ConnectionMonitor
+  monitor: ConnectionMonitor,
+  general: { url?: string; dataDir: string } = { dataDir: '' }
 ) {
   const api = new Hono<AuthEnv>()
 
@@ -110,6 +115,7 @@ export function createApi(
   api.delete('/connections/:id', async (c) => {
     const id = c.req.param('id')
     await store.remove(id)
+    alerts.removeConnection(id)
     service.forgetQueues(id)
     monitor.forget(id)
     return c.json({ ok: true })
@@ -425,8 +431,33 @@ export function createApi(
   api.get('/c/:conn/flows/:queue/:id', async (c) =>
     c.json(await service.flow(c.req.param('conn'), c.req.param('queue'), c.req.param('id')))
   )
+  /** Settings › General: how this server is set up. Read only; it all comes from the environment. */
+  api.get('/settings', (c) =>
+    c.json<GeneralSettings>({
+      version: bullshipPkg.version,
+      bullmqVersion: bullmqPkg.version,
+      ...(general.url && { url: general.url }),
+      encrypted: store.encrypted,
+      connectionsEditable: store.editable,
+      dataDir: general.dataDir,
+    })
+  )
+  /** Settings › Members: last active per person, for admins (it reads every session). */
+  api.get('/members/activity', (c) => {
+    if (!atLeast(c.get('user').role, 'admin')) return c.json({ error: 'This needs the admin role' }, 403)
+    return c.json<MembersActivity>(auth.activity())
+  })
+  /** Settings › Your account: what Better Auth's session doesn't say. */
+  api.get('/account', (c) => c.json({ passwordChangedAt: auth.passwordChangedAt(c.get('user').id) ?? null }))
+
   // Alerts: rules per connection, and the destinations every connection's rules send to.
   api.get('/destinations', (c) => c.json(alerts.destinations()))
+  api.put('/destinations/:id', async (c) =>
+    c.json(alerts.updateDestination(c.req.param('id'), await body<Partial<NewDestination>>(c)))
+  )
+  api.post('/destinations/:id/test', async (c) => c.json(await alerts.testDestination(c.req.param('id'))))
+  /** Tests a destination before it is saved; the add dialog enables Add only after this passes. */
+  api.post('/alert-destinations/test', async (c) => c.json(await alerts.testUnsaved(await body<NewDestination>(c))))
   api.post('/destinations', async (c) => c.json(alerts.addDestination(await body<NewDestination>(c)), 201))
   api.delete('/destinations/:id', (c) => {
     alerts.removeDestination(c.req.param('id'))

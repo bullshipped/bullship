@@ -2,13 +2,14 @@
 // resolving, with notifications delivered to a local HTTP endpoint standing in for a webhook.
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
+import { createHmac } from 'node:crypto'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
 import { Redis } from 'ioredis'
-import { replay, type AlertSeries } from '@bullship/shared'
+import { replay, type AlertSeries, type WebhookBody } from '@bullship/shared'
 import { AlertService } from '../src/alerts.ts'
 import { QueueService } from '../src/queues.ts'
 import { RedisPool } from '../src/redis-pool.ts'
@@ -18,12 +19,15 @@ const prefix = `bsalert${process.pid}`
 const redis = new Redis(url)
 const pool = new RedisPool([{ id: 't', name: 'Test', url, prefix }])
 const dataDir = mkdtempSync(join(tmpdir(), 'bullship-alerts-'))
-const received: Array<{ status: string; title: string }> = []
+const received: WebhookBody[] = []
+const SECRET = 'hook-secret'
 const sink = createServer((req, res) => {
   let body = ''
   req.on('data', (c: Buffer) => (body += c))
   req.on('end', () => {
-    received.push(JSON.parse(body) as { status: string; title: string })
+    // Bullship signs the exact body it sends; drop anything whose signature doesn't match.
+    const sig = `sha256=${createHmac('sha256', SECRET).update(body).digest('hex')}`
+    if (req.headers['x-bullship-signature'] === sig) received.push(JSON.parse(body) as WebhookBody)
     res.end('ok')
   })
 })
@@ -53,6 +57,7 @@ test('a rule over every queue fires on the queue over its threshold only, remind
   const hook = alerts.addDestination({
     kind: 'webhook',
     target: `http://127.0.0.1:${(sink.address() as AddressInfo).port}/`,
+    secret: SECRET,
   })
   const rule = alerts.create(
     't',
@@ -75,8 +80,8 @@ test('a rule over every queue fires on the queue over its threshold only, remind
   assert.deepEqual(view.firingOn, ['a'])
   assert.equal(view.value, 5)
   assert.deepEqual(
-    received.map((r) => [r.status, r.title]),
-    [['firing', 'Failures on a (Test)']]
+    received.map((r) => [r.event, r.rule, r.connection, r.queue, r.value, r.threshold, r.window]),
+    [['alert.fired', 'Failures', 'Test', 'a', 5, 2, '5 min']]
   )
 
   // Still firing: no new notice until the repeat interval has passed.
@@ -86,7 +91,7 @@ test('a rule over every queue fires on the queue over its threshold only, remind
   await failures('a', 5, Date.now() - 10_000)
   await alerts.tick()
   assert.equal(received.length, 2)
-  assert.equal(received[1].status, 'firing')
+  assert.equal(received[1].event, 'alert.fired')
 
   // The failures age out of the window: it resolves and says so once.
   t.mock.timers.setTime(Date.now() + 10 * 60_000)
@@ -94,7 +99,7 @@ test('a rule over every queue fires on the queue over its threshold only, remind
   view = alerts.list('t').rules.find((r) => r.id === rule.id)!
   assert.equal(view.status, 'ok')
   assert.equal(received.length, 3)
-  assert.equal(received[2].status, 'resolved')
+  assert.equal(received[2].event, 'alert.resolved')
   const events = alerts.detail('t', rule.id).events.map((e) => e.kind)
   assert.deepEqual(events, ['resolved', 'fired'])
   t.mock.timers.reset()

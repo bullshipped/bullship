@@ -10,6 +10,7 @@ import { api, formatBytes, formatCount, post, usePolled } from './api.ts'
 import { useDenied } from './auth.tsx'
 import { Frame, KV, Pager, Skeleton, useConfirm } from './components.tsx'
 import { go, homeHref, isTyping, jobHref, queueHref, withParams } from './router.ts'
+import { wall } from './prefs.ts'
 
 const enc = encodeURIComponent
 const LOG_PAGE = 200
@@ -72,11 +73,11 @@ function dur(ms: number) {
 const pad = (n: number, w = 2) => String(n).padStart(w, '0')
 /** 14:21:02.840 */
 function clock(ms: number) {
-  const d = new Date(ms)
+  const d = wall(ms)
   return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}`
 }
 const day = (ms: number) =>
-  new Date(ms).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }).replace(',', '')
+  wall(ms).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }).replace(',', '')
 
 type Tone = 'danger' | 'success' | 'info' | undefined
 

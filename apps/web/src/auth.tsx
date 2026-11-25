@@ -1,11 +1,11 @@
 // Who is signed in, and what their role allows. AuthGate shows the sign-in page until there is
 // a user; any API call that answers 401 (session expired or revoked) sends the user back to it.
-import { CircleAlert, KeyRound, LogOut } from 'lucide-react'
-import { createContext, useContext, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { createPortal } from 'react-dom'
+import { Check, Eye, EyeOff, KeyRound, LogOut } from 'lucide-react'
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { atLeast, type MeResponse, type Role } from '@bullship/shared'
-import { api } from './api.ts'
-import { PasswordInput, SignInPage } from './SignInPage.tsx'
+import { api, formatAgo, usePolled } from './api.ts'
+import { Dialog, Field, InputBox } from './Dialog.tsx'
+import { SignInPage } from './SignInPage.tsx'
 
 export const SIGNED_OUT = 'bullship:signed-out'
 
@@ -33,6 +33,9 @@ export function AuthGate({ children }: { children: ReactNode }) {
 
 export const useMe = () => useContext(Me)
 
+/** Reads /me again, after the signed-in person changes their own name or email. */
+export const reloadMe = () => window.dispatchEvent(new Event(SIGNED_OUT))
+
 /** Why the signed-in user cannot do something that needs `min`, or false when they can. Pass it as an Action's disabledReason. */
 export function useDenied(min: Role): string | false {
   const { auth, user } = useMe()
@@ -49,13 +52,7 @@ export function UserMenu() {
   const { auth, user } = useMe()
   const [open, setOpen] = useState(false)
   const [changing, setChanging] = useState(false)
-  const [toast, setToast] = useState<string>()
   const ref = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    if (!toast) return
-    const t = setTimeout(() => setToast(undefined), 4000)
-    return () => clearTimeout(t)
-  }, [toast])
   useEffect(() => {
     if (!open) return
     const onDown = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && setOpen(false)
@@ -97,17 +94,7 @@ export function UserMenu() {
           </button>
         </div>
       )}
-      {changing && (
-        <ChangePasswordDialog
-          onClose={() => setChanging(false)}
-          onChanged={() => (setChanging(false), setToast('Password changed. Your other sessions are signed out.'))}
-        />
-      )}
-      {toast && (
-        <div className="toast" role="status">
-          {toast}
-        </div>
-      )}
+      {changing && <ChangePasswordDialog onClose={() => setChanging(false)} onChanged={() => setChanging(false)} />}
     </div>
   )
 }
@@ -128,73 +115,176 @@ const initials = (name: string) =>
     .map((w) => w[0]!.toUpperCase())
     .join('')
 
-/** Changes the signed-in person's own password; their sessions on other devices end. */
-function ChangePasswordDialog({ onClose, onChanged }: { onClose: () => void; onChanged: () => void }) {
-  const [error, setError] = useState<string>()
+/** "Safari on iPhone", from a User-Agent string; good enough to tell sessions apart. */
+export function browserOf(ua?: string | null): string {
+  if (!ua) return 'An unknown browser'
+  const pick = (pairs: Array<[RegExp, string]>, none: string) => pairs.find(([re]) => re.test(ua))?.[1] ?? none
+  const browser = pick(
+    [
+      [/Edg\//, 'Edge'],
+      [/Firefox\//, 'Firefox'],
+      [/Chrome\//, 'Chrome'],
+      [/Safari\//, 'Safari'],
+      [/curl\//, 'curl'],
+    ],
+    'A browser'
+  )
+  const os = pick(
+    [
+      [/iPhone/, 'iPhone'],
+      [/iPad/, 'iPad'],
+      [/Android/, 'Android'],
+      [/Mac OS X|Macintosh/, 'Mac'],
+      [/Windows/, 'Windows'],
+      [/Linux/, 'Linux'],
+    ],
+    ''
+  )
+  return os ? `${browser} on ${os}` : browser
+}
+
+export interface SessionRow {
+  id: string
+  userAgent?: string | null
+  updatedAt: string
+}
+
+/** This browser's session and the person's others, newest first. */
+export function useSessions() {
+  const { data: sessions, reload } = usePolled<SessionRow[]>('/auth/list-sessions')
+  const { data: here } = usePolled<{ session: { id: string } } | null>('/auth/get-session')
+  const others = (sessions ?? [])
+    .filter((s) => s.id !== here?.session.id)
+    .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
+  return { loaded: !!sessions, others, reload }
+}
+
+/** 0 to 4 filled segments and their label, from length and whether it has more than letters. */
+export function strength(pw: string): { n: number; label: string; tone: 'red' | 'amber' | 'green' } {
+  if (pw.length < 8) return { n: pw ? 1 : 0, label: pw ? 'Too short' : '', tone: 'red' }
+  if (pw.length < 12) return { n: 2, label: 'Okay', tone: 'amber' }
+  if (pw.length >= 14 && /[^a-zA-Z]/.test(pw)) return { n: 4, label: 'Strong', tone: 'green' }
+  return { n: 3, label: 'Good', tone: 'green' }
+}
+
+/** Changes the signed-in person's own password, and by default signs out their other sessions. */
+export function ChangePasswordDialog({ onClose, onChanged }: { onClose: () => void; onChanged: () => void }) {
+  const { user } = useMe()
+  const { others } = useSessions()
+  const [current, setCurrent] = useState('')
+  const [next, setNext] = useState('')
+  const [repeat, setRepeat] = useState('')
+  const [show, setShow] = useState(false)
+  const [revoke, setRevoke] = useState(true)
   const [busy, setBusy] = useState(false)
-  const submit = async (e: FormEvent<HTMLFormElement>) => {
-    e.preventDefault()
-    const form = Object.fromEntries(new FormData(e.currentTarget)) as Record<string, string>
-    if (form.newPassword !== form.confirm) return setError('The new passwords don\u2019t match.')
+  const [wrong, setWrong] = useState<string>()
+  const [error, setError] = useState<string>()
+  const s = strength(next)
+  const matches = repeat !== '' && repeat === next
+  const mismatch = repeat !== '' && repeat !== next
+  const valid = current !== '' && next.length >= 8 && matches
+  const submit = async () => {
+    if (!valid) return
     setBusy(true)
+    setWrong(undefined)
     setError(undefined)
     try {
       await api('/auth/change-password', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          currentPassword: form.currentPassword,
-          newPassword: form.newPassword,
-          revokeOtherSessions: true,
-        }),
+        body: JSON.stringify({ currentPassword: current, newPassword: next, revokeOtherSessions: revoke }),
       })
       onChanged()
     } catch (err) {
-      setError((err as Error).message)
+      const m = (err as Error).message
+      if (/invalid password|incorrect/i.test(m)) setWrong('That isn\u2019t your current password.')
+      else setError(m)
       setBusy(false)
     }
   }
-  return createPortal(
-    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <form
-        className="dialog pw-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="pw-title"
-        onKeyDown={(e) => e.key === 'Escape' && onClose()}
-        onSubmit={(e) => void submit(e)}
-      >
-        <h2 id="pw-title">Change password</h2>
-        <p className="dialog-lede">You stay signed in here. Bullship signs you out everywhere else.</p>
-        <label className="field">
-          <span className="field-label">Current password</span>
-          <PasswordInput name="currentPassword" autoComplete="current-password" autoFocus />
-        </label>
-        <label className="field">
-          <span className="field-label">New password</span>
-          <PasswordInput name="newPassword" autoComplete="new-password" minLength={8} />
-          <span className="field-help">At least 8 characters.</span>
-        </label>
-        <label className="field">
-          <span className="field-label">Confirm new password</span>
-          <PasswordInput name="confirm" autoComplete="new-password" minLength={8} />
-        </label>
-        {error && (
-          <p className="form-error" role="alert">
-            <CircleAlert size={14} aria-hidden="true" />
-            {error}
-          </p>
-        )}
-        <div className="dialog-actions">
+  return (
+    <Dialog
+      title="Change password"
+      sub={`For ${user?.email ?? 'you'}.`}
+      onClose={onClose}
+      onSubmit={() => void submit()}
+      foot={
+        <>
+          {error && <span className="dl-status danger-text">{error}</span>}
+          <span className="spacer" />
           <button type="button" onClick={onClose}>
             Cancel
           </button>
-          <button type="submit" className="primary" disabled={busy}>
+          <button type="submit" className="primary" disabled={!valid || busy}>
             {busy ? 'Changing…' : 'Change password'}
           </button>
+        </>
+      }
+    >
+      <Field label="Current password" error={wrong}>
+        <InputBox bad={!!wrong}>
+          <input
+            type="password"
+            autoComplete="current-password"
+            autoFocus
+            value={current}
+            onChange={(e) => (setCurrent(e.target.value), setWrong(undefined))}
+          />
+        </InputBox>
+      </Field>
+      <div className="dl-field">
+        <label className="dl-label" htmlFor="pw-new">
+          New password
+        </label>
+        <InputBox>
+          <input
+            id="pw-new"
+            type={show ? 'text' : 'password'}
+            autoComplete="new-password"
+            value={next}
+            onChange={(e) => setNext(e.target.value)}
+          />
+          <button
+            type="button"
+            className="dl-icon"
+            aria-label={show ? 'Hide password' : 'Show password'}
+            onClick={() => setShow(!show)}
+          >
+            {show ? <EyeOff size={15} aria-hidden="true" /> : <Eye size={15} aria-hidden="true" />}
+          </button>
+        </InputBox>
+        <div className="dl-strength" data-tone={s.tone} aria-label={s.label ? `Strength: ${s.label}` : undefined}>
+          {[1, 2, 3, 4].map((i) => (
+            <i key={i} data-on={i <= s.n || undefined} />
+          ))}
+          <span>{s.label}</span>
         </div>
-      </form>
-    </div>,
-    document.body
+      </div>
+      <Field label="Repeat new password" error={mismatch ? 'The two passwords don\u2019t match.' : undefined}>
+        <InputBox bad={mismatch}>
+          <input
+            type={show ? 'text' : 'password'}
+            autoComplete="new-password"
+            value={repeat}
+            onChange={(e) => setRepeat(e.target.value)}
+          />
+          {matches && <Check size={15} className="dl-tick" aria-label="Matches" />}
+        </InputBox>
+      </Field>
+      <label className="dl-check">
+        <input type="checkbox" checked={revoke} onChange={(e) => setRevoke(e.target.checked)} />
+        <span>
+          Sign out my other sessions
+          <small>
+            {others.length
+              ? `${others
+                  .slice(0, 2)
+                  .map((o) => `${browserOf(o.userAgent)}, last active ${formatAgo(Date.parse(o.updatedAt))}`)
+                  .join('; ')}${others.length > 2 ? `; and ${others.length - 2} more` : ''}.`
+              : 'You aren\u2019t signed in anywhere else.'}
+          </small>
+        </span>
+      </label>
+    </Dialog>
   )
 }

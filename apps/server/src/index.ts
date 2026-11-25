@@ -40,7 +40,7 @@ monitor.start(() => store.list().map((c) => c.id))
 
 const app = new Hono()
 app.on(['GET', 'POST'], '/api/auth/*', (c) => auth.handler(c.req.raw))
-app.route('/api', createApi(pool, service, store, auth, alerts, monitor))
+app.route('/api', createApi(pool, service, store, auth, alerts, monitor, { url: config.url, dataDir: config.dataDir }))
 
 // The built UI: next to the bundled server in dist/public, or apps/web/dist when running from
 // source. Files stream from disk (the OS page cache keeps them hot), precompressed when the

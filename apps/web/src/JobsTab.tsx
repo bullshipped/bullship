@@ -17,6 +17,7 @@ import { FilterChips, FilterPopover } from './JobFilters.tsx'
 import { activeFields, filterBody, filterQuery, formatMs, hhmm, readFilters, type FilterField } from './jobFilters.ts'
 import { go, homeHref, isTyping, jobHref } from './router.ts'
 import { useDenied } from './auth.tsx'
+import { wall } from './prefs.ts'
 
 type Params = Record<string, string | number | undefined | null>
 type Ask = (o: {
@@ -111,8 +112,8 @@ const ARRIVED: Partial<Record<JobTab, (j: JobSummary) => number | undefined>> = 
 /** 24-hour time today, or the date for older jobs. */
 function clock(ms?: number) {
   if (!ms) return ''
-  const d = new Date(ms)
-  return d.toDateString() === new Date().toDateString()
+  const d = wall(ms)
+  return d.toDateString() === wall(Date.now()).toDateString()
     ? hhmm(ms)
     : d.toLocaleDateString([], { month: 'short', day: 'numeric' })
 }

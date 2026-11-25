@@ -12,10 +12,11 @@ import {
   type AlertOperator,
   type AlertSeries,
 } from '@bullship/shared'
+import { wall } from './prefs.ts'
 
 const W = 960
 const pad = (n: number) => String(n).padStart(2, '0')
-export const hm = (ms: number) => `${pad(new Date(ms).getHours())}:${pad(new Date(ms).getMinutes())}`
+export const hm = (ms: number) => `${pad(wall(ms).getHours())}:${pad(wall(ms).getMinutes())}`
 
 /** A reading split into its number and the rest: ["343", " in last 5 min"], ["81%", " of maxmemory"]. */
 export function readingParts(metric: AlertMetric, value: number, windowMs: number): [string, string] {

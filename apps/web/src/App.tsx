@@ -42,10 +42,13 @@ import {
 } from './router.ts'
 import { Logo } from './Logo.tsx'
 import { SettingsPage } from './SettingsPage.tsx'
+import { setTheme, usePrefs } from './prefs.ts'
 
 const enc = encodeURIComponent
 
 export function App() {
+  // Every time on screen follows Settings › Times, so a change re-renders the whole app.
+  usePrefs()
   const route = useRoute()
   const { data: connectionList, error, reload } = usePolled<ConnectionsResponse>('/connections', 10_000)
   const connections = connectionList?.connections
@@ -438,18 +441,17 @@ function ConnectionItem({ c, current, onPick }: { c: ConnectionInfo; current: bo
   )
 }
 
-/** Light follows the system until the user picks; the pick is kept in localStorage. */
+/** A shortcut for Settings › General › Theme: flips between light and dark. */
 function ThemeToggle() {
-  const effective = () =>
-    (document.documentElement.dataset.theme as 'light' | 'dark' | undefined) ??
-    (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
-  const [theme, setTheme] = useState(effective)
+  const { theme: pref } = usePrefs()
+  const [systemDark, setSystemDark] = useState(() => matchMedia('(prefers-color-scheme: dark)').matches)
   useEffect(() => {
     const media = matchMedia('(prefers-color-scheme: dark)')
-    const sync = () => setTheme(effective())
+    const sync = () => setSystemDark(media.matches)
     media.addEventListener('change', sync)
     return () => media.removeEventListener('change', sync)
   }, [])
+  const theme = pref === 'system' ? (systemDark ? 'dark' : 'light') : pref
   const next = theme === 'dark' ? 'light' : 'dark'
   return (
     <button
@@ -457,11 +459,7 @@ function ThemeToggle() {
       className="icon-btn"
       aria-label={`Switch to ${next} theme`}
       title={`Switch to ${next} theme`}
-      onClick={() => {
-        document.documentElement.dataset.theme = next
-        localStorage.setItem('bullship-theme', next)
-        setTheme(next)
-      }}
+      onClick={() => setTheme(next)}
     >
       {theme === 'dark' ? <Sun size={15} aria-hidden="true" /> : <Moon size={15} aria-hidden="true" />}
     </button>

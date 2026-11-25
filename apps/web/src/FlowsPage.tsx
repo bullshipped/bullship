@@ -18,6 +18,7 @@ import { useDenied } from './auth.tsx'
 import { Dot, Frame } from './components.tsx'
 import { JobMenu } from './JobPage.tsx'
 import { flowsHref, go, homeHref, jobHref, queueHref, withParams } from './router.ts'
+import { wall } from './prefs.ts'
 
 const enc = encodeURIComponent
 const PAGE = 50
@@ -46,7 +47,7 @@ const ATTENTION: Record<FlowStatus, number> = { blocked: 0, failed: 1, running: 
 
 const pad = (n: number) => String(n).padStart(2, '0')
 function hms(ms: number) {
-  const d = new Date(ms)
+  const d = wall(ms)
   return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
 }
 /** 1.8 s, 11 s, 2m 14s, 1h 05m. */
@@ -60,8 +61,8 @@ function fdur(ms: number) {
 }
 function addedSub(ms: number, now: number) {
   if (now - ms < 3_600_000) return `${Math.max(1, Math.round((now - ms) / 60_000))} min ago`
-  if (new Date(ms).toDateString() === new Date(now).toDateString()) return 'today'
-  return new Date(ms).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })
+  if (wall(ms).toDateString() === wall(now).toDateString()) return 'today'
+  return wall(ms).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })
 }
 const durationOf = (f: FlowSummary, now: number) => (f.finishedOn ?? now) - f.timestamp
 

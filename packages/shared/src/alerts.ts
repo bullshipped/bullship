@@ -129,14 +129,51 @@ export interface Destination {
   id: string
   kind: DestinationKind
   label: string
+  /** The target with its secret part hidden, such as hooks.slack.com/services/T04…/•••• */
+  masked?: string
+  /** Rules on every connection that send here. */
+  rules?: number
+  /** Slack: the channel the webhook posts to, as typed when it was added. */
+  channel?: string
+  /** PagerDuty: the severity of the incidents it opens. */
+  severity?: PagerDutySeverity
+  /** Webhook: whether requests carry an X-Bullship-Signature. */
+  signed?: boolean
 }
+
+export type PagerDutySeverity = 'critical' | 'error' | 'warning' | 'info'
 
 export interface NewDestination {
   kind: DestinationKind
-  /** Slack: the channel name, such as #ops-alerts. Others: optional; defaults from the target. */
+  /** How it shows in the rule editor. Defaults to the Slack channel, or from the target. */
   label?: string
   /** Slack or webhook URL, PagerDuty routing key, or email address. */
   target: string
+  channel?: string
+  severity?: PagerDutySeverity
+  /** Webhook: the HMAC-SHA256 key for X-Bullship-Signature. */
+  secret?: string
+}
+
+/** What a test send to a destination got back. */
+export interface DestinationTest {
+  ok: boolean
+  /** The HTTP status the service answered with. */
+  status?: number
+  ms: number
+  error?: string
+}
+
+/** The JSON body Bullship POSTs to a webhook destination. */
+export interface WebhookBody {
+  event: 'alert.fired' | 'alert.resolved' | 'alert.test'
+  rule: string
+  connection: string
+  queue: string | null
+  value: number
+  threshold: number | null
+  window: string | null
+  url: string | null
 }
 
 export interface AlertRuleInput {

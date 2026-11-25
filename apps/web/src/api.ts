@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { wall } from './prefs.ts'
 
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`/api${path}`, init)
@@ -74,7 +75,7 @@ export function usePolled<T>(path: string | null, intervalMs = 0) {
 
 export function formatTime(ms?: number): string {
   if (!ms) return '—'
-  return new Date(ms).toLocaleString()
+  return wall(ms).toLocaleString()
 }
 
 export function formatAgo(ms?: number): string {

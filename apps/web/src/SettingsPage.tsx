@@ -1,20 +1,34 @@
-// Settings: queue grouping, saved per connection on the server, and Users for admins. Other
-// sections are added when they are built, not shown as dead links.
-import { useEffect, useState, type ReactNode } from 'react'
-import { assignGroups, GROUP_SEPS, groupKey, type GroupingSettings } from '@bullship/shared'
-import { api, formatCount, usePolled } from './api.ts'
-import { useMe } from './auth.tsx'
+// Settings, in sections: General (this server and your display preferences), Members (admins),
+// Alert destinations, Queue grouping for the current connection, and Your account. Each section is
+// a card of rows: the label and help on the left, the control on the right.
+import { Bell, Check, Pencil, Plus, Send, Server, Settings, Trash2, User, Users, Layers } from 'lucide-react'
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import {
+  assignGroups,
+  GROUP_SEPS,
+  groupKey,
+  type Destination,
+  type DestinationKind,
+  type GeneralSettings,
+  type GroupingSettings,
+} from '@bullship/shared'
+import { api, formatAgo, formatCount, usePolled } from './api.ts'
+import { browserOf, ChangePasswordDialog, reloadMe, useDenied, useMe, useSessions } from './auth.tsx'
 import { UsersSection } from './UsersSection.tsx'
-import { DestinationsSection } from './AlertsPage.tsx'
-import { Frame } from './components.tsx'
+import { DEST_ICON } from './AlertsPage.tsx'
+import { DestinationDialog } from './DestinationDialog.tsx'
+import { Frame, RowMenu, useConfirm, useFlash } from './components.tsx'
 import { homeHref, settingsHref } from './router.ts'
+import { localZone, setTheme, setTimes, usePrefs, wall } from './prefs.ts'
 
 const enc = encodeURIComponent
-const SECTIONS = [
-  { id: 'grouping', label: 'Queue grouping' },
-  { id: 'alerts', label: 'Alert destinations' },
-]
 const CHIPS = 14
+const call = <T,>(path: string, method: string, body?: unknown) =>
+  api<T>(path, {
+    method,
+    headers: { 'content-type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
 
 export function SettingsPage({
   conn,
@@ -28,8 +42,49 @@ export function SettingsPage({
   locked?: string
 }) {
   const { auth, user } = useMe()
-  const sections = auth && user?.role === 'admin' ? [...SECTIONS, { id: 'users', label: 'Users' }] : SECTIONS
-  const current = sections.find((s) => s.id === section) ?? sections[0]
+  const admin = auth && user?.role === 'admin'
+  const { data: people } = usePolled<{ users: unknown[] }>(admin ? USERS_PATH : null, 10_000)
+  const { data: dests } = usePolled<Destination[]>('/destinations', 10_000)
+  const groups: Array<{ label: string; items: Array<{ id: string; label: string; icon: ReactNode; count?: number }> }> =
+    [
+      {
+        label: 'Bullship',
+        items: [
+          { id: 'general', label: 'General', icon: <Settings size={15} aria-hidden="true" /> },
+          ...(admin
+            ? [
+                {
+                  id: 'members',
+                  label: 'Members',
+                  icon: <Users size={15} aria-hidden="true" />,
+                  count: people?.users.length,
+                },
+              ]
+            : []),
+          {
+            id: 'destinations',
+            label: 'Alert destinations',
+            icon: <Bell size={15} aria-hidden="true" />,
+            count: dests?.length,
+          },
+        ],
+      },
+      {
+        label: `Connection · ${connName}`,
+        items: [{ id: 'grouping', label: 'Queue grouping', icon: <Layers size={15} aria-hidden="true" /> }],
+      },
+      ...(auth
+        ? [
+            {
+              label: 'You',
+              items: [{ id: 'account', label: 'Your account', icon: <User size={15} aria-hidden="true" /> }],
+            },
+          ]
+        : []),
+    ]
+  const ids = groups.flatMap((g) => g.items.map((i) => i.id))
+  const current = ids.includes(section) ? section : 'general'
+
   return (
     <Frame
       crumbs={[
@@ -41,26 +96,424 @@ export function SettingsPage({
         </span>,
       ]}
     >
-      <div className="page settings">
-        <h1>Settings</h1>
-        <div className="settings-grid">
-          <nav className="subnav" aria-label="Settings sections">
-            {sections.map((s) => (
-              <a key={s.id} href={settingsHref(conn, s.id)} aria-current={s.id === current.id ? 'page' : undefined}>
-                {s.label}
-              </a>
+      <div className="page st-page">
+        <header className="gs-head">
+          <h1>Settings</h1>
+          <span className="muted">
+            For this Bullship and the <b>{connName}</b> connection
+          </span>
+        </header>
+        <div className="st-grid">
+          <nav className="st-nav" aria-label="Settings sections">
+            {groups.map((g) => (
+              <div key={g.label} className="st-group">
+                <div className="st-group-label">{g.label}</div>
+                {g.items.map((s) => (
+                  <a key={s.id} href={settingsHref(conn, s.id)} aria-current={s.id === current ? 'page' : undefined}>
+                    {s.icon}
+                    <span>{s.label}</span>
+                    {s.count !== undefined && <span className="st-count">{s.count}</span>}
+                  </a>
+                ))}
+              </div>
             ))}
           </nav>
-          {current.id === 'users' ? (
-            <UsersSection />
-          ) : current.id === 'alerts' ? (
-            <DestinationsSection />
-          ) : (
-            <GroupingSection conn={conn} connName={connName} locked={locked} />
-          )}
+          <div className="st-main">
+            {current === 'members' ? (
+              <UsersSection />
+            ) : current === 'destinations' ? (
+              <DestinationsSection />
+            ) : current === 'grouping' ? (
+              <GroupingSection conn={conn} connName={connName} locked={locked} />
+            ) : current === 'account' ? (
+              <AccountSection />
+            ) : (
+              <GeneralSection />
+            )}
+          </div>
         </div>
       </div>
     </Frame>
+  )
+}
+
+export const USERS_PATH = '/auth/admin/list-users?limit=200&sortBy=createdAt&sortDirection=asc'
+
+export function SectionHead({ title, tag, children }: { title: string; tag?: string; children?: ReactNode }) {
+  return (
+    <header className="st-head">
+      <h2>
+        {title}
+        {tag && <span className="st-tag">{tag}</span>}
+      </h2>
+      {children && <p>{children}</p>}
+    </header>
+  )
+}
+
+export function Row({
+  label,
+  help,
+  off,
+  children,
+}: {
+  label: ReactNode
+  help?: ReactNode
+  off?: boolean
+  children?: ReactNode
+}) {
+  return (
+    <div className={off ? 'st-row off' : 'st-row'}>
+      <div>
+        <div className="st-label">{label}</div>
+        {help && <div className="st-help">{help}</div>}
+      </div>
+      <div className="st-ctl">{children}</div>
+    </div>
+  )
+}
+
+function EnvTag({ name }: { name: string }) {
+  return (
+    <span className="st-env" title="Set in the environment; change it there and restart">
+      <Server size={11} aria-hidden="true" />
+      {name}
+    </span>
+  )
+}
+
+export function Saved({ note }: { note?: string }) {
+  if (!note) return null
+  return (
+    <span className="st-saved" role="status">
+      <Check size={14} aria-hidden="true" />
+      {note}
+    </span>
+  )
+}
+
+function Seg<T extends string>({
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  label: string
+  value: T
+  options: Array<[T, string]>
+  onChange: (v: T) => void
+}) {
+  return (
+    <div className="seg" role="group" aria-label={label}>
+      {options.map(([v, text]) => (
+        <button key={v} type="button" aria-pressed={value === v} onClick={() => onChange(v)}>
+          {text}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+function GeneralSection() {
+  const { theme, times } = usePrefs()
+  const { data: s } = usePolled<GeneralSettings>('/settings')
+  return (
+    <section className="st-section" aria-label="General">
+      <SectionHead title="General">
+        How this Bullship server is set up. Values from environment variables are read-only here.
+      </SectionHead>
+      <div className="st-rows">
+        <Row label="Theme" help="Just for you, on this browser.">
+          <Seg
+            label="Theme"
+            value={theme}
+            onChange={setTheme}
+            options={[
+              ['system', 'System'],
+              ['light', 'Light'],
+              ['dark', 'Dark'],
+            ]}
+          />
+        </Row>
+        <Row label="Times" help="How job and event times show across the app, on this browser.">
+          <Seg
+            label="Times"
+            value={times}
+            onChange={setTimes}
+            options={[
+              ['local', `Local (${localZone()})`],
+              ['utc', 'UTC'],
+            ]}
+          />
+        </Row>
+        <Row label="Base URL" help="Used in links Bullship sends to Slack and PagerDuty.">
+          {s && (s.url ? <span className="mono">{s.url}</span> : <span className="muted">From the request</span>)}
+          <EnvTag name="BULLSHIP_URL" />
+        </Row>
+        <Row label="Encryption" help="Saved Redis URLs and destination keys are encrypted at rest.">
+          {s &&
+            (s.encrypted ? (
+              <span className="st-ok">
+                <Check size={14} aria-hidden="true" />
+                On
+              </span>
+            ) : (
+              <span className="cn-amber">Off: saved URLs are stored unencrypted</span>
+            ))}
+          <EnvTag name="BULLSHIP_SECRET_KEY" />
+        </Row>
+        <Row label="Connections in the app" help="Whether admins can add and remove connections here.">
+          {s && <span className="muted">{s.connectionsEditable ? 'Allowed' : 'Locked'}</span>}
+          <EnvTag name="BULLSHIP_CONNECTIONS_EDITABLE" />
+        </Row>
+        <Row label="Data" help="Users, alert rules and history, and saved connections. Back this folder up.">
+          {s && <span className="mono">{s.dataDir}</span>}
+          <EnvTag name="BULLSHIP_DATA_DIR" />
+        </Row>
+      </div>
+      {s && (
+        <div className="st-bar">
+          <span>
+            Bullship <b>{s.version}</b> · BullMQ <b>{s.bullmqVersion}</b> client
+          </span>
+        </div>
+      )}
+    </section>
+  )
+}
+
+const KIND_LABEL: Record<DestinationKind, string> = {
+  slack: 'Slack',
+  pagerduty: 'PagerDuty',
+  email: 'Email',
+  webhook: 'Webhook',
+}
+const PLACEHOLDER: Record<DestinationKind, { target: string; label?: string }> = {
+  slack: { target: 'https://hooks.slack.com/services/…', label: '#ops-alerts' },
+  pagerduty: { target: 'Integration key (Events API v2)', label: 'Name (optional)' },
+  email: { target: 'oncall@example.com', label: 'Name (optional)' },
+  webhook: { target: 'https://ops.example.com/hooks/bullship', label: 'Name (optional)' },
+}
+
+/** Where alert rules send, on every connection. Admins add, edit, test and remove them. */
+function DestinationsSection() {
+  const { data, reload } = usePolled<Destination[]>('/destinations')
+  const { data: general } = usePolled<GeneralSettings>('/settings')
+  const denied = useDenied('admin')
+  const [editing, setEditing] = useState<string>()
+  const [adding, setAdding] = useState(false)
+  const [error, setError] = useState<string>()
+  const [dialog, ask] = useConfirm()
+  const remove = async (d: Destination) => {
+    const ok = await ask({
+      title: `Remove ${d.label}?`,
+      body: <p>Rules that send here stop sending to it. Rules with no other destination send nowhere.</p>,
+      confirmLabel: 'Remove',
+      danger: true,
+    })
+    if (!ok) return
+    await call(`/destinations/${enc(d.id)}`, 'DELETE').catch((e: Error) => setError(e.message))
+    reload()
+  }
+  const done = () => {
+    setEditing(undefined)
+    reload()
+  }
+
+  return (
+    <section className="st-section" aria-label="Alert destinations">
+      <SectionHead title="Alert destinations">
+        Where alert rules send, on every connection. URLs and keys stay on Bullship's server
+        {general?.encrypted ? ', encrypted with BULLSHIP_SECRET_KEY' : ''}.
+      </SectionHead>
+      {error && (
+        <div className="error" role="alert">
+          {error}
+        </div>
+      )}
+      <div className="st-rows">
+        {data?.map((d) =>
+          editing === d.id ? (
+            <DestinationForm key={d.id} dest={d} onCancel={() => setEditing(undefined)} onDone={done} />
+          ) : (
+            <DestinationRow
+              key={d.id}
+              d={d}
+              admin={!denied}
+              onEdit={() => setEditing(d.id)}
+              onRemove={() => void remove(d)}
+            />
+          )
+        )}
+        {data && !data.length && (
+          <div className="st-row">
+            <div className="st-help">None yet. Add one so alert rules have somewhere to send.</div>
+          </div>
+        )}
+      </div>
+      <div className="st-bar">
+        <span>Slack, PagerDuty and webhooks. Email needs an SMTP server, which Bullship doesn't support yet.</span>
+        {denied ? (
+          <span className="faint">Only admins add destinations.</span>
+        ) : (
+          <button type="button" className="primary" onClick={() => setAdding(true)}>
+            <Plus size={14} aria-hidden="true" />
+            Add destination
+          </button>
+        )}
+      </div>
+      {adding && (
+        <DestinationDialog
+          onClose={() => setAdding(false)}
+          onAdded={() => {
+            setAdding(false)
+            reload()
+          }}
+        />
+      )}
+      {dialog}
+    </section>
+  )
+}
+
+function DestinationRow({
+  d,
+  admin,
+  onEdit,
+  onRemove,
+}: {
+  d: Destination
+  admin: boolean
+  onEdit: () => void
+  onRemove: () => void
+}) {
+  const Icon = DEST_ICON[d.kind]
+  const [note, flash] = useFlash(4000)
+  const [failed, setFailed] = useState<string>()
+  const [busy, setBusy] = useState(false)
+  const test = async () => {
+    setBusy(true)
+    setFailed(undefined)
+    try {
+      const r = await call<{ sent: string[]; failed: Array<{ error: string }> }>(
+        `/destinations/${enc(d.id)}/test`,
+        'POST'
+      )
+      if (r.failed.length) setFailed(r.failed[0]!.error)
+      else flash('Sent')
+    } catch (e) {
+      setFailed((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="st-row st-dest">
+      <span className="st-tile" title={KIND_LABEL[d.kind]}>
+        <Icon size={16} aria-hidden="true" />
+      </span>
+      <div className="st-dest-text">
+        <div className="st-label">{d.label}</div>
+        <div className="mono st-dest-target truncate">{d.masked ?? KIND_LABEL[d.kind]}</div>
+      </div>
+      <div className="st-ctl">
+        {failed && (
+          <span className="danger-text st-fail" title={failed}>
+            {failed}
+          </span>
+        )}
+        <Saved note={note} />
+        <span className="muted st-uses">
+          {d.rules ? `Used by ${formatCount(d.rules)} rule${d.rules === 1 ? '' : 's'}` : 'Not used yet'}
+        </span>
+        {admin && (
+          <>
+            <button type="button" disabled={busy} onClick={() => void test()}>
+              <Send size={14} aria-hidden="true" />
+              Send test
+            </button>
+            <RowMenu
+              label={`More for ${d.label}`}
+              items={[
+                { label: 'Edit', icon: <Pencil size={14} aria-hidden="true" />, onClick: onEdit },
+                { label: 'Remove', icon: <Trash2 size={14} aria-hidden="true" />, danger: true, onClick: onRemove },
+              ]}
+            />
+          </>
+        )}
+      </div>
+    </div>
+  )
+}
+
+/** Edits a destination in place: a blank target keeps the saved one, which is never sent back. */
+function DestinationForm({ dest, onCancel, onDone }: { dest: Destination; onCancel: () => void; onDone: () => void }) {
+  const [kind, setKind] = useState<DestinationKind>(dest?.kind ?? 'slack')
+  const [label, setLabel] = useState(dest?.label ?? '')
+  const [target, setTarget] = useState('')
+  const [error, setError] = useState<string>()
+  const [busy, setBusy] = useState(false)
+  const submit = async (e: FormEvent) => {
+    e.preventDefault()
+    setBusy(true)
+    setError(undefined)
+    try {
+      if (dest)
+        await call(`/destinations/${enc(dest.id)}`, 'PUT', {
+          label: label.trim(),
+          ...(target.trim() && { target: target.trim() }),
+        })
+      else await call('/destinations', 'POST', { kind, label: label.trim(), target: target.trim() })
+      onDone()
+    } catch (err) {
+      setError((err as Error).message)
+      setBusy(false)
+    }
+  }
+  return (
+    <form
+      className="st-row st-destform"
+      onSubmit={(e) => void submit(e)}
+      onKeyDown={(e) => e.key === 'Escape' && onCancel()}
+    >
+      <div className="st-destfields">
+        <select
+          value={kind}
+          disabled={!!dest}
+          onChange={(e) => setKind(e.target.value as DestinationKind)}
+          aria-label="Kind"
+        >
+          {(Object.keys(KIND_LABEL) as DestinationKind[]).map((k) => (
+            <option key={k} value={k}>
+              {KIND_LABEL[k]}
+            </option>
+          ))}
+        </select>
+        <input
+          value={label}
+          placeholder={PLACEHOLDER[kind].label}
+          onChange={(e) => setLabel(e.target.value)}
+          aria-label="Name"
+        />
+        <input
+          className="mono grow"
+          autoFocus
+          value={target}
+          placeholder={dest ? `${dest.masked ?? ''} (leave blank to keep)` : PLACEHOLDER[kind].target}
+          onChange={(e) => setTarget(e.target.value)}
+          aria-label="Target"
+        />
+      </div>
+      <div className="st-ctl">
+        {error && <span className="danger-text st-fail">{error}</span>}
+        <button type="button" onClick={onCancel}>
+          Cancel
+        </button>
+        <button type="submit" className="primary" disabled={busy || (!dest && !target.trim())}>
+          {dest ? 'Save' : 'Add'}
+        </button>
+      </div>
+    </form>
   )
 }
 
@@ -69,17 +522,12 @@ function GroupingSection({ conn, connName, locked }: { conn: string; connName: s
   const { data: saved, reload } = usePolled<GroupingSettings>(`/c/${enc(conn)}/settings/grouping`)
   const { data: names } = usePolled<{ names: string[]; truncated: boolean }>(`/c/${enc(conn)}/queue-names`)
   const [draft, setDraft] = useState<GroupingSettings>()
-  const [toast, setToast] = useState<ReactNode>()
+  const [note, flash] = useFlash()
   const [error, setError] = useState<string>()
   const [busy, setBusy] = useState(false)
   useEffect(() => {
     if (saved && !draft) setDraft(saved)
   }, [saved])
-  useEffect(() => {
-    if (!toast) return
-    const t = setTimeout(() => setToast(undefined), 4000)
-    return () => clearTimeout(t)
-  }, [toast])
 
   const g = draft ?? saved
   const changed = !!g && !!saved && (g.on !== saved.on || g.sep !== saved.sep || g.depth !== saved.depth)
@@ -89,45 +537,25 @@ function GroupingSection({ conn, connName, locked }: { conn: string; connName: s
     setBusy(true)
     setError(undefined)
     try {
-      const res = await api<GroupingSettings>(`/c/${enc(conn)}/settings/grouping`, {
-        method: 'PUT',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(g),
-      })
-      setDraft(res)
+      setDraft(await call<GroupingSettings>(`/c/${enc(conn)}/settings/grouping`, 'PUT', g))
       reload()
-      setToast(
-        res.on ? (
-          <>
-            Saved. The Queues page now groups at <span className="mono">{res.sep}</span>.
-          </>
-        ) : (
-          'Saved. The Queues page now shows one flat list.'
-        )
-      )
+      flash('Saved')
     } catch (e) {
       setError((e as Error).message)
     } finally {
       setBusy(false)
     }
   }
+  const off = !!g && !g.on
 
   return (
-    <section className="card settings-card" aria-labelledby="grouping-title">
-      <div className="settings-body">
-        <h2 id="grouping-title">Queue grouping</h2>
-        <p className="settings-lede">
-          The Queues page groups queues by the start of their name, so <span className="mono">billing.acme</span> and{' '}
-          <span className="mono">billing.globex</span> sit under <span className="mono">billing</span>. This applies to
-          the <b>{connName}</b> connection.
-        </p>
-        <div className="setting">
-          <div>
-            <div className="setting-label" id="grp-on">
-              Group queues
-            </div>
-            <div className="setting-help">Off shows one flat list.</div>
-          </div>
+    <section className="st-section" aria-label="Queue grouping">
+      <SectionHead title="Queue grouping" tag={connName}>
+        The Queues page groups queues by the start of their name, so <span className="mono">billing.acme</span> and{' '}
+        <span className="mono">billing.globex</span> sit under <span className="mono">billing</span>.
+      </SectionHead>
+      <div className="st-rows">
+        <Row label={<span id="grp-on">Group queues</span>} help="Off shows one flat list.">
           <button
             type="button"
             role="switch"
@@ -139,14 +567,12 @@ function GroupingSection({ conn, connName, locked }: { conn: string; connName: s
           >
             <span />
           </button>
-        </div>
-        <div className={g && !g.on ? 'setting off' : 'setting'}>
-          <div>
-            <div className="setting-label" id="grp-sep">
-              Split names at
-            </div>
-            <div className="setting-help">The character between the group and the rest of the name.</div>
-          </div>
+        </Row>
+        <Row
+          off={off}
+          label={<span id="grp-sep">Split names at</span>}
+          help="The character between the group and the rest of the name."
+        >
           <div className="seg mono" role="group" aria-labelledby="grp-sep">
             {GROUP_SEPS.map((sep) => (
               <button
@@ -161,17 +587,17 @@ function GroupingSection({ conn, connName, locked }: { conn: string; connName: s
               </button>
             ))}
           </div>
-        </div>
-        <div className={g && !g.on ? 'setting off' : 'setting'}>
-          <div>
-            <div className="setting-label" id="grp-depth">
-              Group by
-            </div>
-            <div className="setting-help">
+        </Row>
+        <Row
+          off={off}
+          label={<span id="grp-depth">Group by</span>}
+          help={
+            <>
               Two parts turns <span className="mono">eu.billing.acme</span> into{' '}
               <span className="mono">eu.billing</span>.
-            </div>
-          </div>
+            </>
+          }
+        >
           <div className="seg" role="group" aria-labelledby="grp-depth">
             <button
               type="button"
@@ -187,31 +613,38 @@ function GroupingSection({ conn, connName, locked }: { conn: string; connName: s
               disabled={!g?.on || !!locked}
               onClick={() => set({ depth: 2 })}
             >
-              First two parts
+              First two
             </button>
           </div>
-        </div>
-        {g && names && <Preview g={g} names={names.names} />}
+        </Row>
+        {g && names && (
+          <div className="st-row full">
+            <Preview g={g} names={names.names} />
+          </div>
+        )}
       </div>
-      <footer className="settings-foot">
-        <span className="caption">
+      <div className="st-bar">
+        <span>
           {error ? (
             <span className="danger-text">{error}</span>
+          ) : locked ? (
+            locked
           ) : (
-            (locked ?? 'Queues that don\u2019t contain the separator, and groups of one, go in Other.')
+            <>
+              Only for <b>{connName}</b>. Each connection has its own grouping; env connections take it from{' '}
+              <code>_GROUP_SEP</code>.
+            </>
           )}
         </span>
         {!locked && (
-          <button type="button" className="primary" disabled={!changed || busy} onClick={save}>
-            Save
-          </button>
+          <span className="st-ctl">
+            <Saved note={note} />
+            <button type="button" className="primary" disabled={!changed || busy} onClick={() => void save()}>
+              Save
+            </button>
+          </span>
         )}
-      </footer>
-      {toast && (
-        <div className="toast" role="status">
-          {toast}
-        </div>
-      )}
+      </div>
     </section>
   )
 }
@@ -222,70 +655,194 @@ const SEP_NAME: Record<string, string> = { '.': 'Dot', ':': 'Colon', '-': 'Hyphe
 function Preview({ g, names }: { g: GroupingSettings; names: string[] }) {
   if (!g.on) {
     return (
-      <div className="preview">
-        <div className="preview-top">
+      <div className="st-preview">
+        <div className="st-preview-top">
           <span>
             <b>Grouping off.</b> {formatCount(names.length)} queues in one flat list.
           </span>
+          <span className="faint">Preview</span>
         </div>
       </div>
     )
   }
   const { sizes } = assignGroups(names, g)
   const groups = [...sizes].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-  const grouped = groups.reduce((n, [, c]) => n + c, 0)
-  const other = names.length - grouped
-  const example =
-    names.find((n) => groupKey(n, g) !== null && sizes.has(groupKey(n, g)!)) ??
-    (g.depth === 2 ? 'eu.billing.acme' : 'billing.acme').replaceAll('.', g.sep)
-  const exampleKey = groupKey(example, g)
+  const other = names.length - groups.reduce((n, [, c]) => n + c, 0)
   return (
-    <div className="preview">
-      <div className="preview-top">
+    <div className="st-preview">
+      <div className="st-preview-top">
         <span>
-          {groups.length ? (
-            <>
-              <b>
-                {formatCount(groups.length)} group{groups.length === 1 ? '' : 's'}
-              </b>{' '}
-              from {formatCount(names.length)} queues{other ? `, ${formatCount(other)} in Other` : ''}
-            </>
-          ) : (
-            <>
-              <b>No groups.</b> No queue name contains <span className="mono">{g.sep}</span>
-              {g.depth === 2 ? ' twice' : ''}
-            </>
-          )}
+          <b>
+            {groups.length ? `${formatCount(groups.length)} group${groups.length === 1 ? '' : 's'}` : 'No groups yet'}
+          </b>{' '}
+          from {formatCount(names.length)} queues{other ? `, ${formatCount(other)} in Other` : ''}
         </span>
-        <span className="caption">
-          Example:{' '}
-          <span className="mono">
-            {exampleKey ? (
-              <>
-                <mark>{exampleKey}</mark>
-                {example.slice(exampleKey.length)}
-              </>
-            ) : (
-              example
-            )}
-          </span>
-        </span>
+        <span className="faint">Preview</span>
       </div>
-      {(groups.length > 0 || other > 0) && (
-        <div className="chips">
-          {groups.slice(0, CHIPS).map(([key, count]) => (
-            <span key={key} className="chip">
-              <span className="mono">{key}</span> <span className="muted">{formatCount(count)}</span>
-            </span>
-          ))}
-          {groups.length > CHIPS && <span className="caption">and {formatCount(groups.length - CHIPS)} more</span>}
-          {other > 0 && (
-            <span className="chip">
-              Other <span className="muted">{formatCount(other)}</span>
-            </span>
-          )}
+      <div className="chips">
+        {groups.slice(0, CHIPS).map(([key, count]) => (
+          <span key={key} className="chip">
+            <span className="mono">{key}</span> <span className="muted">{formatCount(count)}</span>
+          </span>
+        ))}
+        {groups.length > CHIPS && <span className="caption">and {formatCount(groups.length - CHIPS)} more</span>}
+        {other > 0 && (
+          <span className="chip">
+            Other <span className="muted">{formatCount(other)}</span>
+          </span>
+        )}
+        {!groups.length && (
+          <span className="caption">
+            No queue name contains <span className="mono">{g.sep}</span>
+            {g.depth === 2 ? ' twice' : ''} with a prefix shared by two queues. Prefixes with one queue go in Other.
+          </span>
+        )}
+        {groups.length > 0 && groups.length <= CHIPS && names.some((n) => groupKey(n, g) === null) && (
+          <span className="caption">Names without the separator go in Other.</span>
+        )}
+      </div>
+    </div>
+  )
+}
+
+const shortDate = (ms: number) =>
+  wall(ms).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
+
+/** The signed-in person's own name, email, password and sessions, through Better Auth. */
+function AccountSection() {
+  const { user } = useMe()
+  const { data: account, reload: reloadAccount } = usePolled<{ passwordChangedAt: number | null }>('/account')
+  const { loaded, others, reload: reloadSessions } = useSessions()
+  const [changing, setChanging] = useState(false)
+  const [pwNote, flashPw] = useFlash(5000)
+  const [sessNote, flashSess] = useFlash()
+  const [error, setError] = useState<string>()
+  if (!user) return null
+
+  const sessionText = !loaded
+    ? '…'
+    : others.length === 0
+      ? 'Only this browser is signed in.'
+      : `${formatCount(others.length + 1)} browsers signed in: this one, and ${others
+          .slice(0, 2)
+          .map((s) => `${browserOf(s.userAgent)} ${formatAgo(Date.parse(s.updatedAt))}`)
+          .join(', ')}${others.length > 2 ? ` and ${formatCount(others.length - 2)} more` : ''}.`
+  const signOutOthers = async () => {
+    setError(undefined)
+    try {
+      await call('/auth/revoke-other-sessions', 'POST', {})
+      reloadSessions()
+      flashSess('Signed out')
+    } catch (e) {
+      setError((e as Error).message)
+    }
+  }
+
+  return (
+    <section className="st-section" aria-label="Your account">
+      <SectionHead title="Your account">
+        Signed in as <b>{user.email}</b>, {user.role}.
+      </SectionHead>
+      {error && (
+        <div className="error" role="alert">
+          {error}
         </div>
       )}
-    </div>
+      <div className="st-rows">
+        <Row label="Name" help={`Shown next to your actions, like “Muted by ${user.name || 'you'}”.`}>
+          <InlineField
+            key={`n-${user.name}`}
+            label="Name"
+            initial={user.name}
+            save={(name) => call('/auth/update-user', 'POST', { name })}
+          />
+        </Row>
+        <Row label="Email" help="What you sign in with.">
+          <InlineField
+            key={`e-${user.email}`}
+            label="Email"
+            type="email"
+            initial={user.email}
+            save={(newEmail) => call('/auth/change-email', 'POST', { newEmail })}
+          />
+        </Row>
+        <Row
+          label="Password"
+          help={
+            account?.passwordChangedAt
+              ? `Last changed ${shortDate(account.passwordChangedAt)}.`
+              : 'At least 8 characters.'
+          }
+        >
+          <Saved note={pwNote} />
+          <button type="button" onClick={() => setChanging(true)}>
+            Change password
+          </button>
+        </Row>
+        <Row label="Sessions" help={sessionText}>
+          <Saved note={sessNote} />
+          <button type="button" disabled={!others.length} onClick={() => void signOutOthers()}>
+            Sign out other sessions
+          </button>
+        </Row>
+      </div>
+      {changing && (
+        <ChangePasswordDialog
+          onClose={() => setChanging(false)}
+          onChanged={() => {
+            setChanging(false)
+            reloadAccount()
+            reloadSessions()
+            flashPw('Saved')
+          }}
+        />
+      )}
+    </section>
+  )
+}
+
+/** An input that saves on Enter or with the Save button that appears once it differs. */
+function InlineField({
+  label,
+  initial,
+  type = 'text',
+  save,
+}: {
+  label: string
+  initial: string
+  type?: string
+  save: (value: string) => Promise<unknown>
+}) {
+  const [value, setValue] = useState(initial)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string>()
+  const [note, flash] = useFlash()
+  const changed = value.trim() !== initial && value.trim() !== ''
+  const submit = async (e: FormEvent) => {
+    e.preventDefault()
+    if (!changed) return
+    setBusy(true)
+    setError(undefined)
+    try {
+      await save(value.trim())
+      flash('Saved')
+      reloadMe()
+    } catch (err) {
+      setError((err as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <form className="st-inline" onSubmit={(e) => void submit(e)}>
+      {error && <span className="danger-text st-fail">{error}</span>}
+      <Saved note={note} />
+      {changed && (
+        <button type="submit" className="primary" disabled={busy}>
+          Save
+        </button>
+      )}
+      <input type={type} aria-label={label} value={value} onChange={(e) => setValue(e.target.value)} />
+    </form>
   )
 }

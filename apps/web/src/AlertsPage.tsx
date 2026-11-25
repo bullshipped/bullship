@@ -53,7 +53,9 @@ import { api, formatCount, usePolled } from './api.ts'
 import { useDenied } from './auth.tsx'
 import { Dot, Frame, useConfirm } from './components.tsx'
 import { JobMenu } from './JobPage.tsx'
+import { DestinationDialog } from './DestinationDialog.tsx'
 import { alertsHref, go, homeHref, queueHref, settingsHref, withParams } from './router.ts'
+import { wall } from './prefs.ts'
 
 const enc = encodeURIComponent
 const HOUR = 3_600_000
@@ -74,7 +76,12 @@ const METRIC_ICON: Record<AlertMetric, LucideIcon> = {
   scheduler: Clock,
   memory: Database,
 }
-const DEST_ICON: Record<DestinationKind, LucideIcon> = { slack: Hash, pagerduty: Siren, email: Mail, webhook: Webhook }
+export const DEST_ICON: Record<DestinationKind, LucideIcon> = {
+  slack: Hash,
+  pagerduty: Siren,
+  email: Mail,
+  webhook: Webhook,
+}
 
 type Sort = 'firing' | 'last' | 'most' | 'name'
 const SORT_LABEL: Record<Sort, string> = {
@@ -110,13 +117,13 @@ function dur(ms: number) {
   return m % 60 ? `${h} h ${m % 60} min` : `${h} h`
 }
 function dayTime(ms: number, now: number) {
-  const d = new Date(ms)
-  if (d.toDateString() === new Date(now).toDateString()) return `Today ${hm(ms)}`
-  if (d.toDateString() === new Date(now - 24 * HOUR).toDateString()) return `Yesterday ${hm(ms)}`
+  const d = wall(ms)
+  if (d.toDateString() === wall(now).toDateString()) return `Today ${hm(ms)}`
+  if (d.toDateString() === wall(now - 24 * HOUR).toDateString()) return `Yesterday ${hm(ms)}`
   return `${d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })} ${hm(ms)}`
 }
 const untilText = (ms: number, now: number) =>
-  new Date(ms).toDateString() === new Date(now).toDateString() ? hm(ms) : dayTime(ms, now)
+  wall(ms).toDateString() === wall(now).toDateString() ? hm(ms) : dayTime(ms, now)
 const times = (n: number) => (n === 1 ? 'once' : n === 2 ? 'twice' : `${formatCount(n)} times`)
 function list(xs: string[]) {
   return xs.length < 2 ? (xs[0] ?? '') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`
@@ -368,7 +375,7 @@ export function AlertsPage({ conn, connName, params }: { conn: string; connName:
                   {destinations.length ? (
                     destSummary(destinations)
                   ) : (
-                    <a href={settingsHref(conn, 'alerts')}>Add one in Settings</a>
+                    <a href={settingsHref(conn, 'destinations')}>Add one in Settings</a>
                   )}
                 </span>
               </div>
@@ -842,6 +849,9 @@ function RuleDrawer({
   const [threshold, setThreshold] = useState(String(rule?.threshold ?? first.threshold))
   const [windowMs, setWindowMs] = useState(rule?.windowMs ?? first.windowMs)
   const [dests, setDests] = useState<string[]>(rule?.destinations ?? [])
+  const [addingDest, setAddingDest] = useState(false)
+  const [added, setAdded] = useState<Destination[]>([])
+  const adminDenied = useDenied('admin')
   const [repeatMs, setRepeatMs] = useState(rule?.repeatMs ?? 30 * 60_000)
   const [name, setName] = useState(rule?.name ?? '')
   const [named, setNamed] = useState(!!rule)
@@ -1165,7 +1175,7 @@ function RuleDrawer({
           <section className="ed-sec">
             <Step n={4}>Who to tell</Step>
             <div className="ed-dests">
-              {destinations.map((d) => {
+              {[...destinations, ...added.filter((a) => !destinations.some((d) => d.id === a.id))].map((d) => {
                 const Icon = DEST_ICON[d.kind]
                 const on = dests.includes(d.id)
                 return (
@@ -1182,13 +1192,15 @@ function RuleDrawer({
                   </button>
                 )
               })}
-              <button type="button" className="ed-add" onClick={() => go(settingsHref(conn, 'alerts'))}>
-                + Add destination
-              </button>
+              {!adminDenied && (
+                <button type="button" className="ed-add" onClick={() => setAddingDest(true)}>
+                  + New destination
+                </button>
+              )}
             </div>
             {!destOk && (
               <p className="ed-hint">
-                {destinations.length ? 'Pick at least one destination.' : 'Add a destination in Settings first.'}
+                {destinations.length || added.length ? 'Pick at least one destination.' : 'Add a destination first.'}
               </p>
             )}
             <div className="ed-repeat">
@@ -1250,110 +1262,17 @@ function RuleDrawer({
           </button>
         </footer>
       </form>
+      {addingDest && (
+        <DestinationDialog
+          onClose={() => setAddingDest(false)}
+          onAdded={(d) => {
+            setAddingDest(false)
+            setAdded((a) => [...a, d])
+            setDests((x) => [...x, d.id])
+          }}
+        />
+      )}
     </>,
     document.body
-  )
-}
-
-const PLACEHOLDER: Record<DestinationKind, { target: string; label?: string }> = {
-  slack: { target: 'https://hooks.slack.com/services/…', label: '#ops-alerts' },
-  pagerduty: { target: 'Integration key (Events API v2)' },
-  email: { target: 'oncall@example.com' },
-  webhook: { target: 'https://ops.example.com/hooks/bullship', label: 'Name (optional)' },
-}
-
-/** Settings › Alert destinations: where alert rules send. Admins add and remove them. */
-export function DestinationsSection() {
-  const { data, reload } = usePolled<Destination[]>('/destinations')
-  const denied = useDenied('admin')
-  const [kind, setKind] = useState<DestinationKind>('slack')
-  const [label, setLabel] = useState('')
-  const [target, setTarget] = useState('')
-  const [error, setError] = useState<string>()
-  const [busy, setBusy] = useState(false)
-
-  const add = async (e: FormEvent) => {
-    e.preventDefault()
-    setBusy(true)
-    setError(undefined)
-    try {
-      await call('/destinations', 'POST', { kind, label, target })
-      setLabel('')
-      setTarget('')
-      reload()
-    } catch (err) {
-      setError((err as Error).message)
-    } finally {
-      setBusy(false)
-    }
-  }
-  const remove = async (id: string) => {
-    await call(`/destinations/${enc(id)}`, 'DELETE').catch((err: Error) => setError(err.message))
-    reload()
-  }
-
-  return (
-    <section className="card settings-card">
-      <div className="settings-body">
-        <h2>Alert destinations</h2>
-        <p className="settings-lede">
-          Where alert rules send, on every connection. Webhook URLs and keys stay on Bullship's server and are encrypted
-          when BULLSHIP_SECRET_KEY is set. Email needs an SMTP server, which Bullship can't send through yet.
-        </p>
-        <ul className="al-destlist">
-          {data?.map((d) => {
-            const Icon = DEST_ICON[d.kind]
-            return (
-              <li key={d.id}>
-                <Icon size={14} aria-hidden="true" />
-                <span>{d.label}</span>
-                <span className="faint">{d.kind === 'pagerduty' ? 'PagerDuty' : d.kind}</span>
-                {!denied && (
-                  <button type="button" className="ghost sm danger-ghost" onClick={() => void remove(d.id)}>
-                    Remove
-                  </button>
-                )}
-              </li>
-            )
-          })}
-          {data && !data.length && <li className="muted">None yet.</li>}
-        </ul>
-        {denied ? (
-          <p className="muted">Only admins add destinations.</p>
-        ) : (
-          <form className="al-destform" onSubmit={add}>
-            <select value={kind} onChange={(e) => setKind(e.target.value as DestinationKind)} aria-label="Kind">
-              <option value="slack">Slack</option>
-              <option value="pagerduty">PagerDuty</option>
-              <option value="email">Email</option>
-              <option value="webhook">Webhook</option>
-            </select>
-            {PLACEHOLDER[kind].label && (
-              <input
-                value={label}
-                placeholder={PLACEHOLDER[kind].label}
-                onChange={(e) => setLabel(e.target.value)}
-                aria-label="Name"
-              />
-            )}
-            <input
-              className="grow"
-              value={target}
-              placeholder={PLACEHOLDER[kind].target}
-              onChange={(e) => setTarget(e.target.value)}
-              aria-label="Target"
-            />
-            <button type="submit" className="primary" disabled={busy || !target.trim()}>
-              Add
-            </button>
-          </form>
-        )}
-        {error && (
-          <div className="error" role="alert">
-            {error}
-          </div>
-        )}
-      </div>
-    </section>
   )
 }

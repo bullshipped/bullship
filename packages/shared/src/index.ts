@@ -629,3 +629,20 @@ export interface ConnectionTest {
   prefix: string
   testedAt: number
 }
+
+/** Settings › General: how this Bullship server is set up, from its environment. */
+export interface GeneralSettings {
+  version: string
+  bullmqVersion: string
+  /** BULLSHIP_URL; unset, links use each request's host. */
+  url?: string
+  encrypted: boolean
+  connectionsEditable: boolean
+  dataDir: string
+}
+
+/** Settings › Members: when each person was last active, and who created this Bullship. */
+export interface MembersActivity {
+  lastActive: Record<string, number>
+  firstUser?: string
+}

@@ -10,6 +10,7 @@ import { useDenied } from './auth.tsx'
 import { Dot, KV } from './components.tsx'
 import { hhmm } from './jobFilters.ts'
 import { jobHref, queueHref } from './router.ts'
+import { wall } from './prefs.ts'
 
 type Ask = (o: {
   title: string
@@ -25,9 +26,9 @@ const HOUR = 3_600_000
 const DAY = 86_400_000
 const WEEKDAYS = ['Sundays', 'Mondays', 'Tuesdays', 'Wednesdays', 'Thursdays', 'Fridays', 'Saturdays']
 
-const dayMonth = (ms: number) => new Date(ms).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
-const weekday = (ms: number) => new Date(ms).toLocaleDateString('en-GB', { weekday: 'short' })
-const startOfDay = (ms: number) => new Date(ms).setHours(0, 0, 0, 0)
+const dayMonth = (ms: number) => wall(ms).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
+const weekday = (ms: number) => wall(ms).toLocaleDateString('en-GB', { weekday: 'short' })
+const startOfDay = (ms: number) => wall(ms).setHours(0, 0, 0, 0)
 
 /** "14:30", "Tomorrow 06:00", "Mon 09:00", or "30 Nov 09:00". */
 function when(ms: number, now: number) {
@@ -625,7 +626,7 @@ function Sheet({
                 key={r.id}
                 className={r.failed ? 'sc-runchip fail' : 'sc-runchip'}
                 href={jobHref(conn, queue, r.id)}
-                title={`${r.failed ? 'Failed' : 'Completed'} ${new Date(r.at).toLocaleString('en-GB')}${r.reason ? `\n${r.reason}` : ''}`}
+                title={`${r.failed ? 'Failed' : 'Completed'} ${wall(r.at).toLocaleString('en-GB')}${r.reason ? `\n${r.reason}` : ''}`}
               >
                 <span className="dot" data-tone={r.failed ? 'danger' : 'success'} />
                 <span>{daily ? dayMonth(scheduledAt(r)) : hhmm(scheduledAt(r))}</span>
@@ -657,10 +658,12 @@ function DayTrack({ s, from, now }: { s: SchedulerRow; from: number; now: number
   const pos = (t: number) => `${((t - from) / DAY) * 100}%`
   const grid: number[] = []
   const labels: number[] = []
-  const d = new Date(from)
+  // Hours on the wall clock the times setting picks: d runs in wall time, t is the real moment.
+  const d = wall(from)
+  const shift = d.getTime() - from
   d.setMinutes(0, 0, 0)
-  for (d.setHours(d.getHours() + 1); d.getTime() < from + DAY; d.setHours(d.getHours() + 1)) {
-    const t = d.getTime()
+  for (d.setHours(d.getHours() + 1); d.getTime() - shift < from + DAY; d.setHours(d.getHours() + 1)) {
+    const t = d.getTime() - shift
     if (d.getHours() % 2 === 0) grid.push(t)
     // Leave room for "now" and "tmrw" at the ends.
     if (d.getHours() % 6 === 0 && t - from > DAY * 0.06 && from + DAY - t > DAY * 0.08) labels.push(t)

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { ChevronRight, Search } from 'lucide-react'
+import { ChevronRight, Ellipsis, Search } from 'lucide-react'
 import { createPortal } from 'react-dom'
 import type { HealthTone } from '@bullship/shared'
 
@@ -354,4 +354,75 @@ export function KV({ value, empty }: { value: unknown; empty: string }) {
       ))}
     </div>
   )
+}
+
+export interface MenuItem {
+  label: string
+  icon?: ReactNode
+  danger?: boolean
+  disabled?: string | false
+  onClick: () => void
+}
+
+/** The ⋯ button at the end of a row, with a small menu of less common actions. */
+export function RowMenu({ label, items }: { label: string; items: MenuItem[] }) {
+  const [open, setOpen] = useState(false)
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!open) return
+    const onDown = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && setOpen(false)
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false)
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [open])
+  return (
+    <div className="emenu-wrap" ref={ref}>
+      <button
+        type="button"
+        className="row-more"
+        aria-label={label}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      >
+        <Ellipsis size={16} aria-hidden="true" />
+      </button>
+      {open && (
+        <div className="menu emenu ji-menu" role="menu">
+          {items.map((it) => (
+            <button
+              key={it.label}
+              type="button"
+              role="menuitem"
+              className={it.danger ? 'danger-text' : undefined}
+              disabled={!!it.disabled}
+              title={it.disabled || undefined}
+              onClick={() => {
+                setOpen(false)
+                it.onClick()
+              }}
+            >
+              {it.icon}
+              {it.label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** An inline "Saved" (or other short note) after a button, gone after a few seconds. No toasts. */
+export function useFlash(ms = 3000): [string | undefined, (note: string) => void] {
+  const [note, setNote] = useState<string>()
+  useEffect(() => {
+    if (!note) return
+    const t = setTimeout(() => setNote(undefined), ms)
+    return () => clearTimeout(t)
+  }, [note, ms])
+  return [note, setNote]
 }

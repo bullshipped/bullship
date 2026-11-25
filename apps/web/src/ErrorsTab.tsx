@@ -31,6 +31,7 @@ import { Json, pretty } from './JobPage.tsx'
 import { hhmm } from './jobFilters.ts'
 import { go, isTyping, jobHref, queueHref } from './router.ts'
 import { useDenied } from './auth.tsx'
+import { wall, tzOffset } from './prefs.ts'
 
 type Ask = (o: {
   title: string
@@ -54,13 +55,13 @@ const SORT_LABEL: Record<Sort, string> = { count: 'Most failures', latest: 'Late
 const HOT_MS = 3 * 3_600_000
 const DAY = 86_400_000
 
-const isToday = (ms: number) => new Date(ms).toDateString() === new Date().toDateString()
-const weekday = (ms: number) => new Date(ms).toLocaleDateString([], { weekday: 'short' })
+const isToday = (ms: number) => wall(ms).toDateString() === wall(Date.now()).toDateString()
+const weekday = (ms: number) => wall(ms).toLocaleDateString([], { weekday: 'short' })
 /** "Today 14:15", "Mon 09:12", or "Nov 12 09:12" past a week. */
 function dayTime(ms: number) {
   if (isToday(ms)) return `Today ${hhmm(ms)}`
   if (Date.now() - ms < 6 * DAY) return `${weekday(ms)} ${hhmm(ms)}`
-  return `${new Date(ms).toLocaleDateString([], { month: 'short', day: 'numeric' })} ${hhmm(ms)}`
+  return `${wall(ms).toLocaleDateString([], { month: 'short', day: 'numeric' })} ${hhmm(ms)}`
 }
 function ago(ms: number) {
   const s = Math.max(0, Math.round((Date.now() - ms) / 1000))
@@ -71,8 +72,8 @@ function ago(ms: number) {
 }
 /** "Tue 18:00 – 24:00" for a chart slot. */
 function slotLabel(start: number, end: number, slotMs: number) {
-  if (slotMs >= DAY) return new Date(start).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })
-  const endText = new Date(end).getHours() === 0 && new Date(end).getMinutes() === 0 ? '24:00' : hhmm(end)
+  if (slotMs >= DAY) return wall(start).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })
+  const endText = wall(end).getHours() === 0 && wall(end).getMinutes() === 0 ? '24:00' : hhmm(end)
   return `${isToday(start) ? 'Today' : weekday(start)} ${hhmm(start)} – ${endText}`
 }
 
@@ -132,7 +133,7 @@ export function ErrorsTab(props: {
   const sort: Sort =
     params.get('esort') === 'latest' || params.get('esort') === 'oldest' ? (params.get('esort') as Sort) : 'count'
   const { data, error, reload } = usePolled<ErrorTabResponse>(
-    `${base}/error-groups?window=${win}&tz=${new Date().getTimezoneOffset()}`,
+    `${base}/error-groups?window=${win}&tz=${tzOffset()}`,
     15_000
   )
   const [openRows, setOpenRows] = useState<Set<string>>(new Set())
@@ -497,7 +498,7 @@ function ErrorDetail(props: {
   const mid = data.slotStart + Math.floor(data.slots / 2) * data.slotMs
   const midLabel =
     data.slotMs >= DAY
-      ? new Date(mid).toLocaleDateString([], { month: 'short', day: 'numeric' })
+      ? wall(mid).toLocaleDateString([], { month: 'short', day: 'numeric' })
       : data.slotMs >= 6 * 3_600_000
         ? weekday(mid)
         : hhmm(mid)

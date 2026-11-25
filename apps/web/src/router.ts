@@ -35,7 +35,7 @@ export function parseHash(hash = location.hash): Route {
     if (parts[2] === 'flows') return { view: 'flows', conn: parts[1], params }
     if (parts[2] === 'alerts') return { view: 'alerts', conn: parts[1], params }
     if (parts[2] === 'connections') return { view: 'connections', conn: parts[1], params }
-    if (parts[2] === 'settings') return { view: 'settings', conn: parts[1], section: parts[3] || 'grouping', params }
+    if (parts[2] === 'settings') return { view: 'settings', conn: parts[1], section: parts[3] || 'general', params }
     return { view: 'home', conn: parts[1], params }
   }
   return { view: 'home', params }
@@ -55,7 +55,7 @@ export const homeHref = (conn: string, params?: Record<string, string | number |
   href(['c', conn], params)
 export const queueHref = (conn: string, queue: string, params?: Record<string, string | number | undefined>) =>
   href(['c', conn, 'q', queue], params)
-export const settingsHref = (conn: string, section = 'grouping') => href(['c', conn, 'settings', section])
+export const settingsHref = (conn: string, section = 'general') => href(['c', conn, 'settings', section])
 export const schedulersHref = (conn: string, params?: Record<string, string | number | undefined>) =>
   href(['c', conn, 'schedulers'], params)
 export const flowsHref = (conn: string, params?: Record<string, string | number | undefined>) =>

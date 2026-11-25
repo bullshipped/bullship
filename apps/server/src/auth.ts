@@ -20,12 +20,16 @@ export interface Auth {
   user(headers: Headers): Promise<User | null>
   /** True until the first account exists. */
   setup(): boolean
+  /** When each person was last active (their newest session) and who created this Bullship. */
+  activity(): { lastActive: Record<string, number>; firstUser?: string }
+  /** When the person last changed their password. */
+  passwordChangedAt(userId: string): number | undefined
 }
 
 /** Who may call each API route. Reads need a signed-in viewer; writes need an operator, and
  * connections, alert destinations, settings and users need an admin. A write route added later is covered too. */
 export function minimumRole(method: string, path: string): Role {
-  if (/^\/api\/(connections|destinations|c\/[^/]+\/settings)(\/|$)/.test(path))
+  if (/^\/api\/(connections|destinations|alert-destinations|c\/[^/]+\/settings)(\/|$)/.test(path))
     return method === 'GET' ? 'viewer' : 'admin'
   if (method === 'GET' || method === 'HEAD' || path.endsWith('/queues/refresh')) return 'viewer'
   return 'operator'
@@ -45,6 +49,8 @@ export async function createAuth(opts: {
       handler: async () => Response.json({ error: 'Sign-in is off (BULLSHIP_AUTH=false)' }, { status: 404 }),
       user: async () => NOBODY,
       setup: () => false,
+      activity: () => ({ lastActive: {} }),
+      passwordChangedAt: () => undefined,
     }
   }
   // Loaded only when sign-in is on, so BULLSHIP_AUTH=false costs no memory.
@@ -93,6 +99,8 @@ export async function createAuth(opts: {
       trustedProxyHeaders: !opts.url,
     },
     emailAndPassword: { enabled: true, minPasswordLength: 8 },
+    // Bullship sends no email, so accounts are never verified and people change their own email directly.
+    user: { changeEmail: { enabled: true, updateEmailWithoutVerification: true } },
     rateLimit: { enabled: true },
     telemetry: { enabled: false },
     logger: { level: 'error' },
@@ -112,9 +120,31 @@ export async function createAuth(opts: {
   const auth = betterAuth(options)
 
   let signingUp = false
+  // Better Auth's SQLite columns hold dates as ISO text or epoch ms, depending on the column.
+  const ms = (v: unknown) =>
+    typeof v === 'number' ? v : typeof v === 'string' ? Date.parse(v) : v instanceof Date ? v.getTime() : undefined
   return {
     enabled: true,
     setup: () => userCount() === 0,
+    activity() {
+      const rows = db.prepare('SELECT userId, max(updatedAt) AS at FROM session GROUP BY userId').all() as Array<{
+        userId: string
+        at: unknown
+      }>
+      const lastActive: Record<string, number> = {}
+      for (const r of rows) {
+        const at = ms(r.at)
+        if (at) lastActive[r.userId] = at
+      }
+      const first = db.prepare('SELECT id FROM user ORDER BY createdAt LIMIT 1').get() as { id: string } | undefined
+      return { lastActive, ...(first && { firstUser: first.id }) }
+    },
+    passwordChangedAt(userId) {
+      const row = db
+        .prepare("SELECT updatedAt FROM account WHERE userId = ? AND providerId = 'credential'")
+        .get(userId) as { updatedAt: unknown } | undefined
+      return ms(row?.updatedAt)
+    },
     async user(headers) {
       const session = await auth.api.getSession({ headers })
       if (!session) return null

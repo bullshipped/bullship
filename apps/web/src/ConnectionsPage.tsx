@@ -11,12 +11,14 @@ import {
   type ConnectionsResponse,
   type ConnectionStatus,
   type ConnectionTest,
+  type AlertsResponse,
   type GroupingSettings,
   type GroupSep,
   type RedisFacts,
 } from '@bullship/shared'
 import { api, formatAgo, formatCount, usePolled } from './api.ts'
-import { Dot, Frame, useConfirm } from './components.tsx'
+import { Dot, Frame } from './components.tsx'
+import { Dialog, Field, InputBox } from './Dialog.tsx'
 import { connectionsHref, go, homeHref, settingsHref, withParams } from './router.ts'
 
 const enc = encodeURIComponent
@@ -75,8 +77,7 @@ export function ConnectionsPage({
 }) {
   const { data: list, reload: reloadList } = usePolled<ConnectionsResponse>('/connections', 10_000)
   const { data: healthList, reload: reloadHealth } = usePolled<ConnectionHealth[]>('/connections/info', 10_000)
-  const [dialog, ask] = useConfirm()
-  const [note, setNote] = useState<string>()
+  const [removing, setRemoving] = useState<ConnectionInfo>()
   const set = (changes: Record<string, string | undefined>, replace = true) =>
     go(connectionsHref(conn, withParams(params, changes)), replace)
 
@@ -224,39 +225,10 @@ export function ConnectionsPage({
                   editable={editable && selected.source === 'saved'}
                   onTested={reloadHealth}
                   onEdit={() => set({ edit: selected.id }, false)}
-                  onRemove={async () => {
-                    const ok = await ask({
-                      title: `Remove ${selected.name}?`,
-                      body: (
-                        <p>
-                          Bullship stops watching {selected.host}. Nothing in that Redis changes, and you can add it
-                          again later. Type the connection name to confirm.
-                        </p>
-                      ),
-                      confirmLabel: 'Remove',
-                      typeToConfirm: selected.name,
-                      danger: true,
-                    })
-                    if (!ok) return
-                    try {
-                      await call(`/connections/${enc(selected.id)}`, 'DELETE')
-                      setNote(`Removed ${selected.name}.`)
-                      reload()
-                      const next = connections.find((c) => c.id !== selected.id)
-                      if (selected.id === conn && next) go(connectionsHref(next.id))
-                      else set({ c: undefined })
-                    } catch (e) {
-                      setNote((e as Error).message)
-                    }
-                  }}
+                  onRemove={() => setRemoving(selected)}
                 />
               )}
             </div>
-            {note && (
-              <p className="caption" role="status">
-                {note}
-              </p>
-            )}
             <p className="wk-foot">
               Status comes from a PING every 10 s; server facts from INFO. Queues are found by scanning{' '}
               <code>&lt;prefix&gt;:*:meta</code>.
@@ -276,7 +248,21 @@ export function ConnectionsPage({
           }}
         />
       )}
-      {dialog}
+      {removing && (
+        <RemoveConnectionDialog
+          c={removing}
+          onClose={() => setRemoving(undefined)}
+          onRemoved={() => {
+            setRemoving(undefined)
+            const next = connections.find((c) => c.id !== removing.id)
+            // None left: the app falls back to onboarding once it reloads its connection list.
+            if (!next) return location.assign('#/')
+            reload()
+            if (removing.id === conn) go(connectionsHref(next.id))
+            else set({ c: undefined })
+          }}
+        />
+      )}
     </Frame>
   )
 }
@@ -328,7 +314,7 @@ function Detail({
   editable: boolean
   onTested: () => void
   onEdit: () => void
-  onRemove: () => Promise<void>
+  onRemove: () => void
 }) {
   const [testing, setTesting] = useState(false)
   const [tested, setTested] = useState<string>()
@@ -405,7 +391,7 @@ function Detail({
                         className="danger-text"
                         onClick={() => {
                           setMenu(false)
-                          void onRemove()
+                          onRemove()
                         }}
                       >
                         <Trash2 size={14} aria-hidden="true" />
@@ -892,5 +878,115 @@ function CheckRow({ ok, label, value }: { ok?: boolean; label: ReactNode; value?
       <span>{label}</span>
       <span className="muted">{value}</span>
     </li>
+  )
+}
+
+/** Removing a saved connection: what stays in Redis, what Bullship deletes, and the typed name to confirm. */
+function RemoveConnectionDialog({
+  c,
+  onClose,
+  onRemoved,
+}: {
+  c: ConnectionInfo
+  onClose: () => void
+  onRemoved: () => void
+}) {
+  const { data } = usePolled<AlertsResponse>(`/c/${enc(c.id)}/alerts`)
+  const [typed, setTyped] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string>()
+  const rules = data?.rules ?? []
+  const remove = async () => {
+    if (typed !== c.name) return
+    setBusy(true)
+    setError(undefined)
+    try {
+      await call(`/connections/${enc(c.id)}`, 'DELETE')
+      onRemoved()
+    } catch (e) {
+      setError((e as Error).message)
+      setBusy(false)
+    }
+  }
+  return (
+    <Dialog
+      title={`Remove ${c.name}?`}
+      sub={
+        <>
+          Bullship stops watching <code>{c.host}</code>. Redis itself is not touched.
+        </>
+      }
+      icon={
+        <span className="dl-danger">
+          <Trash2 size={17} aria-hidden="true" />
+        </span>
+      }
+      onClose={onClose}
+      onSubmit={() => void remove()}
+      foot={
+        <>
+          {error && <span className="dl-status danger-text">{error}</span>}
+          <span className="spacer" />
+          <button type="button" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className="dl-remove" disabled={typed !== c.name || busy}>
+            Remove connection
+          </button>
+        </>
+      }
+    >
+      <ul className="dl-list">
+        <li>
+          <Check size={15} className="dl-yes" aria-hidden="true" />
+          <span>Queues, jobs and schedulers stay in Redis. Your apps and workers keep running.</span>
+        </li>
+        {rules.length > 0 && (
+          <li>
+            <X size={15} className="dl-no" aria-hidden="true" />
+            <span>
+              <b>
+                {rules.length} alert rule{rules.length === 1 ? '' : 's'}
+              </b>{' '}
+              {rules.length === 1 ? 'that watches' : 'that watch'} {c.name}'s queues {rules.length === 1 ? 'is' : 'are'}{' '}
+              deleted:{' '}
+              {rules.slice(0, 4).map((r, i) => (
+                <span key={r.id}>
+                  {i > 0 && ', '}
+                  <code>{r.name}</code>
+                </span>
+              ))}
+              {rules.length > 4 ? ` and ${rules.length - 4} more` : ''}.
+            </span>
+          </li>
+        )}
+        <li>
+          <X size={15} className="dl-no" aria-hidden="true" />
+          <span>
+            Its grouping settings and saved URL are deleted. Links to {c.name} stop working. You can add it again later
+            with the same URL.
+          </span>
+        </li>
+      </ul>
+      <Field
+        label={
+          <>
+            Type <code>{c.name}</code> to confirm
+          </>
+        }
+      >
+        <InputBox mono bad={typed !== '' && !c.name.startsWith(typed)}>
+          <input
+            value={typed}
+            placeholder={c.name}
+            spellCheck={false}
+            autoComplete="off"
+            autoFocus
+            aria-label="Connection name"
+            onChange={(e) => setTyped(e.target.value)}
+          />
+        </InputBox>
+      </Field>
+    </Dialog>
   )
 }

@@ -6,13 +6,13 @@ import type { QueueDetail, QueueErrorsResponse } from '@bullship/shared'
 import { formatCount, usePolled } from './api.ts'
 import { StepChart } from './components.tsx'
 import { verdictOf, type QueueVerdict } from '@bullship/shared'
+import { wall } from './prefs.ts'
 
 const MIN = 60_000
 /** A failure rate at or above this is shown in red, and marks a minute as failing. */
 const FAILING_RATE = 0.05
 
-const hhmm = (ms: number) =>
-  new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+const hhmm = (ms: number) => wall(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
 const plural = (n: number, word: string) => `${formatCount(n)} ${word}${n === 1 ? '' : 's'}`
 const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0)
 const Mono = ({ children }: { children: ReactNode }) => <span className="mono">{children}</span>

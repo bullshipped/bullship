@@ -1,7 +1,7 @@
 // Alert rules, evaluated by Bullship's server every 30 seconds. BullMQ has no alerts, so the rules,
 // the recorded readings and the history live in Bullship's own SQLite file (<dataDir>/alerts.db,
 // node:sqlite), not in the Redis being watched: a full or unreachable Redis is what an alert is for.
-import { randomUUID, scryptSync } from 'node:crypto'
+import { createHmac, randomUUID, scryptSync } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
@@ -26,7 +26,10 @@ import {
   type AlertsResponse,
   type Destination,
   type DestinationKind,
+  type DestinationTest,
   type NewDestination,
+  type PagerDutySeverity,
+  type WebhookBody,
 } from '@bullship/shared'
 import { ConnectionInputError, decrypt, encrypt, hostOf } from './connections.ts'
 import type { QueueService } from './queues.ts'
@@ -36,6 +39,28 @@ const DAY = 24 * 3_600_000
 const KEEP_EVENTS_MS = 30 * DAY
 const REPEATS = [0, 30 * 60_000, 60 * 60_000]
 const SEND_TIMEOUT_MS = 10_000
+const SEVERITIES: PagerDutySeverity[] = ['critical', 'error', 'warning', 'info']
+
+/** A notice to send, in the shapes each kind of destination takes. */
+interface Message {
+  /** One line: what happened and where. */
+  title: string
+  /** The value against the threshold. */
+  detail: string
+  dedup: string
+  action: 'trigger' | 'resolve'
+  /** Test sends use info; alerts use the destination's own severity. */
+  test?: boolean
+  link?: string
+  body: WebhookBody
+}
+
+/** A destination's settings beyond its target. The webhook secret is stored encrypted like the target. */
+interface Extra {
+  channel?: string
+  severity?: PagerDutySeverity
+  secret?: string
+}
 
 /** Per rule and target (queue, or "" for the connection): where its condition stands. */
 interface TargetState {
@@ -103,6 +128,9 @@ export class AlertService {
       CREATE INDEX IF NOT EXISTS events_rule ON events (rule, at);
       CREATE TABLE IF NOT EXISTS destinations (id TEXT PRIMARY KEY, kind TEXT NOT NULL, label TEXT NOT NULL, target TEXT NOT NULL);
     `)
+    const cols = db.prepare('PRAGMA table_info(destinations)').all() as Array<{ name: string }>
+    if (!cols.some((c) => c.name === 'extra'))
+      db.exec("ALTER TABLE destinations ADD COLUMN extra TEXT NOT NULL DEFAULT '{}'")
     return new AlertService(db, pool, service, opts)
   }
 
@@ -120,22 +148,121 @@ export class AlertService {
   // Destinations
 
   destinations(): Destination[] {
-    return (this.db.prepare('SELECT id, kind, label FROM destinations ORDER BY kind, label').all() as unknown[]).map(
-      (r) => r as Destination
-    )
+    const rows = this.db
+      .prepare('SELECT id, kind, label, target, extra FROM destinations ORDER BY kind, label')
+      .all() as unknown as Array<Destination & { target: string; extra: string }>
+    const used = new Map<string, number>()
+    for (const rule of this.allRules()) for (const d of rule.destinations) used.set(d, (used.get(d) ?? 0) + 1)
+    return rows.map(({ target, extra, ...d }) => {
+      const x = JSON.parse(extra) as Extra
+      return {
+        ...d,
+        masked: maskTarget(d.kind, this.plain(target)),
+        rules: used.get(d.id) ?? 0,
+        ...(x.channel && { channel: x.channel }),
+        ...(d.kind === 'pagerduty' && { severity: x.severity ?? 'error' }),
+        ...(d.kind === 'webhook' && { signed: !!x.secret }),
+      }
+    })
+  }
+
+  private plain(stored: string): string {
+    if (!this.key) return stored
+    return decrypt(stored, this.key) ?? ''
+  }
+
+  private seal(value: string): string {
+    return this.key ? encrypt(value, this.key) : value
+  }
+
+  /** Changes a destination's name or settings, or its target when a new one is given. */
+  updateDestination(id: string, input: Partial<NewDestination>): Destination {
+    const row = this.db.prepare('SELECT kind, label, target, extra FROM destinations WHERE id = ?').get(id) as
+      | { kind: DestinationKind; label: string; target: string; extra: string }
+      | undefined
+    if (!row) throw new ConnectionInputError('No such destination', 404)
+    const old = JSON.parse(row.extra) as Extra
+    const checked = this.checkDestination({
+      kind: row.kind,
+      label: input.label ?? row.label,
+      target: input.target?.trim() ? input.target.trim() : this.plain(row.target),
+      channel: input.channel ?? old.channel,
+      severity: input.severity ?? old.severity,
+      secret: input.secret ?? (old.secret ? this.plain(old.secret) : undefined),
+    })
+    this.db
+      .prepare('UPDATE destinations SET label = ?, target = ?, extra = ? WHERE id = ?')
+      .run(checked.label, this.seal(checked.target), JSON.stringify(this.sealExtra(checked.extra)), id)
+    return this.destinations().find((d) => d.id === id)!
+  }
+
+  /** Sends a sample message to one saved destination. */
+  testDestination(id: string) {
+    return this.deliver([id], this.sample())
+  }
+
+  /** Sends a sample message to a destination that isn't saved yet, so the add dialog can check it first. */
+  async testUnsaved(input: NewDestination): Promise<DestinationTest> {
+    const checked = this.checkDestination(input)
+    const started = Date.now()
+    try {
+      const { status } = await post(input.kind, checked.target, checked.extra, this.sample())
+      return { ok: true, status, ms: Date.now() - started }
+    } catch (error) {
+      const e = error as Error & { status?: number }
+      return { ok: false, ...(e.status && { status: e.status }), ms: Date.now() - started, error: e.message }
+    }
+  }
+
+  private sample(): Message {
+    return {
+      title: 'Test from Bullship',
+      detail: 'Alerts sent here will look like this.',
+      dedup: `bullship:test:${randomUUID()}`,
+      action: 'trigger',
+      test: true,
+      ...(this.url && { link: this.url }),
+      body: {
+        event: 'alert.test',
+        rule: 'Test from Bullship',
+        connection: 'test',
+        queue: null,
+        value: 0,
+        threshold: null,
+        window: null,
+        url: this.url ?? null,
+      },
+    }
   }
 
   addDestination(input: NewDestination): Destination {
+    const { label, target, extra } = this.checkDestination(input)
+    const id = randomUUID().slice(0, 8)
+    this.db
+      .prepare('INSERT INTO destinations (id, kind, label, target, extra) VALUES (?, ?, ?, ?, ?)')
+      .run(id, input.kind, label, this.seal(target), JSON.stringify(this.sealExtra(extra)))
+    return this.destinations().find((x) => x.id === id)!
+  }
+
+  private sealExtra(x: Extra): Extra {
+    return x.secret ? { ...x, secret: this.seal(x.secret) } : x
+  }
+
+  private checkDestination(input: NewDestination): { label: string; target: string; extra: Extra } {
     const kinds: DestinationKind[] = ['slack', 'pagerduty', 'email', 'webhook']
     if (!kinds.includes(input?.kind)) throw new ConnectionInputError('Pick Slack, PagerDuty, email or webhook')
     const target = String(input.target ?? '').trim()
     let label = String(input.label ?? '').trim()
+    const extra: Extra = {}
     if (input.kind === 'email') {
       if (!/^[^\s@]+@[^\s@]+$/.test(target)) throw new ConnectionInputError('Enter an email address')
       label ||= target
     } else if (input.kind === 'pagerduty') {
       if (!/^[\w-]{20,64}$/.test(target))
         throw new ConnectionInputError('Enter the integration key of a PagerDuty Events API v2 service')
+      const severity = input.severity ?? 'error'
+      if (!SEVERITIES.includes(severity)) throw new ConnectionInputError('Pick critical, error, warning or info')
+      extra.severity = severity
       label ||= 'PagerDuty'
     } else {
       let url: URL
@@ -147,16 +274,35 @@ export class AlertService {
       if (url.protocol !== 'https:' && url.protocol !== 'http:')
         throw new ConnectionInputError('The URL must start with https://')
       if (input.kind === 'slack') {
-        if (!label) throw new ConnectionInputError('Name the Slack channel, such as #ops-alerts')
-        if (!label.startsWith('#')) label = `#${label}`
-      } else label ||= url.hostname
+        let channel = String(input.channel ?? '').trim()
+        if (channel && !channel.startsWith('#')) channel = `#${channel}`
+        if (channel) extra.channel = channel
+        label ||= channel
+        if (!label) throw new ConnectionInputError('Name it, or give the Slack channel, such as #ops-alerts')
+      } else {
+        const secret = String(input.secret ?? '').trim()
+        if (secret) extra.secret = secret
+        label ||= url.hostname
+      }
     }
     if (label.length > 60) throw new ConnectionInputError('Keep the name under 60 characters')
-    const d: Destination = { id: randomUUID().slice(0, 8), kind: input.kind, label }
-    this.db
-      .prepare('INSERT INTO destinations (id, kind, label, target) VALUES (?, ?, ?, ?)')
-      .run(d.id, d.kind, d.label, this.key ? encrypt(target, this.key) : target)
-    return d
+    return { label, target, extra }
+  }
+
+  /** Forgets a removed connection: its rules, their state and history, and its recorded readings. */
+  removeConnection(conn: string) {
+    this.db.exec('BEGIN')
+    try {
+      for (const r of this.db.prepare('SELECT id FROM rules WHERE conn = ?').all(conn) as Array<{ id: string }>) {
+        this.db.prepare('DELETE FROM state WHERE rule = ?').run(r.id)
+        this.latest.delete(r.id)
+      }
+      for (const t of ['rules', 'events', 'samples']) this.db.prepare(`DELETE FROM ${t} WHERE conn = ?`).run(conn)
+      this.db.exec('COMMIT')
+    } catch (e) {
+      this.db.exec('ROLLBACK')
+      throw e
+    }
   }
 
   removeDestination(id: string) {
@@ -519,12 +665,12 @@ export class AlertService {
     if (!ids.length) throw new ConnectionInputError('Pick at least one destination')
     const name = String(input.name ?? '').trim() || 'Test alert'
     const connName = this.pool.connection(conn)?.name ?? conn
+    const sample = this.sample()
     return this.deliver(ids, {
-      text: `Test from Bullship: "${name}" on ${connName}. Alerts from this rule will arrive here.`,
-      title: `Test: ${name}`,
-      dedup: `bullship-test-${randomUUID()}`,
-      action: 'trigger',
-      severity: 'info',
+      ...sample,
+      title: `Test: ${name} on ${connName}`,
+      detail: 'Alerts from this rule will arrive here.',
+      body: { ...sample.body, rule: name, connection: connName },
     })
   }
 
@@ -542,29 +688,40 @@ export class AlertService {
     const cond = def.threshold
       ? `${def.label} ${ALERT_OPERATORS[rule.op].sign} ${rule.threshold}${def.unit === '%' ? '%' : ''}`
       : def.label
-    const link = this.url ? ` ${this.url.replace(/\/$/, '')}/#/c/${encodeURIComponent(conn)}/alerts` : ''
-    const text =
-      kind === 'fired'
-        ? `Firing: ${rule.name} on ${where}. ${valuePhrase(rule.metric, value, rule.windowMs)} (${cond}).${link}`
-        : `Resolved: ${rule.name} on ${where}${since ? ` after ${Math.max(1, Math.round((Date.now() - since) / 60_000))} min` : ''}.${link}`
+    const link = this.url ? `${this.url.replace(/\/$/, '')}/#/c/${encodeURIComponent(conn)}/alerts` : undefined
+    const window = def.kind === 'count' ? windowText(rule.windowMs) : null
     return this.deliver(rule.destinations, {
-      text,
-      title: `${rule.name} on ${where}`,
-      dedup: `bullship-${rule.id}-${target}`,
+      title: `${rule.name} ${kind} on ${where}`,
+      detail:
+        kind === 'fired'
+          ? `${valuePhrase(rule.metric, value, rule.windowMs)} (${cond}).`
+          : `Back within ${cond}${since ? ` after ${Math.max(1, Math.round((Date.now() - since) / 60_000))} min` : ''}.`,
+      // One PagerDuty incident per rule and queue; the resolve closes the same one.
+      dedup: `bullship:${rule.id}:${target}`,
       action: kind === 'fired' ? 'trigger' : 'resolve',
-      severity: 'error',
+      ...(link && { link }),
+      body: {
+        event: kind === 'fired' ? 'alert.fired' : 'alert.resolved',
+        rule: rule.name,
+        connection: connName,
+        queue: target || null,
+        value,
+        threshold: def.threshold ? rule.threshold : null,
+        window,
+        url: link ?? null,
+      },
     })
   }
 
   private async deliver(
     ids: string[],
-    msg: { text: string; title: string; dedup: string; action: 'trigger' | 'resolve'; severity: 'error' | 'info' }
+    msg: Message
   ): Promise<{ sent: string[]; failed: Array<{ label: string; error: string }> }> {
     const rows = ids
       .map(
         (id) =>
-          this.db.prepare('SELECT id, kind, label, target FROM destinations WHERE id = ?').get(id) as
-            | (Destination & { target: string })
+          this.db.prepare('SELECT id, kind, label, target, extra FROM destinations WHERE id = ?').get(id) as
+            | (Destination & { target: string; extra: string })
             | undefined
       )
       .filter((d) => !!d)
@@ -574,7 +731,9 @@ export class AlertService {
           const target = this.key ? decrypt(d.target, this.key) : d.target
           if (!target || target.startsWith('v1.'))
             throw new Error('BULLSHIP_SECRET_KEY changed, so the destination cannot be read')
-          await post(d.kind, target, msg)
+          const extra = JSON.parse(d.extra) as Extra
+          if (extra.secret) extra.secret = this.plain(extra.secret)
+          await post(d.kind, target, extra, msg)
           return { label: d.label }
         } catch (error) {
           return { label: d.label, error: (error as Error).message }
@@ -588,21 +747,39 @@ export class AlertService {
   }
 }
 
-async function post(
-  kind: DestinationKind,
-  target: string,
-  msg: { text: string; title: string; dedup: string; action: 'trigger' | 'resolve'; severity: 'error' | 'info' }
-) {
+const windowText = (ms: number) => (ms % 3_600_000 === 0 ? `${ms / 3_600_000} h` : `${Math.round(ms / 60_000)} min`)
+
+/** A destination's target without its secret part: the URL's host and the start of its path, or a key's first characters. */
+function maskTarget(kind: DestinationKind, target: string): string {
+  if (!target) return '••••'
+  if (kind === 'email') return target
+  if (kind === 'pagerduty') return `${target.slice(0, 4)}••••`
+  try {
+    const u = new URL(target)
+    const first = u.pathname.split('/').filter(Boolean)[0]
+    return `${u.host}${first ? `/${first}` : ''}/••••`
+  } catch {
+    return '••••'
+  }
+}
+
+/** Sends one message. Answers the HTTP status, or throws with the status or network error. */
+async function post(kind: DestinationKind, target: string, extra: Extra, msg: Message): Promise<{ status: number }> {
   let url = target
   let body: unknown
-  if (kind === 'slack') body = { text: msg.text }
-  else if (kind === 'webhook')
+  const headers: Record<string, string> = { 'content-type': 'application/json' }
+  if (kind === 'slack')
     body = {
-      source: 'bullship',
-      title: msg.title,
-      text: msg.text,
-      status: msg.action === 'trigger' ? 'firing' : 'resolved',
+      text: msg.title,
+      attachments: [
+        {
+          color: msg.test ? '#8b8d98' : msg.action === 'trigger' ? '#e5484d' : '#30a46c',
+          text: msg.detail,
+          ...(msg.link && { actions: [{ type: 'button', text: 'Open in Bullship', url: msg.link }] }),
+        },
+      ],
     }
+  else if (kind === 'webhook') body = msg.body
   else if (kind === 'pagerduty') {
     url = 'https://events.pagerduty.com/v2/enqueue'
     body = {
@@ -610,17 +787,26 @@ async function post(
       event_action: msg.action,
       dedup_key: msg.dedup,
       ...(msg.action === 'trigger' && {
-        payload: { summary: msg.text.slice(0, 1024), source: 'bullship', severity: msg.severity },
+        payload: {
+          summary: `${msg.title}. ${msg.detail}`.slice(0, 1024),
+          source: 'bullship',
+          severity: msg.test ? 'info' : (extra.severity ?? 'error'),
+        },
       }),
+      ...(msg.link && { links: [{ href: msg.link, text: 'Open in Bullship' }] }),
     }
   } else throw new Error("Email needs an SMTP server, which Bullship can't send through yet")
+  const json = JSON.stringify(body)
+  if (kind === 'webhook' && extra.secret)
+    headers['x-bullship-signature'] = `sha256=${createHmac('sha256', extra.secret).update(json).digest('hex')}`
   const res = await fetch(url, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body),
+    headers,
+    body: json,
     signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
     redirect: 'error',
   })
-  if (!res.ok) throw new Error(`${res.status} ${res.statusText}`.trim())
   await res.body?.cancel()
+  if (!res.ok) throw Object.assign(new Error(`${res.status} ${res.statusText}`.trim()), { status: res.status })
+  return { status: res.status }
 }

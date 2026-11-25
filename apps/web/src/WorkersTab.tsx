@@ -6,6 +6,7 @@ import type { WorkerTabResponse, WorkerTabRow } from '@bullship/shared'
 import { formatCount, usePolled } from './api.ts'
 import { hhmm } from './jobFilters.ts'
 import { jobHref } from './router.ts'
+import { wall } from './prefs.ts'
 
 type Block = WorkerTabRow['blocks'][number]
 
@@ -235,7 +236,7 @@ function BlockTip({ tip, data }: { tip: { x: number; y: number; block: Block }; 
   const total = b.completed + b.failed
   const start = data.stripFrom + b.slot * data.slotMs
   const t = (ms: number) =>
-    new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
+    wall(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
   return (
     <span className="ebar-tip wk-tip" role="tooltip" style={{ left: tip.x, top: tip.y }}>
       <b>

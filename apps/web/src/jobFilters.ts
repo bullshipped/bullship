@@ -3,6 +3,7 @@
 //   ?fatt=retried|exhausted  ?fdmin=1000  ?fdata=text  ?err=<error signature>
 // Times are 24-hour clock times today (a time later than now means yesterday). BullMQ can't
 // index these fields, so the server reads at most the tab's newest 5,000 jobs to match them.
+import { wall } from './prefs.ts'
 
 export type FilterField = 'name' | 'time' | 'priority' | 'attempts' | 'duration' | 'error' | 'data'
 export type TimeField = 'added' | 'started' | 'finished'
@@ -94,17 +95,19 @@ export const activeFields = (f: JobFilters) => FIELDS.filter((field) => isSet(fi
 export function clockToMs(text: string, now = Date.now()): number | undefined {
   const m = /^(\d{1,2}):(\d{2})$/.exec(text.trim())
   if (!m) return undefined
-  const d = new Date(now)
+  // Typed in the zone times show in: wall time, then back to the real moment.
+  const d = wall(now)
+  const shift = d.getTime() - now
   d.setHours(Number(m[1]), Number(m[2]), 0, 0)
-  if (d.getTime() > now) d.setDate(d.getDate() - 1)
-  return d.getTime()
+  if (d.getTime() - shift > now) d.setDate(d.getDate() - 1)
+  return d.getTime() - shift
 }
 
 export const validClock = (text: string) => text === '' || text === 'now' || clockToMs(text) !== undefined
 
 /** 24-hour "HH:MM" for a time. */
 export const hhmm = (ms: number) =>
-  new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+  wall(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
 
 const TIME_FIELD = { added: 'timestamp', started: 'processedOn', finished: 'finishedOn' } as const
 

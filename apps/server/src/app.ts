@@ -1,7 +1,7 @@
 import { Hono } from 'hono'
 import type { Context } from 'hono'
 import type { ConnectionInfo, HealthResponse, JobState, JobTab } from '@bullship/shared'
-import { JOB_SORTS, JOB_STATES, JOB_TABS, QUEUE_SORTS } from '@bullship/shared'
+import { JOB_SORTS, JOB_STATES, JOB_TABS, QUEUE_FILTERS, QUEUE_SORTS } from '@bullship/shared'
 import { LIMITS, NotFoundError, type QueueService } from './queues.ts'
 import { RedisUnavailableError, type RedisPool } from './redis-pool.ts'
 
@@ -48,6 +48,7 @@ export function createApi(pool: RedisPool, service: QueueService, connections: {
         search: c.req.query('search') || undefined,
         sort: oneOf(c.req.query('sort'), QUEUE_SORTS, 'sort'),
         dir: oneOf(c.req.query('dir'), ['asc', 'desc'] as const, 'dir'),
+        filter: oneOf(c.req.query('filter'), QUEUE_FILTERS, 'filter'),
       })
     )
   )
@@ -98,7 +99,11 @@ export function createApi(pool: RedisPool, service: QueueService, connections: {
     )
   )
 
-  q.get('/:queue/errors', async (c) => c.json(await service.errorGroups(c.req.param('conn')!, c.req.param('queue'))))
+  q.get('/:queue/errors', async (c) => {
+    const minutes = Number(c.req.query('minutes'))
+    const since = minutes > 0 ? Date.now() - Math.min(minutes, 1440) * 60_000 : undefined
+    return c.json(await service.errorGroups(c.req.param('conn')!, c.req.param('queue'), since))
+  })
 
   q.get('/:queue/schedulers', async (c) => c.json(await service.schedulers(c.req.param('conn')!, c.req.param('queue'))))
 

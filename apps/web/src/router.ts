@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 
 /**
  * All view state lives in the URL hash, so a pasted link opens the same screen:
- *   #/c/<conn>?sel=<queue>&search=&sort=&page=      queue table + inspector
+ *   #/c/<conn>?sel=<queue>&search=&sort=&page=      queue table (sel is the keyboard cursor; also show=)
  *   #/c/<conn>/q/<queue>?state=&start=&name=&data=  one queue's jobs
  *   #/c/<conn>/q/<queue>/j/<id>                     one job
  */

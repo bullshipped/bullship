@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { ConnectionInfo, QueueListResponse } from '@bullship/shared'
 import { formatCount, usePolled } from './api.ts'
 import { CommandPalette } from './CommandPalette.tsx'
+import { verdictOf } from '@bullship/shared'
 import { Dot, openPalette } from './components.tsx'
 import { HomePage } from './HomePage.tsx'
 import { JobPage } from './JobPage.tsx'
@@ -35,13 +36,10 @@ export function App() {
   )
 }
 
-/** Sidebar order: failing, degraded, healthy, then idle or paused; ties keep the server's order. */
-const SIDEBAR_RANK: Record<string, number> = { danger: 0, warning: 1, success: 2, paused: 3 }
-
 function Sidebar({ conn, current, connections, route }: { conn?: string; current?: ConnectionInfo; connections: ConnectionInfo[]; route: Route }) {
-  // Every queue (up to the API's page cap), least healthy first; the server caches the list.
+  // Every queue (up to the API's page cap), worst first by the shared verdict; the server caches the list.
   const { data } = usePolled<QueueListResponse>(conn ? `/c/${enc(conn)}/queues?sort=health&dir=asc&pageSize=100` : null, 10_000)
-  const queues = [...(data?.queues ?? [])].sort((a, b) => SIDEBAR_RANK[a.health.tone] - SIDEBAR_RANK[b.health.tone])
+  const queues = data?.queues ?? []
   const openQueue = route.view === 'home' ? undefined : route.queue
   return (
     <nav className="sidebar" aria-label="Main">
@@ -66,7 +64,7 @@ function Sidebar({ conn, current, connections, route }: { conn?: string; current
           </h2>
           {queues.map((q) => (
             <a key={q.name} className="queue" href={queueHref(conn, q.name)} title={q.health.label} aria-current={q.name === openQueue ? 'page' : undefined}>
-              <Dot tone={q.health.tone} />
+              <Dot tone={verdictOf(q).tone ?? 'idle'} />
               <span className="truncate">{q.name}</span>
               {q.counts.failed > 0 && <span className="count alert">{formatCount(q.counts.failed)}</span>}
             </a>

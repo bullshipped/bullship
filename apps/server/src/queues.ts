@@ -1,8 +1,8 @@
 import type { Queue } from 'bullmq'
 import type { Redis } from 'ioredis'
 import type {
+  QueueFilter,
   ErrorGroup,
-  HealthTone,
   JobAttempt,
   JobCounts,
   JobDetail,
@@ -27,7 +27,8 @@ import type {
 import { JOB_STATES, JOB_TABS } from '@bullship/shared'
 import { SharedResults } from './cache.ts'
 import type { RedisPool } from './redis-pool.ts'
-import { ERROR_GROUPS, FILTER_JOBS, JOB_DETAIL, JOB_RUNS, JOB_SUMMARIES, QUEUE_METRICS, SORT_JOBS } from './scripts.ts'
+import { verdictOf } from '@bullship/shared'
+import { ERROR_GROUPS, FILTER_JOBS, JOB_DETAIL, JOB_RUNS, QUEUE_BACKLOG, JOB_SUMMARIES, QUEUE_METRICS, SORT_JOBS } from './scripts.ts'
 
 /** Hard limits that keep every request's memory bounded regardless of Redis size. */
 export const LIMITS = {
@@ -44,6 +45,8 @@ export const LIMITS = {
   maxSortJobs: 10_000,
   /** Event-stream entries read to time a job's earlier attempts (BullMQ trims the stream to about 10,000). */
   maxEventScan: 20_000,
+  /** Newest waiting jobs read to estimate how fast a stalled backlog grows. */
+  backlogSample: 50,
 }
 
 const LIST_STATES = new Set<JobState>(['waiting', 'active', 'paused'])
@@ -64,7 +67,8 @@ type ScriptClient = Redis & {
   bsSummaries(prefix: string, maxReason: number, ...ids: string[]): Promise<unknown[]>
   bsDetail(jobKey: string, logsKey: string, max: number): Promise<unknown[]>
   bsFilter(prefix: string, name: string, data: string, ...ids: string[]): Promise<string[]>
-  bsErrors(failedKey: string, prefix: string, sample: number): Promise<unknown[]>
+  bsErrors(failedKey: string, prefix: string, sample: number, since?: number): Promise<unknown[]>
+  bsBacklog(prefix: string, sample: number): Promise<number[]>
   bsSort(prefix: string, ...args: Array<string | number>): Promise<string[] | number[]>
   bsRuns(eventsKey: string, jobId: string, start: string, end: string, maxScan: number): Promise<number[]>
 }
@@ -79,6 +83,7 @@ function scripts(client: Redis): ScriptClient {
     client.defineCommand('bsErrors', { numberOfKeys: 2, lua: ERROR_GROUPS })
     client.defineCommand('bsSort', { numberOfKeys: 1, lua: SORT_JOBS })
     client.defineCommand('bsRuns', { numberOfKeys: 1, lua: JOB_RUNS })
+    client.defineCommand('bsBacklog', { numberOfKeys: 1, lua: QUEUE_BACKLOG })
     withScripts.add(client)
   }
   return client as ScriptClient
@@ -186,12 +191,13 @@ export class QueueService {
     const results = (await pipeline.exec()) ?? []
     return results.map(([error, value]) => {
       if (error) return null
-      const [enabled, completed, failed, completedSeries, failedSeries, dayCompleted, dayFailed] = value as number[] & [number, number, number, number[], number[], number, number]
+      const [enabled, completed, failed, completedSeries, failedSeries, dayCompleted, dayFailed, hourCompleted, hourFailed] = value as number[] & [number, number, number, number[], number[], number, number, number, number]
       if (!enabled) return null
       return {
         recent: { completed: Number(completed), failed: Number(failed) },
         spark: series ? { completed: completedSeries.map(Number), failed: failedSeries.map(Number) } : undefined,
         day: day ? { completed: Number(dayCompleted), failed: Number(dayFailed) } : undefined,
+        hourAgo: day ? Number(hourCompleted) + Number(hourFailed) : undefined,
       }
     })
   }
@@ -217,7 +223,7 @@ export class QueueService {
 
   async listQueues(
     connectionId: string,
-    opts: { page: number; pageSize: number; search?: string; sort?: QueueSort; dir?: SortDir }
+    opts: { page: number; pageSize: number; search?: string; sort?: QueueSort; dir?: SortDir; filter?: QueueFilter }
   ): Promise<QueueListResponse> {
     const { names, truncated } = await this.discover(connectionId)
     const all = await this.counts.run(connectionId, () => this.overview(connectionId, names))
@@ -225,7 +231,10 @@ export class QueueService {
     for (const queue of all) for (const state of JOB_STATES) totals[state] += queue.counts[state]
 
     const search = opts.search?.toLowerCase()
-    let filtered = search ? all.filter((q) => q.name.toLowerCase().includes(search)) : all
+    const named = search ? all.filter((q) => q.name.toLowerCase().includes(search)) : all
+    const filterCounts = { all: named.length, attention: 0, failed: 0, paused: 0 }
+    for (const q of named) for (const f of ['attention', 'failed', 'paused'] as const) if (QUEUE_FILTER[f](q)) filterCounts[f]++
+    let filtered = opts.filter && opts.filter !== 'all' ? named.filter(QUEUE_FILTER[opts.filter]) : named
     filtered = sortQueues(filtered, opts.sort ?? 'health', opts.dir ?? 'asc')
     const pageSize = clamp(opts.pageSize, 1, LIMITS.maxPageSize)
     const page = Math.max(1, opts.page)
@@ -233,6 +242,7 @@ export class QueueService {
     return {
       queues: rows,
       overall: overallOf(all),
+      filterCounts,
       total: filtered.length,
       totals,
       page,
@@ -281,10 +291,11 @@ export class QueueService {
    * Groups the newest failed jobs by the first line of their reason, inside Redis.
    * Only the signatures, counts and one job id per group reach this process.
    */
-  async errorGroups(connectionId: string, queue: string): Promise<QueueErrorsResponse> {
+  /** Groups the newest failed jobs by error; `since` (ms) limits it to jobs that failed after then. */
+  async errorGroups(connectionId: string, queue: string, since?: number): Promise<QueueErrorsResponse> {
     const redis = scripts(await this.pool.get(connectionId))
     const base = this.queueKey(connectionId, queue)
-    const row = (await redis.bsErrors(`${base}failed`, base, LIMITS.errorSample)) as Array<string | number>
+    const row = (await redis.bsErrors(`${base}failed`, base, LIMITS.errorSample, ...(since ? [since] : []))) as Array<string | number>
     const groups: ErrorGroup[] = []
     for (let i = 1; i < row.length; i += 3) {
       groups.push({ signature: String(row[i]), count: Number(row[i + 1]), latestJobId: String(row[i + 2]) })
@@ -315,22 +326,32 @@ export class QueueService {
   async queueDetail(connectionId: string, queue: string): Promise<QueueDetail> {
     const redis = await this.pool.get(connectionId)
     const base = this.queueKey(connectionId, queue)
-    const [[summary], [metrics], schedulerCount, workerList, canListClients, exists] = await Promise.all([
+    const [[summary], [metrics], schedulerCount, workerList, canListClients, exists, backlogRow] = await Promise.all([
       this.summaries(connectionId, [queue]),
       this.metrics(connectionId, [queue], true, true),
       redis.zcard(`${base}repeat`),
       this.workers(connectionId, queue),
       this.clientList(connectionId).then((list) => list !== null),
       redis.exists(`${base}meta`),
+      scripts(redis).bsBacklog(base, LIMITS.backlogSample),
     ])
     if (!exists) throw new NotFoundError(`Queue not found: ${queue}`)
+    const now = Date.now()
+    const [oldest, sampled, sampledTs, lastFinished, nextRun] = backlogRow.map(Number)
+    const backlog = {
+      oldestWaitingAt: oldest || undefined,
+      // Jobs added per minute, from the newest waiting jobs' timestamps; only meaningful while nothing consumes them.
+      addedPerMin: sampled >= 2 && sampledTs ? sampled / Math.max(1, (now - sampledTs) / 60_000) : undefined,
+      lastFinishedAt: lastFinished || undefined,
+      nextScheduledAt: nextRun || undefined,
+    }
     const withStats = {
       ...summary,
       workers: canListClients ? workerList.length : null,
       recent: metrics?.recent ?? null,
       day: metrics?.day ?? null,
     }
-    return { ...withStats, health: healthOf(withStats), spark: metrics?.spark, workerList, schedulerCount }
+    return { ...withStats, health: healthOf(withStats), spark: metrics?.spark, hourAgo: metrics?.hourAgo ?? null, backlog, workerList, schedulerCount, generatedAt: now }
   }
 
   private async summarize(
@@ -736,7 +757,7 @@ function overallOf(all: QueueSummary[]): QueueListResponse['overall'] {
     if (q.workers === null) workers = null
     else if (workers !== null) workers += q.workers
     if (q.health.label.startsWith('No workers')) queuesWithoutWorkers++
-    if (q.health.tone === 'danger' || q.health.tone === 'warning') attention++
+    if (verdictOf(q).attention) attention++
     if (q.spark) {
       throughput ??= { completed: Array(q.spark.completed.length).fill(0), failed: Array(q.spark.failed.length).fill(0) }
       q.spark.completed.forEach((n, i) => (throughput!.completed[i] += n))
@@ -746,7 +767,6 @@ function overallOf(all: QueueSummary[]): QueueListResponse['overall'] {
   return { workers, queuesWithoutWorkers, throughput, attention }
 }
 
-const HEALTH_RANK: Record<HealthTone, number> = { danger: 0, warning: 1, paused: 2, success: 3 }
 
 const SORT_FIELD: Record<JobSort, string> = {
   id: 'id',
@@ -759,9 +779,15 @@ const SORT_FIELD: Record<JobSort, string> = {
   priority: 'priority',
 }
 
+const QUEUE_FILTER: Record<Exclude<QueueFilter, 'all'>, (q: QueueSummary) => boolean> = {
+  attention: (q) => verdictOf(q).attention,
+  failed: (q) => q.counts.failed > 0,
+  paused: (q) => q.isPaused,
+}
+
 const QUEUE_SORT_VALUE: Record<QueueSort, (q: QueueSummary) => number | string | null> = {
   name: (q) => q.name,
-  health: (q) => HEALTH_RANK[q.health.tone],
+  health: (q) => verdictOf(q).rank,
   waiting: (q) => q.counts.waiting + q.counts.prioritized,
   active: (q) => q.counts.active,
   completed: (q) => q.counts.completed,

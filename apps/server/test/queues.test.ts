@@ -6,6 +6,7 @@ import { Queue, Worker } from 'bullmq'
 import { Redis } from 'ioredis'
 import { LIMITS, QueueService, healthOf } from '../src/queues.ts'
 import { RedisPool } from '../src/redis-pool.ts'
+import { verdictOf } from '@bullship/shared'
 
 const url = process.env.REDIS_URL || 'redis://localhost:6379'
 const prefix = `bstest${process.pid}`
@@ -246,6 +247,21 @@ describe('health', () => {
     assert.equal(healthOf(q({ workers: 0, counts: { ...counts, waiting: 3 } })).tone, 'danger')
     assert.equal(healthOf(q({ workers: 0, isPaused: true, counts: { ...counts, waiting: 3 } })).tone, 'paused')
     assert.equal(healthOf(q({ workers: null, counts: { ...counts, waiting: 3 } })).tone, 'success')
+  })
+
+  test('verdict words: paused beats a spike, stalled needs known workers, few failures are degraded', () => {
+    const word = (over: object) => {
+      const base = q(over) as Parameters<typeof healthOf>[0]
+      return verdictOf({ ...base, health: healthOf(base) }).word
+    }
+    const spike = { recent: { completed: 10, failed: 60 } }
+    assert.equal(word({ ...spike, isPaused: true }), 'Paused')
+    assert.equal(word(spike), 'Failing')
+    assert.equal(word({ workers: 0, counts: { ...counts, waiting: 5 } }), 'Stalled')
+    assert.equal(word({ workers: null, counts: { ...counts, waiting: 5 } }), 'Healthy')
+    assert.equal(word({ recent: { completed: 100, failed: 3 } }), 'Degraded')
+    assert.equal(word({ recent: { completed: 0, failed: 0 } }), 'Idle')
+    assert.equal(word({ recent: { completed: 0, failed: 0 }, counts: { ...counts, waiting: 2 } }), 'Healthy')
   })
 
   test('a spike is 50+ failures, or 10+ that are over 20% of finished jobs', () => {

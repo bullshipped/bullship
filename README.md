@@ -3,14 +3,15 @@
 A dashboard for [BullMQ](https://bullmq.io) whose memory stays flat no matter how many queues
 you have, how large your job payloads are, or how many people have it open.
 
-The home screen is a table of queues with the unhealthy ones first: waiting, active, completed,
-failed and worker counts and a 30-minute sparkline, with every column sortable, and an inspector
-with top errors, Retry failed and Pause/Resume. Each queue has a page of all its jobs, with tabs
-per state and a table sorted by any column.
+The home screen opens with a bar listing the queues that need attention (failing, stalled or
+degraded) and why, then the fleet's stat strip and throughput chart, then a table of every queue,
+worst first, with waiting, active, completed, failed and worker counts and a 30-minute sparkline.
+Every column sorts. Each queue's page starts with a health verdict (the same word the home table
+shows), its own stats and chart, then all its jobs, with tabs per state and a table sorted by any
+column.
 
-The "Completed, kept" column counts the completed jobs Redis still holds. Redis keeps only the
-newest ones (`removeOnComplete`), so that number is usually a fixed cap; the inspector also shows
-"Done 24 h", the jobs completed in the last 24 hours from BullMQ's worker metrics.
+The Completed column counts the completed jobs Redis still keeps. BullMQ deletes older ones past
+`removeOnComplete`, so this is usually a fixed cap, not a total.
 Every view lives in the URL, `⌘K` searches queues and jumps to jobs, and `j`/`k` move through
 rows. The job page shows each attempt as a pill with its own stack trace, then logs, then data
 and options side by side.

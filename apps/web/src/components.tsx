@@ -1,26 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { ChevronRight, Search } from 'lucide-react'
 import { createPortal } from 'react-dom'
-import type { HealthTone, QueueHealth } from '@bullship/shared'
-
-/** A colored dot plus its label, for status lines. Color is never the only signal. */
-export function Status({ health }: { health: QueueHealth }) {
-  return (
-    <span className="status" data-tone={health.tone}>
-      <span className="dot" />
-      {health.label}
-    </span>
-  )
-}
-
-/** The queue table's Status column: a tinted pill with the health label. */
-export function Pill({ health }: { health: QueueHealth }) {
-  return (
-    <span className="pill" data-tone={health.tone} title={health.label}>
-      {health.label}
-    </span>
-  )
-}
+import type { HealthTone } from '@bullship/shared'
 
 export function Dot({ tone }: { tone?: HealthTone | 'info' | 'idle' }) {
   return <span className="dot" data-tone={tone ?? 'idle'} aria-hidden="true" />
@@ -81,8 +62,13 @@ export function StepChart({ series, height = 120 }: { series: Series; height?: n
         ))}
         <path className="completed-area" d={area(total)} />
         <path className="completed-line" d={step(total)} vectorEffect="non-scaling-stroke" />
-        <path className="failed-area" d={area(series.failed)} />
-        <path className="failed-line" d={step(series.failed)} vectorEffect="non-scaling-stroke" />
+        {/* No failures in the window: no red path, so no red line runs along the baseline. */}
+        {series.failed.some((f) => f > 0) && (
+          <>
+            <path className="failed-area" d={area(series.failed)} />
+            <path className="failed-line" d={step(series.failed)} vectorEffect="non-scaling-stroke" />
+          </>
+        )}
         {hover !== null && <line className="cursor" x1={x(hover + 0.5)} x2={x(hover + 0.5)} y1={0} y2={height} vectorEffect="non-scaling-stroke" />}
       </svg>
       {hover !== null && (
@@ -247,12 +233,11 @@ export function SortHeader<K extends string>(props: {
 export const openPalette = () => window.dispatchEvent(new Event('bullship:palette'))
 
 /**
- * A page beside the sidebar: the top bar (breadcrumb and search) over the content, with an
- * optional inspector column that runs the full height on the right.
+ * A page beside the sidebar: the top bar (breadcrumb and search) over the content.
  */
-export function Frame({ crumbs, children, aside }: { crumbs: ReactNode[]; children: ReactNode; aside?: ReactNode }) {
+export function Frame({ crumbs, children }: { crumbs: ReactNode[]; children: ReactNode }) {
   return (
-    <div className={aside ? 'layout with-aside' : 'layout'}>
+    <div className="layout">
       <div className="layout-main">
         <header className="topbar">
           <nav className="crumbs" aria-label="Breadcrumb">
@@ -271,11 +256,6 @@ export function Frame({ crumbs, children, aside }: { crumbs: ReactNode[]; childr
         </header>
         {children}
       </div>
-      {aside && (
-        <aside className="inspector" aria-label="Inspector">
-          {aside}
-        </aside>
-      )}
     </div>
   )
 }

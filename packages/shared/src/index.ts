@@ -31,6 +31,8 @@ export type SortDir = 'asc' | 'desc'
 
 export const QUEUE_SORTS = ['name', 'health', 'waiting', 'active', 'completed', 'failed', 'workers', 'throughput'] as const
 export type QueueSort = (typeof QUEUE_SORTS)[number]
+export const QUEUE_FILTERS = ['all', 'attention', 'failed', 'paused'] as const
+export type QueueFilter = (typeof QUEUE_FILTERS)[number]
 
 export interface ConnectionInfo {
   id: string
@@ -74,6 +76,8 @@ export interface QueueListResponse {
   truncated: boolean
   generatedAt: number
   /** Connection-wide figures over every queue (not only this page), for the stat strip. */
+  /** Queues matching the name search under each filter, for the filter labels. */
+  filterCounts: Record<QueueFilter, number>
   overall: {
     /** Workers summed over queues, or null when CLIENT LIST is refused. */
     workers: number | null
@@ -108,6 +112,20 @@ export interface WorkerInfo {
 export interface QueueDetail extends QueueSummary {
   workerList: WorkerInfo[]
   schedulerCount: number
+  /** Jobs finished in minutes 61 to 65 ago (the spark's last 5 full minutes, an hour earlier), from worker metrics. */
+  hourAgo: number | null
+  backlog: {
+    /** When the oldest job in the wait list was added. */
+    oldestWaitingAt?: number
+    /** Estimated jobs added per minute, from the newest waiting jobs. */
+    addedPerMin?: number
+    /** When the newest completed or failed job finished. */
+    lastFinishedAt?: number
+    /** The next job scheduler run. */
+    nextScheduledAt?: number
+  }
+  /** Server time the spark series ends at (its last value is this minute). */
+  generatedAt: number
 }
 
 export interface JobSummary {
@@ -213,3 +231,5 @@ export interface HealthResponse {
   redisClients: number
   caches: Record<string, number>
 }
+
+export * from './verdict.ts'

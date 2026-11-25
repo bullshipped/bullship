@@ -24,8 +24,4 @@
 
   --topbar-height: 45px;
   --sidebar-width: 216px;
-  --inspector-width: 360px;
-}
-@media (max-width: 1559px) {
-  :root { --inspector-width: 320px; }
 }

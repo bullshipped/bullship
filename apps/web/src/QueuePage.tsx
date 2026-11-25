@@ -7,6 +7,7 @@ import type { JobListResponse, JobSort, JobState, JobSummary, JobTab, QueueDetai
 import { JOB_SORTS, JOB_TABS } from '@bullship/shared'
 import { api, formatCount, formatTime, post, usePolled } from './api.ts'
 import { Action, Dot, Frame, Pager, SortHeader, useConfirm } from './components.tsx'
+import { QueueHealth } from './QueueHealth.tsx'
 import { SchedulersSection, WorkersSection } from './sections.tsx'
 import { go, homeHref, isTyping, jobHref, queueHref, withParams } from './router.ts'
 
@@ -182,35 +183,30 @@ export function QueuePage({ conn, connName, queue, params }: { conn: string; con
     <Frame crumbs={[<a key="c" href={homeHref(conn, { sel: queue })}>{connName}</a>, <code key="q" className="here">{queue}</code>]}>
     <div className="page">
       {confirmDialog}
-      <header className="page-head">
-        <div>
-          <h1 className="mono">{queue}</h1>
-          <p className="subtitle">
-            {detail ? (
-              <>
-                <span className="status" data-tone={detail.health.tone}>
-                  <span className="dot" />
-                  {detail.health.label}
-                </span>
-                {detail.workers !== null && `, ${detail.workers} worker${detail.workers === 1 ? '' : 's'}`}
-                {detail.recent && `, ${formatCount(Math.round((detail.recent.completed + detail.recent.failed) / 30))}/min`}
-              </>
-            ) : (
-              '\u00a0'
+      {(() => {
+        const actions = (
+          <div className="actions">
+            {failedCount > 0 && (
+              <Action variant="primary" busy={busy} onClick={retryFailed}>
+                <RotateCcw size={14} aria-hidden="true" />
+                Retry {formatCount(failedCount)} failed
+              </Action>
             )}
-          </p>
-        </div>
-        <div className="actions">
-          <Action variant="primary" busy={busy} onClick={retryFailed} disabledReason={failedCount === 0 && 'No failed jobs to retry'}>
-            <RotateCcw size={14} aria-hidden="true" />
-            Retry {failedCount ? formatCount(failedCount) : ''} failed
-          </Action>
-          <Action busy={busy} onClick={togglePause}>
-            {detail?.isPaused ? <Play size={14} aria-hidden="true" /> : <Pause size={14} aria-hidden="true" />}
-            {detail?.isPaused ? 'Resume' : 'Pause'}
-          </Action>
-        </div>
-      </header>
+            <Action busy={busy} onClick={togglePause}>
+              {detail?.isPaused ? <Play size={14} aria-hidden="true" /> : <Pause size={14} aria-hidden="true" />}
+              {detail?.isPaused ? 'Resume' : 'Pause'}
+            </Action>
+          </div>
+        )
+        return detail ? (
+          <QueueHealth q={detail} base={base} actions={actions} />
+        ) : (
+          <div className="qh-head">
+            <h1 className="mono qh-title">{queue}</h1>
+            {actions}
+          </div>
+        )
+      })()}
       {(error || listError) && <div className="error">{error || listError}</div>}
       {note && (
         <p className="caption" role="status">

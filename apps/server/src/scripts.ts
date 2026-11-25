@@ -133,6 +133,30 @@ return out
 `
 
 /**
+ * Backlog facts for one queue's health overview. KEYS[1] queue key prefix, ARGV[1] newest
+ * waiting jobs to sample. Returns [oldestWaitingTs, sampled, oldestSampledTs, lastFinishedMs,
+ * nextSchedulerMs]; 0 means unknown. Reads a handful of keys, never whole lists.
+ */
+export const QUEUE_BACKLOG = `
+local base = KEYS[1]
+local function ts(id)
+  if not id then return 0 end
+  return tonumber(redis.call('HGET', base .. id, 'timestamp') or 0) or 0
+end
+-- BullMQ pushes new jobs on the left, so the oldest waiting job is at the right end.
+local oldest = ts(redis.call('LINDEX', base .. 'wait', -1))
+local newest = redis.call('LRANGE', base .. 'wait', 0, tonumber(ARGV[1]) - 1)
+local sampledTs = ts(newest[#newest])
+local last = 0
+for _, set in ipairs({'completed', 'failed'}) do
+  local top = redis.call('ZREVRANGE', base .. set, 0, 0, 'WITHSCORES')
+  if top[2] then last = math.max(last, tonumber(top[2])) end
+end
+local nextRun = redis.call('ZRANGE', base .. 'repeat', 0, 0, 'WITHSCORES')
+return {oldest, #newest, sampledTs, last, tonumber(nextRun[2] or 0)}
+`
+
+/**
  * Filters job ids by name and/or a plain-text match inside data, in Redis.
  * KEYS[1] queue key prefix, ARGV[1] name needle (lowercase, '' = any), ARGV[2] data needle
  * ('' = any), ARGV[3..] ids. Returns the matching ids.
@@ -209,11 +233,17 @@ for k = 1, 3, 2 do
   if meta[2] then enabled = 1 end
   local series = {}
   local sum = window(meta, KEYS[k + 1], 30, withSeries and series or nil)
-  local day = 0
-  if withDay then day = window(meta, KEYS[k + 1], 1440, nil) end
-  out[#out + 1] = {sum, series, day}
+  local day, hourAgo = 0, 0
+  if withDay then
+    day = window(meta, KEYS[k + 1], 1440, nil)
+    -- The last 5 full minutes, an hour earlier (minutes 61 to 65 ago).
+    local long = {}
+    window(meta, KEYS[k + 1], 66, long)
+    for i = 1, 5 do hourAgo = hourAgo + long[i] end
+  end
+  out[#out + 1] = {sum, series, day, hourAgo}
 end
-return {enabled, out[1][1], out[2][1], out[1][2], out[2][2], out[1][3], out[2][3]}
+return {enabled, out[1][1], out[2][1], out[1][2], out[2][2], out[1][3], out[2][3], out[1][4], out[2][4]}
 `
 
 /**
@@ -300,7 +330,13 @@ return out
  * Returns flat triples: signature, count, newest job id.
  */
 export const ERROR_GROUPS = `
-local ids = redis.call('ZREVRANGE', KEYS[1], 0, tonumber(ARGV[1]) - 1)
+local ids
+if ARGV[2] and ARGV[2] ~= '' then
+  -- Only jobs that failed since ARGV[2] (ms); the failed set is scored by finish time.
+  ids = redis.call('ZREVRANGEBYSCORE', KEYS[1], '+inf', ARGV[2], 'LIMIT', 0, tonumber(ARGV[1]))
+else
+  ids = redis.call('ZREVRANGE', KEYS[1], 0, tonumber(ARGV[1]) - 1)
+end
 local counts = {}
 local latest = {}
 local order = {}

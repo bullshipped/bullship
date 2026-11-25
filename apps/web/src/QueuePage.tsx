@@ -1,5 +1,4 @@
-// One queue: the health overview, then section tabs (?view=jobs|errors|workers|schedulers). The
-// Settings tab comes once it is designed.
+// One queue: the health overview, then section tabs (?view=jobs|errors|workers|schedulers|settings).
 import { Pause, Pin, Play, RotateCcw } from 'lucide-react'
 import { useState } from 'react'
 import type { ErrorTabResponse, QueueDetail } from '@bullship/shared'
@@ -11,13 +10,14 @@ import { JobsTab } from './JobsTab.tsx'
 import { usePins } from './pins.ts'
 import { QueueHealth } from './QueueHealth.tsx'
 import { SchedulersTab } from './SchedulersTab.tsx'
+import { SettingsTab } from './SettingsTab.tsx'
 import { WorkersTab } from './WorkersTab.tsx'
 import { go, homeHref, queueHref, withParams } from './router.ts'
 import { useDenied } from './auth.tsx'
 
 const enc = encodeURIComponent
-const VIEWS = ['jobs', 'errors', 'workers', 'schedulers'] as const
-const VIEW_LABEL: Record<(typeof VIEWS)[number], string> = { jobs: 'Jobs', errors: 'Errors', workers: 'Workers', schedulers: 'Schedulers' }
+const VIEWS = ['jobs', 'errors', 'workers', 'schedulers', 'settings'] as const
+const VIEW_LABEL: Record<(typeof VIEWS)[number], string> = { jobs: 'Jobs', errors: 'Errors', workers: 'Workers', schedulers: 'Schedulers', settings: 'Settings' }
 type View = (typeof VIEWS)[number]
 
 export function QueuePage({ conn, connName, queue, params }: { conn: string; connName: string; queue: string; params: URLSearchParams }) {
@@ -130,8 +130,10 @@ export function QueuePage({ conn, connName, queue, params }: { conn: string; con
           <ErrorsTab conn={conn} queue={queue} base={base} params={params} set={set} ask={ask} setNote={setNote} />
         ) : view === 'workers' ? (
           <WorkersTab conn={conn} queue={queue} base={base} />
-        ) : (
+        ) : view === 'schedulers' ? (
           <SchedulersTab conn={conn} queue={queue} base={base} ask={ask} setNote={setNote} />
+        ) : (
+          <SettingsTab conn={conn} queue={queue} base={base} ask={ask} setNote={setNote} reloadDetail={reload} />
         )}
       </div>
     </Frame>

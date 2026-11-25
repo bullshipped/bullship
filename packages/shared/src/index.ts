@@ -382,6 +382,37 @@ export interface SchedulersResponse {
   scanned: number
 }
 
+/** Who last wrote a limit from Bullship, kept in Bullship's own hash (not BullMQ's meta). */
+export interface LimitRecord {
+  value: number
+  /** Rate limit window in ms, for the rate limit. */
+  duration?: number
+  by: string
+  at: number
+}
+
+/** The queue's Settings tab: only what BullMQ keeps in Redis for the queue. */
+export interface QueueSettings {
+  isPaused: boolean
+  counts: Record<JobState, number>
+  /** Global concurrency from the meta hash, or null for none. */
+  concurrency: number | null
+  /** Global rate limit from the meta hash: max jobs per duration ms, or null for none. */
+  rate: { max: number; duration: number | null } | null
+  /** Jobs started in the current rate limit window, and ms until it resets. */
+  rateUsed: number
+  rateTtl: number
+  /** opts.maxLenEvents from the meta hash, and how many events the stream holds now. */
+  maxLenEvents: number | null
+  events: number
+  /** The BullMQ version that last wrote the meta hash, such as "6.7.10". */
+  version: string | null
+  /** Redis key prefix of the queue, such as "bull:email.send". */
+  keyPrefix: string
+  /** What Bullship last wrote; compare with the current values to tell who set them. */
+  setFromBullship: { concurrency?: LimitRecord; rate?: LimitRecord }
+}
+
 export interface HealthResponse {
   ok: true
   process: { rssBytes: number; heapUsedBytes: number; uptimeSeconds: number }

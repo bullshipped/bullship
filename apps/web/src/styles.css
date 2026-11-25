@@ -759,3 +759,43 @@ a.btn.sc-all:hover { color: var(--fg); }
 .sc-runchip.fail:hover { background: color-mix(in oklab, var(--red) 14%, transparent); }
 .sc-track .band { position: absolute; top: 8px; bottom: 8px; display: flex; align-items: center; justify-content: center; background: repeating-linear-gradient(90deg, color-mix(in oklab, var(--blue) 40%, transparent) 0 2px, transparent 2px 6px); }
 .sc-track .band span { padding: 0 8px; border-radius: 4px; background: var(--panel); color: var(--muted); font-size: 11px; white-space: nowrap; }
+
+/* Settings tab */
+.st { display: grid; gap: 20px; }
+.st section { display: grid; gap: 8px; }
+.st-h { margin: 0 0 0 4px; font-size: 13px; font-weight: 500; color: var(--muted); }
+.st-h.danger { color: var(--red); }
+.st-card { border: 1px solid var(--border); border-radius: 10px; background: var(--panel); }
+.st-card.danger { border-color: color-mix(in oklab, var(--red) 35%, var(--border)); }
+.st-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 40px; padding: 20px 24px; }
+.st-row + .st-row { border-top: 1px solid var(--border); }
+.st-left { display: grid; gap: 4px; min-width: 0; }
+.st-title { font-weight: 500; }
+.st-desc { margin: 0; max-width: 560px; color: var(--muted); font-size: 13px; line-height: 20px; }
+.st-desc code, .st-source code { font-size: 12px; }
+.st-status { display: flex; align-items: center; gap: 8px; margin: 8px 0 0; font-size: 13px; color: var(--muted); }
+.st-control { display: flex; justify-content: flex-end; }
+.st-inputs { display: flex; align-items: center; gap: 8px; }
+.st-inputs > button { height: 28px; }
+input.st-num { width: 72px; height: 28px; text-align: right; font-family: var(--mono); font-size: 13px; }
+.st-inputs select { height: 28px; }
+.st-readonly { color: var(--muted); white-space: nowrap; }
+.st-readonly .mono { color: var(--fg); }
+.st-meter-line { display: flex; align-items: center; gap: 10px; margin-top: 8px; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.st-meter { flex: none; width: 72px; height: 4px; border-radius: 2px; background: var(--hover); overflow: hidden; }
+.st-meter i { display: block; height: 100%; background: color-mix(in oklab, var(--fg) 70%, transparent); }
+.st-source { display: flex; align-items: flex-start; gap: 6px; margin: 4px 0 0; font-size: 12px; color: var(--faint); }
+.st-source.code { color: var(--muted); }
+.st-source.code svg { flex: none; margin-top: 1px; color: var(--amber); }
+.st-error { margin: 0 24px 16px; }
+.st-control > button:not(.switch) { height: 28px; }
+button.st-drain { box-shadow: 0 0 0 1px var(--border); }
+.st-foot { display: grid; gap: 6px; padding: 0 4px; font-size: 12.5px; }
+.st-foot > div { display: flex; flex-wrap: wrap; align-items: center; gap: 24px; color: var(--muted); }
+.st-foot > div > span { display: inline-flex; align-items: center; gap: 6px; }
+.st-foot .mono { color: var(--fg); font-size: 12.5px; }
+.st-foot p { margin: 0; }
+.st-foot button.icon-sm { width: 24px; height: 24px; padding: 0; justify-content: center; }
+.st-clean { display: grid; gap: 12px; }
+.st-clean p { margin: 0; }
+.st-clean label { display: flex; align-items: center; justify-content: space-between; gap: 16px; }

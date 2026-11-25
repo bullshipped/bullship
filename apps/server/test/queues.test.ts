@@ -270,6 +270,38 @@ describe('schedulers tab', () => {
   })
 })
 
+describe('queue settings', () => {
+  test('limits Bullship writes are recorded with who set them; a later write by the app no longer matches', async () => {
+    const name = 'limits'
+    const queue = new Queue(name, { connection: { url }, prefix })
+    try {
+      await queue.waitUntilReady()
+      let s = await service.queueSettings('t', name)
+      assert.deepEqual([s.concurrency, s.rate, s.setFromBullship.concurrency], [null, null, undefined])
+
+      await service.setLimit('t', name, { kind: 'concurrency', value: 20, by: 'sam' })
+      await service.setLimit('t', name, { kind: 'rate', value: 50, duration: 1000, by: 'sam' })
+      s = await service.queueSettings('t', name)
+      assert.deepEqual([s.concurrency, s.rate], [20, { max: 50, duration: 1000 }])
+      assert.equal(await queue.getGlobalConcurrency(), 20)
+      assert.equal(s.setFromBullship.concurrency?.by, 'sam')
+
+      // The app's code wins the next write; the record still says 20, so the tab says "your code".
+      await queue.setGlobalConcurrency(8)
+      s = await service.queueSettings('t', name)
+      assert.deepEqual([s.concurrency, s.setFromBullship.concurrency?.value], [8, 20])
+
+      await service.setLimit('t', name, { kind: 'rate', value: 0, by: 'sam' })
+      s = await service.queueSettings('t', name)
+      assert.deepEqual([s.rate, s.setFromBullship.rate], [null, undefined])
+      assert.equal(await redis.hget(`${prefix}:${name}:meta`, 'max'), null)
+    } finally {
+      await queue.close()
+      await redis.del(`bullship:settings:${prefix}:${name}`)
+    }
+  })
+})
+
 describe('job attempts', () => {
   test('stack traces align with the newest failed attempts when older ones were dropped', async () => {
     await failedJob(

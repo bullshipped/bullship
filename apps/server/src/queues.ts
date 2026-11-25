@@ -24,6 +24,8 @@ import type {
   QueueListResponse,
   QueueSort,
   QueueSummary,
+  LimitRecord,
+  QueueSettings,
   SchedulerRow,
   SchedulersResponse,
   SortDir,
@@ -380,6 +382,76 @@ export class QueueService {
     }
     groups.sort((a, b) => b.count - a.count)
     return { groups: groups.slice(0, 10), sampled: Number(row[0]) }
+  }
+
+  /** Bullship's own hash of the limits it wrote for a queue, with who and when. */
+  private settingsKey(connectionId: string, queue: string) {
+    return `bullship:settings:${this.prefix(connectionId)}:${queue}`
+  }
+
+  /** The Settings tab: limits from BullMQ's meta hash, the rate limiter's window, and counts. */
+  async queueSettings(connectionId: string, queue: string): Promise<QueueSettings> {
+    const redis = await this.pool.get(connectionId)
+    const base = this.queueKey(connectionId, queue)
+    const [[summary], meta, used, ttl, events, mine, exists] = await Promise.all([
+      this.summaries(connectionId, [queue]),
+      redis.hmget(`${base}meta`, 'concurrency', 'max', 'duration', 'opts.maxLenEvents', 'version'),
+      redis.get(`${base}limiter`),
+      redis.pttl(`${base}limiter`),
+      redis.xlen(`${base}events`),
+      redis.hgetall(this.settingsKey(connectionId, queue)),
+      redis.exists(`${base}meta`),
+    ])
+    if (!exists) throw new NotFoundError(`Queue not found: ${queue}`)
+    const [concurrency, max, duration, maxLen, version] = meta
+    const parse = (v?: string) => {
+      try {
+        return v ? (JSON.parse(v) as LimitRecord) : undefined
+      } catch {
+        return undefined
+      }
+    }
+    return {
+      isPaused: summary.isPaused,
+      counts: summary.counts,
+      concurrency: concurrency ? Number(concurrency) : null,
+      rate: max ? { max: Number(max), duration: duration ? Number(duration) : null } : null,
+      rateUsed: Number(used) || 0,
+      rateTtl: Math.max(0, ttl),
+      maxLenEvents: maxLen ? Number(maxLen) : null,
+      events,
+      version: version ? version.replace(/^bullmq:/, '') : null,
+      keyPrefix: base.slice(0, -1),
+      setFromBullship: { concurrency: parse(mine.concurrency), rate: parse(mine.rate) },
+    }
+  }
+
+  /**
+   * Sets or removes the global concurrency or rate limit with BullMQ's own calls, and records
+   * the value, who and when in Bullship's hash, so the tab can tell a Bullship value from one
+   * the app's code set later (last write wins).
+   */
+  async setLimit(connectionId: string, queue: string, body: { kind: 'concurrency' | 'rate'; value?: number; duration?: number; by: string }): Promise<void> {
+    const key = this.settingsKey(connectionId, queue)
+    const remove = !body.value
+    await this.mutate(connectionId, queue, async (q) => {
+      if (body.kind === 'concurrency') await (remove ? q.removeGlobalConcurrency() : q.setGlobalConcurrency(body.value!))
+      else await (remove ? q.removeGlobalRateLimit() : q.setGlobalRateLimit(body.value!, body.duration!))
+    })
+    const redis = await this.pool.get(connectionId)
+    if (remove) await redis.hdel(key, body.kind)
+    else {
+      const record: LimitRecord = { value: body.value!, ...(body.kind === 'rate' && { duration: body.duration }), by: body.by, at: Date.now() }
+      await redis.hset(key, body.kind, JSON.stringify(record))
+    }
+  }
+
+  /** Deletes the queue with BullMQ's obliterate (which pauses it first), then Bullship's own hashes for it. */
+  async obliterate(connectionId: string, queue: string): Promise<void> {
+    await this.mutate(connectionId, queue, (q) => q.obliterate())
+    const redis = await this.pool.get(connectionId)
+    await redis.del(this.settingsKey(connectionId, queue), this.errorStateKey(connectionId, queue))
+    this.forgetQueues(connectionId)
   }
 
   /** Bullship's own hash of resolve and mute state for a queue's error fingerprints. */

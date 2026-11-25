@@ -63,7 +63,7 @@ export function createApi(pool: RedisPool, service: QueueService, store: Connect
     return c.json({ ok: true })
   })
 
-  const q = new Hono()
+  const q = new Hono<AuthEnv>()
 
   q.get('/', async (c) =>
     c.json(
@@ -166,7 +166,30 @@ export function createApi(pool: RedisPool, service: QueueService, store: Connect
 
   q.delete('/:queue/schedulers/:id', async (c) => c.json({ removed: await service.removeScheduler(c.req.param('conn')!, c.req.param('queue'), c.req.param('id')) }))
 
+  q.get('/:queue/settings', async (c) => c.json(await service.queueSettings(c.req.param('conn')!, c.req.param('queue'))))
+
   // Writes
+
+  /** Body { kind: concurrency | rate, value, duration? }; no value (or 0) removes the limit. */
+  q.put('/:queue/settings/limits', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>
+    const kind = oneOf(body.kind as string, ['concurrency', 'rate'] as const, 'kind')
+    if (!kind) throw new BadRequest('Give kind: concurrency or rate')
+    const value = body.value === null || body.value === undefined || body.value === '' ? 0 : Number(body.value)
+    const duration = Number(body.duration)
+    if (!Number.isInteger(value) || value < 0) throw new BadRequest('The limit must be a whole number of jobs')
+    if (kind === 'rate' && value && !(Number.isInteger(duration) && duration > 0)) throw new BadRequest('Give the rate limit window in ms as duration')
+    await service.setLimit(c.req.param('conn')!, c.req.param('queue'), { kind, value, duration, by: c.get('user').name || c.get('user').email })
+    return c.json(await service.queueSettings(c.req.param('conn')!, c.req.param('queue')))
+  })
+
+  q.post('/:queue/obliterate', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { confirm?: string }
+    if (body.confirm !== c.req.param('queue')) throw new BadRequest('Type the queue name to confirm')
+    await service.obliterate(c.req.param('conn')!, c.req.param('queue'))
+    return c.json({ ok: true })
+  })
+
 
   q.post('/:queue/pause', async (c) => {
     await service.mutate(c.req.param('conn')!, c.req.param('queue'), (queue) => queue.pause())
@@ -249,7 +272,8 @@ export function createApi(pool: RedisPool, service: QueueService, store: Connect
         return null
       }
       if (action === 'drain') {
-        await queue.drain()
+        // ?delayed=1 also deletes delayed jobs (drain(true)).
+        await queue.drain(c.req.query('delayed') === '1')
         return null
       }
       const graceMs = num(c, 'graceMs', 0)

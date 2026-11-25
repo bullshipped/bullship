@@ -1,0 +1,618 @@
+// The queue page's Settings tab: only what BullMQ keeps in Redis for the queue. Global
+// concurrency and rate limit live in its meta hash and apply to workers at once; Bullship
+// records what it wrote (value, who, when) in its own hash, so a value the app's code set later
+// shows as "Set by your code". Job defaults and worker concurrency live in the app's code, so
+// they aren't shown.
+import { AlertTriangle, Copy } from 'lucide-react'
+import { useEffect, useState, type ReactNode } from 'react'
+import type { LimitRecord, QueueSettings } from '@bullship/shared'
+import { api, formatCount, post, usePolled } from './api.ts'
+import { useDenied } from './auth.tsx'
+import { go, homeHref } from './router.ts'
+
+type Ask = (o: {
+  title: string
+  body: ReactNode
+  confirmLabel: string
+  typeToConfirm?: string
+  danger?: boolean
+}) => Promise<boolean>
+
+const WINDOWS: Array<[number, string]> = [
+  [1000, 'per second'],
+  [60_000, 'per minute'],
+  [3_600_000, 'per hour'],
+]
+const AGES: Array<[number, string]> = [
+  [3_600_000, '1 hour'],
+  [86_400_000, '1 day'],
+  [7 * 86_400_000, '7 days'],
+  [30 * 86_400_000, '30 days'],
+]
+
+function ago(ms: number) {
+  const s = Math.max(0, Math.round((Date.now() - ms) / 1000))
+  if (s < 60) return 'just now'
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`
+  if (s < 86400) return `${Math.floor(s / 3600)} h ago`
+  return `${Math.floor(s / 86400)} d ago`
+}
+
+function Meter({ used, of, children }: { used: number; of: number; children: ReactNode }) {
+  return (
+    <div className="st-meter-line">
+      <span className="st-meter" aria-hidden="true">
+        <i style={{ width: `${Math.min(100, of ? (used / of) * 100 : 0)}%` }} />
+      </span>
+      {children}
+    </div>
+  )
+}
+
+/** Where the current value came from: Bullship (with who and when), or the app's code. */
+function Source({
+  record,
+  matches,
+  fn,
+  extra,
+}: {
+  record?: LimitRecord
+  matches: boolean
+  fn: string
+  extra?: ReactNode
+}) {
+  if (record && matches) {
+    return (
+      <p className="st-source">
+        Set from Bullship by {record.by} · {ago(record.at)}.{extra}
+      </p>
+    )
+  }
+  return (
+    <p className="st-source code">
+      <AlertTriangle size={14} aria-hidden="true" />
+      <span>
+        Set by your code. A change here lasts until your app calls <code>{fn}</code> again, usually on its next start.
+        {extra}
+      </span>
+    </p>
+  )
+}
+
+function Row({
+  title,
+  desc,
+  children,
+  control,
+}: {
+  title: string
+  desc: ReactNode
+  children?: ReactNode
+  control: ReactNode
+}) {
+  return (
+    <div className="st-row">
+      <div className="st-left">
+        <div className="st-title">{title}</div>
+        <p className="st-desc">{desc}</p>
+        {children}
+      </div>
+      <div className="st-control">{control}</div>
+    </div>
+  )
+}
+
+export function SettingsTab(props: {
+  conn: string
+  queue: string
+  base: string
+  ask: Ask
+  setNote: (n: string) => void
+  reloadDetail: () => void
+}) {
+  const { conn, queue, base, ask, setNote } = props
+  const { data, error, reload } = usePolled<QueueSettings>(`${base}/settings`, 3_000)
+  const denied = useDenied('operator')
+  const [busy, setBusy] = useState(false)
+  const [limitError, setLimitError] = useState<string>()
+
+  // Drafts for the two limits; they follow Redis until the user edits them.
+  const [conc, setConc] = useState('')
+  const [rateMax, setRateMax] = useState('')
+  const [rateWin, setRateWin] = useState(1000)
+  const [editing, setEditing] = useState<{ conc?: boolean; rate?: boolean }>({})
+  const concNow = data ? String(data.concurrency ?? '') : ''
+  const rateNow = data?.rate ? String(data.rate.max) : ''
+  const winNow = data?.rate?.duration ?? 1000
+  useEffect(() => {
+    if (!editing.conc) setConc(concNow)
+  }, [concNow, editing.conc])
+  useEffect(() => {
+    if (editing.rate) return
+    setRateMax(rateNow)
+    setRateWin(winNow)
+  }, [rateNow, winNow, editing.rate])
+
+  if (error && !data) return <div className="error">{error}</div>
+  if (!data) return <p className="caption">Loading…</p>
+
+  const { counts } = data
+  const waiting = counts.waiting + (counts.paused ?? 0)
+  const concDirty = conc.trim() !== concNow
+  const rateDirty = rateMax.trim() !== rateNow || (!!rateMax.trim() && rateWin !== winNow)
+
+  const saveLimit = async (kind: 'concurrency' | 'rate', value: string) => {
+    setBusy(true)
+    setLimitError(undefined)
+    try {
+      await api(`${base}/settings/limits`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ kind, value: value.trim() ? Number(value) : 0, duration: rateWin }),
+      })
+      setEditing((e) => ({ ...e, [kind === 'rate' ? 'rate' : 'conc']: false }))
+      reload()
+    } catch (e) {
+      setLimitError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const run = async (label: string, fn: () => Promise<string>) => {
+    setBusy(true)
+    try {
+      setNote(await fn())
+      reload()
+      props.reloadDetail()
+    } catch (e) {
+      setNote(`${label}: ${(e as Error).message}`)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const togglePause = () =>
+    void run(data.isPaused ? 'Resume' : 'Pause', async () => {
+      await post(`${base}/${data.isPaused ? 'resume' : 'pause'}`)
+      return data.isPaused ? 'Resumed. Workers take new jobs again.' : 'Paused. Active jobs finish; new jobs wait.'
+    })
+
+  const retryAll = async () => {
+    const n = formatCount(counts.failed)
+    if (
+      !(await ask({
+        title: `Retry ${n} failed jobs?`,
+        body: <p>Moves every failed job in {queue} back to waiting.</p>,
+        confirmLabel: `Retry ${n}`,
+      }))
+    )
+      return
+    await run('Retry', async () => {
+      await post(`${base}/bulk/retry?state=failed`)
+      return `Moved ${n} failed jobs back to waiting.`
+    })
+  }
+  const promoteAll = async () => {
+    const n = formatCount(counts.delayed)
+    if (
+      !(await ask({
+        title: `Promote ${n} delayed jobs?`,
+        body: <p>Runs every delayed job in {queue} now instead of waiting for its delay.</p>,
+        confirmLabel: `Promote ${n}`,
+      }))
+    )
+      return
+    await run('Promote', async () => {
+      await post(`${base}/bulk/promote?state=delayed`)
+      return `Promoted ${n} delayed jobs.`
+    })
+  }
+  const clean = async () => {
+    const pick = { state: 'completed', age: 86_400_000 }
+    const ok = await ask({
+      title: 'Clean old jobs?',
+      body: <CleanPicker pick={pick} counts={counts} />,
+      confirmLabel: 'Delete',
+      danger: true,
+    })
+    if (!ok) return
+    await run('Clean', async () => {
+      const res = await post<{ removed: number }>(`${base}/bulk/clean?state=${pick.state}&graceMs=${pick.age}`)
+      return `Deleted ${formatCount(res.removed)} ${pick.state} jobs${res.removed >= 1000 ? ' (up to 1,000 at a time; clean again for more)' : ''}.`
+    })
+  }
+  const drain = async () => {
+    const n = formatCount(waiting + counts.delayed)
+    const ok = await ask({
+      title: `Drain ${n} waiting and delayed jobs?`,
+      body: (
+        <p>
+          Permanently deletes every waiting and delayed job in {queue}. Active jobs keep running. This cannot be undone.
+        </p>
+      ),
+      confirmLabel: `Drain ${n}`,
+      danger: true,
+    })
+    if (!ok) return
+    await run('Drain', async () => {
+      await post(`${base}/bulk/drain?state=waiting&delayed=1`)
+      return `Drained ${n} waiting and delayed jobs.`
+    })
+  }
+  const obliterate = async () => {
+    const ok = await ask({
+      title: `Obliterate ${queue}?`,
+      body: (
+        <p>
+          Deletes the queue and every job in it, in every state. It pauses the queue first; if jobs are still running,
+          wait for them to finish and try again. This cannot be undone.
+        </p>
+      ),
+      confirmLabel: 'Obliterate',
+      typeToConfirm: queue,
+      danger: true,
+    })
+    if (!ok) return
+    setBusy(true)
+    try {
+      await api(`${base}/obliterate`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ confirm: queue }),
+      })
+      go(homeHref(conn))
+    } catch (e) {
+      setNote(`Obliterate: ${(e as Error).message}`)
+      setBusy(false)
+    }
+  }
+
+  const concRec = data.setFromBullship.concurrency
+  const rateRec = data.setFromBullship.rate
+  const winOptions = WINDOWS.some(([ms]) => ms === rateWin)
+    ? WINDOWS
+    : [...WINDOWS, [rateWin, `per ${rateWin / 1000} s`] as [number, string]]
+  const writeOff = !!denied || busy
+  const limiterNote = (
+    <>
+      {' '}
+      Your workers' <code>limiter.duration</code> still sets the window if they have one.
+    </>
+  )
+
+  return (
+    <div className="st">
+      <section>
+        <h3 className="st-h">Limits</h3>
+        <div className="st-card">
+          <Row
+            title="Processing"
+            desc="Pause stops workers from taking new jobs. Active jobs finish. Jobs keep arriving and wait."
+            control={
+              <button
+                type="button"
+                role="switch"
+                className="switch"
+                aria-checked={!data.isPaused}
+                aria-label="Processing"
+                disabled={writeOff}
+                title={denied || undefined}
+                onClick={togglePause}
+              >
+                <span />
+              </button>
+            }
+          >
+            <p className="st-status">
+              <span className="dot" data-tone={data.isPaused ? 'warning' : 'success'} />
+              {data.isPaused
+                ? `Paused · ${formatCount(waiting)} waiting`
+                : `Processing · ${formatCount(counts.active)} active now`}
+            </p>
+          </Row>
+
+          <Row
+            title="Global concurrency"
+            desc="The most jobs that run at the same time across every worker. Each worker's own concurrency still applies under it."
+            control={
+              <div className="st-inputs">
+                <input
+                  className="st-num"
+                  inputMode="numeric"
+                  aria-label="Global concurrency"
+                  placeholder="none"
+                  value={conc}
+                  disabled={!!denied}
+                  onChange={(e) => {
+                    setEditing((x) => ({ ...x, conc: true }))
+                    setConc(e.target.value.replace(/\D/g, ''))
+                  }}
+                />
+                <span className="muted">jobs at once</span>
+                {concDirty && (
+                  <>
+                    <button
+                      type="button"
+                      className="primary"
+                      disabled={writeOff}
+                      onClick={() => void saveLimit('concurrency', conc)}
+                    >
+                      Save
+                    </button>
+                    {data.concurrency !== null && (
+                      <button
+                        type="button"
+                        className="ghost"
+                        disabled={writeOff}
+                        onClick={() => void saveLimit('concurrency', '')}
+                      >
+                        Remove limit
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
+            }
+          >
+            {data.concurrency === null ? (
+              <p className="st-source">No limit · workers use their own concurrency</p>
+            ) : (
+              <>
+                <Meter used={counts.active} of={data.concurrency}>
+                  {formatCount(counts.active)} of {formatCount(data.concurrency)} in use
+                </Meter>
+                <Source record={concRec} matches={concRec?.value === data.concurrency} fn="setGlobalConcurrency" />
+              </>
+            )}
+          </Row>
+
+          <Row
+            title="Global rate limit"
+            desc="The most jobs that start in a time window, across every worker. Extra jobs wait until the window resets."
+            control={
+              <div className="st-inputs">
+                <input
+                  className="st-num"
+                  inputMode="numeric"
+                  aria-label="Global rate limit"
+                  placeholder="none"
+                  value={rateMax}
+                  disabled={!!denied}
+                  onChange={(e) => {
+                    setEditing((x) => ({ ...x, rate: true }))
+                    setRateMax(e.target.value.replace(/\D/g, ''))
+                  }}
+                />
+                <span className="muted">jobs</span>
+                <select
+                  aria-label="Rate limit window"
+                  value={rateWin}
+                  disabled={!!denied}
+                  onChange={(e) => {
+                    setEditing((x) => ({ ...x, rate: true }))
+                    setRateWin(Number(e.target.value))
+                  }}
+                >
+                  {winOptions.map(([ms, label]) => (
+                    <option key={ms} value={ms}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+                {rateDirty && (
+                  <>
+                    <button
+                      type="button"
+                      className="primary"
+                      disabled={writeOff}
+                      onClick={() => void saveLimit('rate', rateMax)}
+                    >
+                      Save
+                    </button>
+                    {data.rate && (
+                      <button
+                        type="button"
+                        className="ghost"
+                        disabled={writeOff}
+                        onClick={() => void saveLimit('rate', '')}
+                      >
+                        Remove limit
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
+            }
+          >
+            {!data.rate ? (
+              <p className="st-source">No limit · workers use their own limiter, if they have one</p>
+            ) : (
+              <>
+                <Meter used={data.rateUsed} of={data.rate.max}>
+                  {formatCount(data.rateUsed)} of {formatCount(data.rate.max)} used
+                  {data.rateTtl > 0 && <span className="faint"> · resets in {(data.rateTtl / 1000).toFixed(1)} s</span>}
+                </Meter>
+                <Source
+                  record={rateRec}
+                  matches={rateRec?.value === data.rate.max && rateRec?.duration === data.rate.duration}
+                  fn="setGlobalRateLimit"
+                  extra={limiterNote}
+                />
+              </>
+            )}
+          </Row>
+          {limitError && <p className="error st-error">{limitError}</p>}
+
+          <Row
+            title="Event stream length"
+            desc={
+              <>
+                How many events Redis keeps for this queue. Read only: every <code>new Queue()</code> in your app writes
+                it from <code>streams.events.maxLen</code>, so a change here would not last.
+              </>
+            }
+            control={
+              <span className="st-readonly">
+                {data.maxLenEvents === null ? (
+                  <span className="muted">not set</span>
+                ) : (
+                  <>
+                    <span className="mono">{formatCount(data.maxLenEvents)}</span> events · set by your code
+                  </>
+                )}
+              </span>
+            }
+          >
+            {data.maxLenEvents !== null && (
+              <Meter used={data.events} of={data.maxLenEvents}>
+                {formatCount(data.events)} of {formatCount(data.maxLenEvents)} kept
+              </Meter>
+            )}
+          </Row>
+        </div>
+      </section>
+
+      <section>
+        <h3 className="st-h">Actions</h3>
+        <div className="st-card">
+          <Row
+            title="Retry all failed"
+            desc={`Move the ${formatCount(counts.failed)} failed jobs back to waiting.`}
+            control={
+              <button
+                type="button"
+                disabled={writeOff || !counts.failed}
+                title={denied || undefined}
+                onClick={() => void retryAll()}
+              >
+                Retry {formatCount(counts.failed)}…
+              </button>
+            }
+          />
+          <Row
+            title="Promote all delayed"
+            desc={`Run the ${formatCount(counts.delayed)} delayed jobs now instead of waiting for their delay.`}
+            control={
+              <button
+                type="button"
+                disabled={writeOff || !counts.delayed}
+                title={denied || undefined}
+                onClick={() => void promoteAll()}
+              >
+                Promote {formatCount(counts.delayed)}…
+              </button>
+            }
+          />
+          <Row
+            title="Clean old jobs"
+            desc="Delete completed or failed jobs older than an age you pick."
+            control={
+              <button type="button" disabled={writeOff} title={denied || undefined} onClick={() => void clean()}>
+                Clean…
+              </button>
+            }
+          />
+          <Row
+            title="Drain waiting jobs"
+            desc={`Delete the ${formatCount(waiting + counts.delayed)} waiting and delayed jobs. Active jobs keep running.`}
+            control={
+              <button
+                type="button"
+                className="danger-ghost st-drain"
+                disabled={writeOff || !(waiting + counts.delayed)}
+                title={denied || undefined}
+                onClick={() => void drain()}
+              >
+                Drain…
+              </button>
+            }
+          />
+        </div>
+      </section>
+
+      <section>
+        <h3 className="st-h danger">Danger zone</h3>
+        <div className="st-card danger">
+          <Row
+            title="Obliterate queue"
+            desc="Delete the queue and every job in it. You type the queue name to confirm."
+            control={
+              <button
+                type="button"
+                className="danger"
+                disabled={writeOff}
+                title={denied || undefined}
+                onClick={() => void obliterate()}
+              >
+                Obliterate…
+              </button>
+            }
+          />
+        </div>
+      </section>
+
+      <footer className="st-foot">
+        <div>
+          {data.version && (
+            <span>
+              BullMQ <span className="mono">{data.version}</span>
+            </span>
+          )}
+          <span>
+            Redis keys <span className="mono">{data.keyPrefix}:*</span>
+            <button
+              type="button"
+              className="ghost icon-sm"
+              aria-label="Copy the Redis key pattern"
+              onClick={() => void navigator.clipboard?.writeText(`${data.keyPrefix}:*`)}
+            >
+              <Copy size={13} aria-hidden="true" />
+            </button>
+          </span>
+        </div>
+        <p className="muted">Job defaults and worker concurrency are set in your code, so they aren't shown here.</p>
+      </footer>
+    </div>
+  )
+}
+
+/** The clean dialog's state and age; writes into `pick`, which the caller reads after confirming. */
+function CleanPicker({ pick, counts }: { pick: { state: string; age: number }; counts: QueueSettings['counts'] }) {
+  const [state, setState] = useState(pick.state)
+  const [age, setAge] = useState(pick.age)
+  return (
+    <div className="st-clean">
+      <p>Permanently deletes jobs that finished before the age you pick, up to 1,000 at a time.</p>
+      <label>
+        Jobs
+        <select
+          value={state}
+          onChange={(e) => {
+            pick.state = e.target.value
+            setState(e.target.value)
+          }}
+        >
+          <option value="completed">Completed ({formatCount(counts.completed)})</option>
+          <option value="failed">Failed ({formatCount(counts.failed)})</option>
+        </select>
+      </label>
+      <label>
+        Older than
+        <select
+          value={age}
+          onChange={(e) => {
+            pick.age = Number(e.target.value)
+            setAge(Number(e.target.value))
+          }}
+        >
+          {AGES.map(([ms, label]) => (
+            <option key={ms} value={ms}>
+              {label}
+            </option>
+          ))}
+        </select>
+      </label>
+    </div>
+  )
+}

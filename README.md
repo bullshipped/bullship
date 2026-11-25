@@ -212,9 +212,10 @@ error, payload text) match inside Redis over the tab's newest 5,000 jobs and say
 read, so neither ever loads a whole queue into the server. The "N new jobs" count is a bounded
 Redis script too: it reads at most 1,000 of each state's newest jobs and stops at the first old one.
 The Errors tab groups the newest 10,000 failed jobs by error type inside Redis, so emails, ids and
-long numbers don't split a group, and it returns only the groups, never the jobs. Resolving or
-muting an error type is the one thing Bullship stores in your Redis: a small hash per queue,
-`bullship:errors:<prefix>:<queue>`, shared by everyone using that connection.
+long numbers don't split a group, and it returns only the groups, never the jobs. Bullship stores two
+small hashes per queue in your Redis, shared by everyone using that connection:
+`bullship:errors:<prefix>:<queue>` for resolved and muted error types, and
+`bullship:settings:<prefix>:<queue>` for who set a global limit from Bullship and when.
 
 ## Layout
 
@@ -230,7 +231,7 @@ A pnpm workspace:
   the system until the user picks a theme in the sidebar). Colors and fonts live in
   `looks/geist.css`; sizes and spacing in `tokens.css`; components in `styles.css` use only
   those variables. To try another look, add `looks/<name>.css` defining the same variables and
-  change the import in `main.tsx`. The home screen, queue page (with its Jobs, Errors, Workers
-  and Schedulers tabs) and job page follow the chosen designs.
+  change the import in `main.tsx`. The home screen, queue page (with its Jobs, Errors, Workers,
+  Schedulers and Settings tabs) and job page follow the chosen designs.
 - `packages/shared`: response types and constants shared by the API and the UI.
 - `bench`: seeding, the demo workload, and the Durabull comparison.

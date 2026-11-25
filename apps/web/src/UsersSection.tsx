@@ -1,12 +1,13 @@
 // Settings › Users, for admins: everyone who can sign in, their roles, and adding people.
 // There is no email, so an admin sets each new person's first password and tells them.
-import { ChevronDown, Plus, UserPlus } from 'lucide-react'
+import { ChevronDown, KeyRound, Plus, UserPlus } from 'lucide-react'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { ROLES, type Role } from '@bullship/shared'
 import { api, formatAgo, usePolled } from './api.ts'
 import { Avatar, useMe } from './auth.tsx'
 import { useConfirm } from './components.tsx'
+import { PasswordInput } from './SignInPage.tsx'
 
 interface AdminUser {
   id: string
@@ -29,6 +30,7 @@ export function UsersSection() {
   const { data, reload } = usePolled<{ users: AdminUser[]; total: number }>('/auth/admin/list-users?limit=200&sortBy=createdAt&sortDirection=asc')
   const [error, setError] = useState<string>()
   const [adding, setAdding] = useState(false)
+  const [resetting, setResetting] = useState<AdminUser>()
   const [toast, setToast] = useState<string>()
   const [dialog, ask] = useConfirm()
   useEffect(() => {
@@ -115,6 +117,11 @@ export function UsersSection() {
                   {formatAgo(Date.parse(u.createdAt))}
                 </span>
                 <span role="cell" className="row-end">
+                  {!self && (
+                    <button type="button" className="ghost sm" onClick={() => setResetting(u)}>
+                      Reset password
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="ghost sm danger-ghost"
@@ -139,6 +146,13 @@ export function UsersSection() {
         </div>
       </div>
       {adding && <AddPersonDialog onClose={() => setAdding(false)} onAdd={(body) => run(() => post('create-user', body), `Added ${body.name}. Give them their password.`)} />}
+      {resetting && (
+        <ResetPasswordDialog
+          user={resetting}
+          onClose={() => setResetting(undefined)}
+          onReset={(newPassword) => run(() => post('set-user-password', { userId: resetting.id, newPassword }), `Password reset for ${resetting.name || resetting.email}. Give them the new one.`)}
+        />
+      )}
       {dialog}
       {toast && (
         <div className="toast" role="status">
@@ -199,6 +213,44 @@ function AddPersonDialog({ onClose, onAdd }: { onClose: () => void; onAdd: (body
           </button>
           <button type="submit" className="primary" disabled={busy}>
             Add person
+          </button>
+        </div>
+      </form>
+    </div>,
+    document.body
+  )
+}
+
+/** An admin sets a new password for someone; the server signs them out everywhere. */
+function ResetPasswordDialog({ user, onClose, onReset }: { user: AdminUser; onClose: () => void; onReset: (password: string) => Promise<boolean> }) {
+  const [busy, setBusy] = useState(false)
+  const submit = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault()
+    setBusy(true)
+    const ok = await onReset(new FormData(e.currentTarget).get('newPassword') as string)
+    setBusy(false)
+    if (ok) onClose()
+  }
+  const who = user.name || user.email
+  return createPortal(
+    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <form className="dialog pw-dialog" role="dialog" aria-modal="true" aria-labelledby="reset-title" onKeyDown={(e) => e.key === 'Escape' && onClose()} onSubmit={(e) => void submit(e)}>
+        <h2 id="reset-title">
+          <KeyRound size={16} aria-hidden="true" style={{ verticalAlign: '-2px', marginRight: 8 }} />
+          Reset password for {who}
+        </h2>
+        <p className="dialog-lede">{who} is signed out everywhere and signs in with this password. Bullship sends no email, so tell them yourself.</p>
+        <label className="field">
+          <span className="field-label">New password</span>
+          <PasswordInput name="newPassword" autoComplete="new-password" minLength={8} autoFocus />
+          <span className="field-help">At least 8 characters.</span>
+        </label>
+        <div className="dialog-actions">
+          <button type="button" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className="primary" disabled={busy}>
+            {busy ? 'Resetting…' : 'Reset password'}
           </button>
         </div>
       </form>

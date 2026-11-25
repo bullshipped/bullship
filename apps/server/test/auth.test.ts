@@ -82,3 +82,22 @@ test('the last admin cannot be demoted or deleted', async () => {
   assert.equal((await call('/auth/admin/remove-user', { cookie: admin, body: { userId: id } })).status, 400)
   assert.equal((await call('/me', { cookie: admin })).body.user.role, 'admin')
 })
+
+test('people change their own password; an admin reset signs the person out everywhere', async () => {
+  const admin = await signIn('ada@example.com')
+  const viewer = await signIn('viewer@example.com')
+  const wrong = await call('/auth/change-password', { cookie: viewer, body: { currentPassword: 'not it at all', newPassword: 'battery staple' } })
+  assert.equal(wrong.status, 400)
+  const changed = await call('/auth/change-password', { cookie: viewer, body: { currentPassword: 'correct horse', newPassword: 'battery staple', revokeOtherSessions: true } })
+  assert.equal(changed.status, 200, JSON.stringify(changed.body))
+  const fresh = changed.cookie || viewer
+  assert.equal((await call('/me', { cookie: fresh })).body.user.role, 'viewer', 'the changing session stays signed in')
+
+  const { id } = (await call('/me', { cookie: fresh })).body.user
+  assert.equal((await call('/auth/admin/set-user-password', { cookie: fresh, body: { userId: id, newPassword: 'x'.repeat(10) } })).status, 403, 'only admins reset')
+  const reset = await call('/auth/admin/set-user-password', { cookie: admin, body: { userId: id, newPassword: 'reset by admin' } })
+  assert.equal(reset.status, 200, JSON.stringify(reset.body))
+  assert.equal((await call('/me', { cookie: fresh })).body.user, null, 'old sessions end')
+  const back = await call('/auth/sign-in/email', { body: { email: 'viewer@example.com', password: 'reset by admin' } })
+  assert.equal(back.status, 200)
+})

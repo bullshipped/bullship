@@ -8,7 +8,6 @@ import { Logo } from './Logo.tsx'
 export function SignInPage({ setup, onSignedIn }: { setup: boolean; onSignedIn: () => void }) {
   const [error, setError] = useState<string>()
   const [busy, setBusy] = useState(false)
-  const [show, setShow] = useState(false)
   const submit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
     const form = Object.fromEntries(new FormData(e.currentTarget))
@@ -51,19 +50,12 @@ export function SignInPage({ setup, onSignedIn }: { setup: boolean; onSignedIn: 
           </label>
           <label className="field">
             <span className="field-label">Password</span>
-            <span className="pw">
-              <input
-                name="password"
-                type={show ? 'text' : 'password'}
-                autoComplete={setup ? 'new-password' : 'current-password'}
-                minLength={setup ? 8 : undefined}
-                aria-invalid={!!error || undefined}
-                required
-              />
-              <button type="button" className="icon-btn" aria-label={show ? 'Hide password' : 'Show password'} aria-pressed={show} onClick={() => setShow((s) => !s)}>
-                {show ? <EyeOff size={15} aria-hidden="true" /> : <Eye size={15} aria-hidden="true" />}
-              </button>
-            </span>
+            <PasswordInput
+              name="password"
+              autoComplete={setup ? 'new-password' : 'current-password'}
+              minLength={setup ? 8 : undefined}
+              invalid={!!error}
+            />
             {setup && <span className="field-help">At least 8 characters.</span>}
           </label>
           {error && (
@@ -81,5 +73,26 @@ export function SignInPage({ setup, onSignedIn }: { setup: boolean; onSignedIn: 
         </p>
       </form>
     </main>
+  )
+}
+
+/** A password field with a show/hide button. */
+export function PasswordInput(props: { name: string; autoComplete: string; minLength?: number; invalid?: boolean; autoFocus?: boolean }) {
+  const [show, setShow] = useState(false)
+  return (
+    <span className="pw">
+      <input
+        name={props.name}
+        type={show ? 'text' : 'password'}
+        autoComplete={props.autoComplete}
+        minLength={props.minLength}
+        aria-invalid={props.invalid || undefined}
+        autoFocus={props.autoFocus}
+        required
+      />
+      <button type="button" className="icon-btn" aria-label={show ? 'Hide password' : 'Show password'} aria-pressed={show} onClick={() => setShow((s) => !s)}>
+        {show ? <EyeOff size={15} aria-hidden="true" /> : <Eye size={15} aria-hidden="true" />}
+      </button>
+    </span>
   )
 }

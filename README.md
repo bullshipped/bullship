@@ -99,7 +99,9 @@ BULLSHIP_REDIS_URL_STAGING=redis://… pnpm start
 
 Everyone signs in, with an email and password. The first account made on a new instance is the
 admin; nobody can sign themselves up after that, and admins add people in Settings › Users,
-setting a first password that they pass on themselves (Bullship sends no email). Each person
+setting a first password that they pass on themselves (Bullship sends no email). Anyone can change their own password from the menu under their name, which signs them
+out on other devices; an admin can reset someone's password in Settings › Users, which signs
+that person out everywhere. Each person
 has one of three roles, the same on every connection:
 
 | Role | Can |

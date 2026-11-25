@@ -118,6 +118,14 @@ export async function createAuth(opts: { enabled: boolean; dataDir: string; secr
           return Response.json({ error: 'Bullship needs at least one admin. Make someone else admin first.' }, { status: 400 })
         }
       }
+      // A reset password ends that person's sessions, so a session from before the reset
+      // (on a lost laptop, say) stops working. Better Auth's endpoint only sets the password.
+      if (path === '/api/auth/admin/set-user-password' && request.method === 'POST') {
+        const { userId } = (await request.clone().json().catch(() => ({}))) as { userId?: string }
+        const res = await auth.handler(request)
+        if (res.ok && userId) db.prepare('DELETE FROM session WHERE userId = ?').run(userId)
+        return res
+      }
       return auth.handler(request)
     },
   }

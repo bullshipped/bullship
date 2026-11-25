@@ -153,7 +153,7 @@ export function ErrorsTab(props: { conn: string; queue: string; base: string; pa
         const g = shown.find((x) => openRows.has(x.fp))
         if (!g) return
         e.preventDefault()
-        changeState(g, g.status === 'resolved' ? 'reopen' : 'resolve')
+        void changeState(g, g.status === 'resolved' ? 'reopen' : 'resolve')
       }
     }
     window.addEventListener('keydown', onKey)

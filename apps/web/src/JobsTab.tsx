@@ -183,7 +183,7 @@ export function JobsTab(props: {
       }
       if (!stopped) timer = setTimeout(load, POLL_MS)
     }
-    load()
+    void load()
     return () => {
       stopped = true
       controller.abort()
@@ -261,7 +261,8 @@ export function JobsTab(props: {
 
   const held = hovering || selected.size > 0
   useEffect(() => {
-    if (auto && pillTab && fresh > 0 && !held) insert()
+    // A failed insert leaves the pill up; the next poll tries again.
+    if (auto && pillTab && fresh > 0 && !held) insert().catch(() => {})
   }, [auto, fresh, held, pillTab])
 
   const jobs = rows ?? []

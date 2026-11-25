@@ -41,7 +41,7 @@ export function usePolled<T>(path: string | null, intervalMs = 0) {
       }
       if (!stopped && intervalMs > 0) timer = setTimeout(load, intervalMs)
     }
-    load()
+    void load()
     return () => {
       stopped = true
       controller.abort()

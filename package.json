@@ -12,9 +12,17 @@
     "build": "pnpm --filter bullship... build",
     "start": "pnpm --filter bullship start",
     "typecheck": "pnpm -r typecheck",
+    "lint": "oxlint --type-aware --deny-warnings",
+    "format": "oxfmt",
+    "check": "pnpm typecheck && pnpm lint && pnpm test",
     "test": "pnpm --filter bullship test",
     "seed": "pnpm --filter @bullship/bench seed",
     "bench": "pnpm --filter @bullship/bench bench",
     "workload": "pnpm --filter @bullship/bench workload"
+  },
+  "devDependencies": {
+    "oxfmt": "^0.80.0",
+    "oxlint": "^1.95.0",
+    "oxlint-tsgolint": "^7.0.2008"
   }
 }

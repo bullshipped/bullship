@@ -60,7 +60,7 @@ export function AddConnectionForm({ onAdded, onCancel, submitLabel = 'Add connec
       className="conn-form"
       onSubmit={(e) => {
         e.preventDefault()
-        submit()
+        void submit()
       }}
     >
       <label className="field">

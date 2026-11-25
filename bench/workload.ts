@@ -75,7 +75,7 @@ for (const plan of plans) {
       const name = email ? EMAIL_NAMES[n % EMAIL_NAMES.length] : 'job'
       // Some email jobs are prioritized or scheduled for later, so every tab and filter has something in it.
       const extra = email ? { attempts: 3, backoff: { type: 'exponential', delay: 1000 }, ...(n % 9 === 0 && { priority: 1 + (n % 5) }), ...(n % 13 === 0 && { delay: 10 * 60_000 }) } : {}
-      queue.add(name, { i: n, user: `user-${n}@example.com` }, { removeOnComplete: 500, removeOnFail: 2000, ...extra })
+      queue.add(name, { i: n, user: `user-${n}@example.com` }, { removeOnComplete: 500, removeOnFail: 2000, ...extra }).catch((e: Error) => console.error(e.message))
     }, 60_000 / plan.perMin)
   }
 }

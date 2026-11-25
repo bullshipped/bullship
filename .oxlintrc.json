@@ -1,0 +1,10 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "ignorePatterns": ["**/dist/**"],
+  "overrides": [
+    {
+      "files": ["**/test/**"],
+      "rules": { "typescript/no-floating-promises": "off" }
+    }
+  ]
+}

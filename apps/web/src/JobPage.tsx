@@ -151,7 +151,7 @@ function CopyButton({ text, label = 'Copy', small = true }: { text: string; labe
         navigator.clipboard?.writeText(text).then(() => {
           setDone(true)
           setTimeout(() => setDone(false), 1500)
-        })
+        }, () => {})
       }}
     >
       <Copy size={small ? 12 : 14} aria-hidden="true" />

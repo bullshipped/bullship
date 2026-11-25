@@ -154,7 +154,7 @@ export class RedisPool {
   async close(): Promise<void> {
     clearInterval(this.idleTimer)
     await Promise.all(
-      [...this.slots.values()].map((slot) => slot.client?.quit().catch(() => slot.client?.disconnect(false)))
+      [...this.slots.values()].flatMap(({ client }) => (client ? [client.quit().catch(() => client.disconnect(false))] : []))
     )
     this.slots.clear()
   }

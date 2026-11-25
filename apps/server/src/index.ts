@@ -46,6 +46,6 @@ const server = serve({ fetch: app.fetch, port: config.port, hostname: config.hos
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, () => {
     server.close()
-    pool.close().finally(() => process.exit(0))
+    void pool.close().finally(() => process.exit(0))
   })
 }

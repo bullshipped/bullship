@@ -13,7 +13,30 @@ const plans = [
   { name: 'billing.charge', failRate: 0, perMin: 10, err: () => '' },
   { name: 'media.transcode', failRate: 0, perMin: 8, err: () => '', noWorker: true },
   { name: 'reports.nightly', failRate: 0, perMin: 0, err: () => '' },
+  // A larger fleet, so the Queues page has groups (split at ".") and the sidebar more than 20 queues.
+  ...fleet(),
 ]
+
+function fleet() {
+  const quiet = (name: string, perMin = 3, failRate = 0, err = (i: number) => `UpstreamError: 502 from partner API (request ${i})`) => ({ name, failRate, perMin, err })
+  return [
+    ...['acme', 'globex', 'initech', 'umbrella', 'hooli'].map((t) => quiet(`billing.${t}`)),
+    quiet('billing.stark', 6, 0.5, (i) => `CardDeclinedError: issuer declined charge ch_${i}`),
+    ...['stripe', 'github', 'slack'].map((t) => quiet(`webhooks.${t}`)),
+    quiet('email.digest'),
+    quiet('email.bounce', 2),
+    quiet('media.thumbnail', 4),
+    quiet('reports.daily', 1),
+    quiet('reports.weekly', 1),
+    quiet('sync.crm', 3),
+    quiet('sync.ledger', 3),
+    quiet('sync.erp', 8, 0.04, (i) => `TimeoutError: ERP did not answer within 30000 ms (batch ${i})`),
+    ...['products', 'orders', 'customers'].map((t) => quiet(`search.${t}`, 2)),
+    ...['us', 'eu', 'apac'].map((t) => quiet(`notifications.${t}`, 2)),
+    quiet('cleanup', 1),
+    quiet('heartbeat', 2),
+  ]
+}
 
 for (const plan of plans) {
   const queue = new Queue(plan.name, { connection: conn() })

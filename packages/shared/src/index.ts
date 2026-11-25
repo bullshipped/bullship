@@ -92,6 +92,12 @@ export interface QueueListResponse {
   /** Connection-wide figures over every queue (not only this page), for the stat strip. */
   /** Queues matching the name search under each filter, for the filter labels. */
   filterCounts: Record<QueueFilter, number>
+  /** This connection's grouping rule, and how many named groups it makes over every queue. */
+  grouping: GroupingSettings
+  groupCount: number
+  /** 'groups' when the response holds `groups` instead of a page of `queues`. */
+  view: 'groups' | 'flat'
+  groups?: QueueGroup[]
   overall: {
     /** Workers summed over queues, or null when CLIENT LIST is refused. */
     workers: number | null
@@ -247,3 +253,5 @@ export interface HealthResponse {
 }
 
 export * from './verdict.ts'
+export * from './grouping.ts'
+import type { GroupingSettings, QueueGroup } from './grouping.ts'

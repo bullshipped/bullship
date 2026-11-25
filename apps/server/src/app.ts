@@ -5,15 +5,16 @@ import { JOB_SORTS, JOB_STATES, JOB_TABS, QUEUE_FILTERS, QUEUE_SORTS } from '@bu
 import { ConnectionInputError, type ConnectionStore } from './connections.ts'
 import { LIMITS, NotFoundError, type QueueService } from './queues.ts'
 import { RedisUnavailableError, type RedisPool } from './redis-pool.ts'
+import { SettingsError, type SettingsStore } from './settings.ts'
 
 const RETRYABLE = new Set<JobState>(['failed', 'completed'])
 
-export function createApi(pool: RedisPool, service: QueueService, store: ConnectionStore) {
+export function createApi(pool: RedisPool, service: QueueService, store: ConnectionStore, settings: SettingsStore) {
   const api = new Hono()
 
   api.onError((error, c) => {
     if (error instanceof NotFoundError) return c.json({ error: error.message }, 404)
-    if (error instanceof BadRequest) return c.json({ error: error.message }, 400)
+    if (error instanceof BadRequest || error instanceof SettingsError) return c.json({ error: error.message }, 400)
     if (error instanceof ConnectionInputError) return c.json({ error: error.message }, error.status)
     if (error instanceof RedisUnavailableError) {
       c.header('Retry-After', String(Math.max(1, Math.ceil((error.retryAt - Date.now()) / 1000))))
@@ -64,6 +65,11 @@ export function createApi(pool: RedisPool, service: QueueService, store: Connect
         sort: oneOf(c.req.query('sort'), QUEUE_SORTS, 'sort'),
         dir: oneOf(c.req.query('dir'), ['asc', 'desc'] as const, 'dir'),
         filter: oneOf(c.req.query('filter'), QUEUE_FILTERS, 'filter'),
+        names: c.req.query('names') !== undefined ? list(c, 'names') : undefined,
+        grouping: settings.grouping(c.req.param('conn')!),
+        list: oneOf(c.req.query('list'), ['groups', 'flat', 'auto'] as const, 'list'),
+        flipped: list(c, 'flip'),
+        expanded: list(c, 'more'),
       })
     )
   )
@@ -169,10 +175,29 @@ export function createApi(pool: RedisPool, service: QueueService, store: Connect
   })
 
   api.route('/c/:conn/queues', q)
+
+  api.get('/c/:conn/queue-names', async (c) => c.json(await service.listNames(c.req.param('conn'))))
+  api.get('/c/:conn/settings/grouping', (c) => {
+    service.assertConnection(c.req.param('conn'))
+    return c.json(settings.grouping(c.req.param('conn')))
+  })
+  api.put('/c/:conn/settings/grouping', async (c) => {
+    service.assertConnection(c.req.param('conn'))
+    const body = await c.req.json().catch(() => {
+      throw new BadRequest('Expected a JSON body')
+    })
+    return c.json(settings.setGrouping(c.req.param('conn'), body))
+  })
   return api
 }
 
 class BadRequest extends Error {}
+
+/** A comma-separated query parameter, such as names=a,b. Names are URL-encoded, so commas inside them survive. */
+function list(c: Context, name: string): string[] {
+  const value = c.req.query(name)
+  return value ? value.split(',').map(decodeURIComponent).filter(Boolean) : []
+}
 
 function num(c: Context, name: string, fallback: number): number {
   const value = Number(c.req.query(name))

@@ -27,7 +27,7 @@ import type {
 import { JOB_STATES, JOB_TABS } from '@bullship/shared'
 import { SharedResults } from './cache.ts'
 import type { RedisPool } from './redis-pool.ts'
-import { QUEUE_FILTER_MATCH, verdictOf } from '@bullship/shared'
+import { DEFAULT_GROUPING, QUEUE_FILTER_MATCH, assignGroups, groupQueues, verdictOf, type GroupingSettings } from '@bullship/shared'
 import { ERROR_GROUPS, FILTER_JOBS, JOB_DETAIL, JOB_RUNS, QUEUE_BACKLOG, JOB_SUMMARIES, QUEUE_METRICS, SORT_JOBS } from './scripts.ts'
 
 /** Hard limits that keep every request's memory bounded regardless of Redis size. */
@@ -121,6 +121,17 @@ export class QueueService {
 
   private queueKey(connectionId: string, queue: string): string {
     return `${this.prefix(connectionId)}:${queue}:`
+  }
+
+  /** Every queue name on the connection (cached like the queue list), for the grouping preview. */
+  async listNames(connectionId: string): Promise<{ names: string[]; truncated: boolean }> {
+    const { names, truncated } = await this.discover(connectionId)
+    return { names, truncated }
+  }
+
+  /** Throws NotFoundError for an unknown connection. */
+  assertConnection(connectionId: string) {
+    this.prefix(connectionId)
   }
 
   /** SCANs for "<prefix>:*:meta" keys, stopping at LIMITS.maxQueues. */
@@ -223,7 +234,22 @@ export class QueueService {
 
   async listQueues(
     connectionId: string,
-    opts: { page: number; pageSize: number; search?: string; sort?: QueueSort; dir?: SortDir; filter?: QueueFilter }
+    opts: {
+      page: number
+      pageSize: number
+      search?: string
+      sort?: QueueSort
+      dir?: SortDir
+      filter?: QueueFilter
+      /** Only these queues, in this order (the sidebar's pins). */
+      names?: string[]
+      grouping?: GroupingSettings
+      /** 'groups', 'flat' (the default), or 'auto': groups when grouping is on and makes 2+ groups. */
+      list?: 'groups' | 'flat' | 'auto'
+      /** Groups whose default open state the user flipped, and groups showing every row. */
+      flipped?: string[]
+      expanded?: string[]
+    }
   ): Promise<QueueListResponse> {
     const { names, truncated } = await this.discover(connectionId)
     const all = await this.counts.run(connectionId, () => this.overview(connectionId, names))
@@ -236,13 +262,27 @@ export class QueueService {
     for (const q of named) for (const f of ['attention', 'failed', 'paused'] as const) if (QUEUE_FILTER[f](q)) filterCounts[f]++
     let filtered = opts.filter && opts.filter !== 'all' ? named.filter(QUEUE_FILTER[opts.filter]) : named
     filtered = sortQueues(filtered, opts.sort ?? 'health', opts.dir ?? 'asc')
+    if (opts.names) {
+      const byName = new Map(filtered.map((q) => [q.name, q]))
+      filtered = opts.names.flatMap((n) => byName.get(n) ?? [])
+    }
+    const grouping = opts.grouping ?? DEFAULT_GROUPING
+    const groupCount = grouping.on ? assignGroups(names, grouping).sizes.size : 0
+    const view = opts.list === 'groups' || (opts.list === 'auto' && grouping.on && groupCount >= 2) ? 'groups' : 'flat'
     const pageSize = clamp(opts.pageSize, 1, LIMITS.maxPageSize)
     const page = Math.max(1, opts.page)
-    const rows = filtered.slice((page - 1) * pageSize, page * pageSize)
+    // Grouped, only open groups carry rows, so the response stays small however many queues there are.
+    const groups =
+      view === 'groups' ? groupQueues(names, filtered, grouping, new Set(opts.flipped), new Set(opts.expanded)) : undefined
+    const rows = groups ? [] : filtered.slice((page - 1) * pageSize, page * pageSize)
     return {
       queues: rows,
       overall: overallOf(all),
       filterCounts,
+      grouping,
+      groupCount,
+      view,
+      groups,
       total: filtered.length,
       totals,
       page,

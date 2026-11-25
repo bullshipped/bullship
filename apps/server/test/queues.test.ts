@@ -6,7 +6,7 @@ import { Queue, Worker } from 'bullmq'
 import { Redis } from 'ioredis'
 import { LIMITS, QueueService, healthOf } from '../src/queues.ts'
 import { RedisPool } from '../src/redis-pool.ts'
-import { verdictOf } from '@bullship/shared'
+import { DEFAULT_GROUPING, groupQueues, verdictOf } from '@bullship/shared'
 
 const url = process.env.REDIS_URL || 'redis://localhost:6379'
 const prefix = `bstest${process.pid}`
@@ -269,5 +269,31 @@ describe('health', () => {
     assert.equal(healthOf(q({ recent: { completed: 30, failed: 10 } })).tone, 'danger')
     assert.equal(healthOf(q({ recent: { completed: 40, failed: 10 } })).tone, 'warning')
     assert.equal(healthOf(q({ recent: { completed: 0, failed: 9 } })).tone, 'warning')
+  })
+})
+
+describe('queue grouping', () => {
+  const counts = { waiting: 0, active: 0, delayed: 0, prioritized: 0, 'waiting-children': 0, paused: 0, completed: 0, failed: 0 }
+  const row = (name: string, failed = 0) => {
+    const base = { name, isPaused: false, counts, workers: 1, recent: { completed: 100, failed }, day: null }
+    return { ...base, health: healthOf(base) }
+  }
+  const rows = [row('a.x'), row('b.ok1'), row('b.bad', 3), row('b.ok2'), row('c.solo'), row('plain'), row('a.y')]
+  const fleet = rows.map((r) => r.name)
+  const shape = (gs: ReturnType<typeof groupQueues>) => gs.map((g) => [g.key, g.open, g.rows.map((r) => r.name), g.hidden])
+
+  test('groups of one and names without the separator go to Other, last; problem groups open on their problems', () => {
+    assert.deepEqual(shape(groupQueues(fleet, rows, DEFAULT_GROUPING)), [
+      ['b', true, ['b.bad'], 2],
+      ['a', false, [], 0],
+      [null, false, [], 0],
+    ])
+  })
+
+  test('a flip closes a problem group and opens a healthy one; Show more reveals the rest', () => {
+    const gs = groupQueues(fleet, rows, DEFAULT_GROUPING, new Set(['b', 'a']), new Set())
+    assert.deepEqual(shape(gs).slice(0, 2), [['b', false, [], 0], ['a', true, ['a.x', 'a.y'], 0]])
+    const more = groupQueues(fleet, rows, DEFAULT_GROUPING, new Set(), new Set(['b']))
+    assert.deepEqual(more[0].rows.map((r) => r.name), ['b.ok1', 'b.bad', 'b.ok2'])
   })
 })

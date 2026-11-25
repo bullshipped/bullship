@@ -8,6 +8,7 @@ import { loadConfig } from './config.ts'
 import { ConnectionStore } from './connections.ts'
 import { QueueService } from './queues.ts'
 import { RedisPool } from './redis-pool.ts'
+import { SettingsStore } from './settings.ts'
 
 const config = loadConfig()
 const pool = new RedisPool(config.connections)
@@ -20,7 +21,7 @@ const store = new ConnectionStore(config.connections, pool, {
 })
 
 const app = new Hono()
-app.route('/api', createApi(pool, service, store))
+app.route('/api', createApi(pool, service, store, new SettingsStore(config.dataDir)))
 
 // The built UI: next to the bundled server in dist/public, or apps/web/dist when running from
 // source. Files stream from disk (the OS page cache keeps them hot), precompressed when the

@@ -1,12 +1,13 @@
 // A queue's jobs: tabs (All, Waiting, Active, Delayed, Completed, Failed), a filter, and a
 // table sorted by its headers. Tab, sort, direction, filter and page live in the URL
 // (?tab=&sort=&dir=&q=&start=). Sorting and filtering run in Redis; see QueueService.jobs.
-import { Pause, Play, RotateCcw, Search } from 'lucide-react'
+import { Pause, Pin, PinOff, Play, RotateCcw, Search } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { JobListResponse, JobSort, JobState, JobSummary, JobTab, QueueDetail, SortDir } from '@bullship/shared'
 import { JOB_SORTS, JOB_TABS } from '@bullship/shared'
 import { api, formatCount, formatTime, post, usePolled } from './api.ts'
 import { Action, Dot, Frame, Pager, SortHeader, useConfirm } from './components.tsx'
+import { usePins } from './pins.ts'
 import { QueueHealth } from './QueueHealth.tsx'
 import { SchedulersSection, WorkersSection } from './sections.tsx'
 import { go, homeHref, isTyping, jobHref, queueHref, withParams } from './router.ts'
@@ -114,6 +115,8 @@ export function QueuePage({ conn, connName, queue, params }: { conn: string; con
     return () => window.removeEventListener('keydown', onKey)
   }, [jobs, cursor, conn, queue])
 
+  const [pins, togglePin] = usePins(conn)
+  const pinned = pins.includes(queue)
   const [confirmDialog, ask] = useConfirm()
   const [busy, setBusy] = useState(false)
   const [note, setNote] = useState<string>()
@@ -196,6 +199,16 @@ export function QueuePage({ conn, connName, queue, params }: { conn: string; con
               {detail?.isPaused ? <Play size={14} aria-hidden="true" /> : <Pause size={14} aria-hidden="true" />}
               {detail?.isPaused ? 'Resume' : 'Pause'}
             </Action>
+            <button
+              type="button"
+              className="icon-btn pin tip"
+              aria-pressed={pinned}
+              aria-label={pinned ? 'Unpin' : 'Pin to sidebar'}
+              data-tip={pinned ? 'Unpin' : 'Pin to sidebar'}
+              onClick={() => togglePin(queue)}
+            >
+              {pinned ? <PinOff size={15} aria-hidden="true" /> : <Pin size={15} aria-hidden="true" />}
+            </button>
           </div>
         )
         return detail ? (

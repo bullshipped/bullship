@@ -5,11 +5,13 @@ import { useEffect, useState } from 'react'
  *   #/c/<conn>?sel=<queue>&search=&sort=&page=      queue table (sel is the keyboard cursor; also show=)
  *   #/c/<conn>/q/<queue>?state=&start=&name=&data=  one queue's jobs
  *   #/c/<conn>/q/<queue>/j/<id>                     one job
+ *   #/c/<conn>/settings/<section>                   settings
  */
 export type Route =
   | { view: 'home'; conn?: string; params: URLSearchParams }
   | { view: 'queue'; conn: string; queue: string; params: URLSearchParams }
   | { view: 'job'; conn: string; queue: string; id: string; params: URLSearchParams }
+  | { view: 'settings'; conn: string; section: string; params: URLSearchParams }
 
 export function parseHash(hash = location.hash): Route {
   const raw = hash.replace(/^#\/?/, '')
@@ -21,6 +23,7 @@ export function parseHash(hash = location.hash): Route {
     if (parts[2] === 'q' && parts[3] && parts[4] === 'j' && parts[5])
       return { view: 'job', conn: parts[1], queue: parts[3], id: parts[5], params }
     if (parts[2] === 'q' && parts[3]) return { view: 'queue', conn: parts[1], queue: parts[3], params }
+    if (parts[2] === 'settings') return { view: 'settings', conn: parts[1], section: parts[3] || 'grouping', params }
     return { view: 'home', conn: parts[1], params }
   }
   return { view: 'home', params }
@@ -38,6 +41,7 @@ export function href(path: string[], params?: Record<string, string | number | u
 export const homeHref = (conn: string, params?: Record<string, string | number | undefined>) => href(['c', conn], params)
 export const queueHref = (conn: string, queue: string, params?: Record<string, string | number | undefined>) =>
   href(['c', conn, 'q', queue], params)
+export const settingsHref = (conn: string, section = 'grouping') => href(['c', conn, 'settings', section])
 export const jobHref = (conn: string, queue: string, id: string) => href(['c', conn, 'q', queue, 'j', id])
 
 /** Navigates; `replace` keeps small changes such as row selection out of the back history. */

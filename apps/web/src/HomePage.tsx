@@ -1,12 +1,12 @@
-import { ChevronDown, RotateCcw, Search } from 'lucide-react'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { ChevronDown, ChevronRight, Folder, List, RotateCcw, Search } from 'lucide-react'
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { QueueDetail, QueueErrorsResponse, QueueFilter, QueueListResponse, QueueSort, QueueSummary, SortDir } from '@bullship/shared'
 import { QUEUE_FILTERS, QUEUE_SORTS } from '@bullship/shared'
-import { QUEUE_FILTER_MATCH, verdictOf } from '@bullship/shared'
+import { OTHER_GROUP, QUEUE_FILTER_MATCH, groupQueues, verdictOf, type QueueGroup } from '@bullship/shared'
 import { formatCount, post, usePolled } from './api.ts'
 import { Dot, Frame, Pager, Skeleton, SortHeader, Sparkline, StepChart, useConfirm } from './components.tsx'
 import { verdict } from './QueueHealth.tsx'
-import { go, homeHref, isTyping, queueHref, withParams } from './router.ts'
+import { go, homeHref, isTyping, queueHref, settingsHref, withParams } from './router.ts'
 
 const enc = encodeURIComponent
 const PAGE_SIZE = 50
@@ -42,20 +42,55 @@ export function HomePage({ conn, connName, params }: { conn: string; connName: s
   const set = (changes: Record<string, string | number | undefined | null>, replace = true) =>
     go(homeHref(conn, withParams(params, changes)), replace)
 
-  // When every queue fits on one page, fetch them all once and filter and search in the
-  // browser, so switching a filter needs no round trip. Larger fleets filter and page on the server.
+  const listParam = params.get('list') === 'groups' || params.get('list') === 'flat' ? (params.get('list') as 'groups' | 'flat') : null
+  const [groupState, toggleGroup, expandGroup] = useGroupState(conn)
+
+  // When every queue fits on one page, fetch them all once and filter, search and group in the
+  // browser, so switching a filter or opening a group needs no round trip. Larger fleets do
+  // that on the server, which sends rows only for open groups.
   const fleet = useRef<number | undefined>(undefined)
   const local = fleet.current !== undefined && fleet.current <= PAGE_SIZE
+  const groupQuery = `&list=${listParam ?? 'auto'}&flip=${encList(groupState.flip)}&more=${encList(groupState.more)}`
   const { data, error } = usePolled<QueueListResponse>(
     local
-      ? `/c/${enc(conn)}/queues?pageSize=${PAGE_SIZE}&sort=${sort}&dir=${dir}`
-      : `/c/${enc(conn)}/queues?page=${page}&pageSize=${PAGE_SIZE}&sort=${sort}&dir=${dir}&filter=${show}&search=${enc(search)}`,
+      ? `/c/${enc(conn)}/queues?pageSize=${PAGE_SIZE}&sort=${sort}&dir=${dir}&list=flat`
+      : `/c/${enc(conn)}/queues?page=${page}&pageSize=${PAGE_SIZE}&sort=${sort}&dir=${dir}&filter=${show}&search=${enc(search)}${groupQuery}`,
     3_000
   )
   if (data && (local || !search)) fleet.current = local ? data.total : data.filterCounts.all
   const view = local && data ? filterLocally(data, show, search) : data
+  const grouped = !view
+    ? false
+    : local
+      ? (listParam ?? (view.grouping.on && view.groupCount >= 2 ? 'groups' : 'flat')) === 'groups'
+      : view.view === 'groups'
+  const groups =
+    view && grouped
+      ? local
+        ? groupQueues(
+            data!.queues.map((q) => q.name),
+            view.queues,
+            view.grouping,
+            new Set(groupState.flip),
+            new Set(groupState.more)
+          )
+        : (view.groups ?? [])
+      : null
   // Live refreshes keep rows in place under the pointer; a sort, filter or page the user picks applies at once.
-  const rows = useStableOrder(view?.queues, `${sort}:${dir}:${show}:${search}:${page}`)
+  const flatRows = useStableOrder(groups ? undefined : view?.queues, `${sort}:${dir}:${show}:${search}:${page}`)
+  const rows = groups ? groups.flatMap((g) => g.rows) : flatRows
+
+  // "/" focuses the name filter.
+  const filterRef = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== '/' || isTyping(e) || e.metaKey || e.ctrlKey || e.altKey || document.querySelector('.overlay')) return
+      e.preventDefault()
+      filterRef.current?.focus()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
 
   // j/k and arrows move the keyboard cursor between rows; Enter opens that queue.
   useEffect(() => {
@@ -78,7 +113,7 @@ export function HomePage({ conn, connName, params }: { conn: string; connName: s
     return () => window.removeEventListener('keydown', onKey)
   }, [rows, sel, conn, params])
 
-  const pages = view ? Math.max(1, Math.ceil(view.total / PAGE_SIZE)) : 1
+  const pages = view && !groups ? Math.max(1, Math.ceil(view.total / PAGE_SIZE)) : 1
   return (
     <Frame crumbs={[<span key="c">{connName}</span>, <span key="q" className="here">Queues</span>]}>
       <div className="page home">
@@ -97,9 +132,20 @@ export function HomePage({ conn, connName, params }: { conn: string; connName: s
             ))}
           </div>
           <span className="spacer" />
+          <div className="seg" role="group" aria-label="List layout">
+            <button type="button" aria-pressed={grouped} onClick={() => set({ list: 'groups', page: undefined })}>
+              <Folder size={14} aria-hidden="true" />
+              Grouped
+            </button>
+            <button type="button" aria-pressed={view ? !grouped : false} onClick={() => set({ list: 'flat' })}>
+              <List size={14} aria-hidden="true" />
+              Flat
+            </button>
+          </div>
           <label className="search-input">
             <Search size={14} aria-hidden="true" />
-            <input placeholder="Filter by name" aria-label="Filter queues by name" value={search} onChange={(e) => set({ search: e.target.value, page: undefined })} />
+            <input ref={filterRef} placeholder="Filter by name" aria-label="Filter queues by name" aria-keyshortcuts="/" value={search} onChange={(e) => set({ search: e.target.value, page: undefined })} />
+            <kbd aria-hidden="true">/</kbd>
           </label>
         </div>
         <div className="qtable" aria-label="Queues">
@@ -140,42 +186,140 @@ export function HomePage({ conn, connName, params }: { conn: string; connName: s
                 <Skeleton />
               </div>
             ))}
-          {rows.map((q) => {
-            const waiting = q.counts.waiting + q.counts.prioritized
-            const v = verdictOf(q)
-            return (
-              <a key={q.name} data-queue={q.name} className={q.name === sel ? 'qrow sel' : 'qrow'} href={queueHref(conn, q.name)} onFocus={() => q.name !== sel && set({ sel: q.name })}>
-                <span className="qname">
-                  <Dot tone={v.tone === 'paused' || !v.tone ? 'idle' : v.tone} />
-                  <span className="truncate">{q.name}</span>
-                </span>
-                <span>
-                  <span className="pill" data-tone={v.tone} title={q.health.label}>
-                    {v.word}
-                  </span>
-                </span>
-                <Num n={waiting} />
-                <Num n={q.counts.active} />
-                <Num n={q.counts.completed} />
-                <Num n={q.counts.failed} danger={q.counts.failed > 0} />
-                {q.workers === null ? <span className="num zero" title="This Redis server does not allow CLIENT LIST">—</span> : <Num n={q.workers} danger={q.workers === 0 && waiting > 0} />}
-                <Sparkline spark={q.spark} />
-              </a>
-            )
-          })}
-          {view && rows.length === 0 && (
+          {groups
+            ? groups.map((g) => {
+                const token = g.key ?? OTHER_GROUP
+                return (
+                  <Fragment key={token}>
+                    <GroupRow group={g} onToggle={() => toggleGroup(token)} />
+                    {g.rows.map((q) => (
+                      <QueueRow key={q.name} q={q} conn={conn} sel={sel} onSelect={(n) => set({ sel: n })} child />
+                    ))}
+                    {g.hidden > 0 && (
+                      <button type="button" className="qrow grp-more" onClick={() => expandGroup(token)}>
+                        <ChevronDown size={14} aria-hidden="true" />
+                        Show {formatCount(g.hidden)} more in {g.key === null ? 'Other' : <span className="mono">{g.key}</span>}
+                      </button>
+                    )}
+                  </Fragment>
+                )
+              })
+            : rows.map((q) => <QueueRow key={q.name} q={q} conn={conn} sel={sel} onSelect={(n) => set({ sel: n })} />)}
+          {view && (groups ? groups.length === 0 : rows.length === 0) && (
             <p className="caption empty">
               {search ? `No queue matches \u201c${search}\u201d.` : show !== 'all' ? `No queues under \u201c${FILTER_LABEL[show]}\u201d.` : 'No BullMQ queues found under this prefix.'}
             </p>
           )}
         </div>
         {pages > 1 && <Pager page={page} pages={pages} setPage={(p) => set({ page: p === 1 ? undefined : p }, false)} />}
-        <p className="caption hint">
-          Click a column to sort. Completed counts the jobs Redis still keeps, which <code>removeOnComplete</code> caps. <kbd>j</kbd> <kbd>k</kbd> move between queues, <kbd>Enter</kbd> opens one.
-        </p>
+        {groups && view ? (
+          <p className="caption hint group-hint">
+            {formatCount(view.groupCount)} group{view.groupCount === 1 ? '' : 's'} from {formatCount(view.filterCounts.all)} queues (split at{' '}
+            <span className="mono">{view.grouping.sep}</span>). Groups with a problem open and show only their problem queues.{' '}
+            <a href={settingsHref(conn, 'grouping')}>Change grouping</a>
+          </p>
+        ) : (
+          <p className="caption hint">
+            Click a column to sort. Completed counts the jobs Redis still keeps, which <code>removeOnComplete</code> caps. <kbd>j</kbd> <kbd>k</kbd> move between queues, <kbd>Enter</kbd> opens one.
+          </p>
+        )}
       </div>
     </Frame>
   )
+}
+
+function QueueRow({ q, conn, sel, onSelect, child }: { q: QueueSummary; conn: string; sel: string | null; onSelect: (name: string) => void; child?: boolean }) {
+  const waiting = q.counts.waiting + q.counts.prioritized
+  const v = verdictOf(q)
+  return (
+    <a
+      data-queue={q.name}
+      className={`qrow${child ? ' in-grp' : ''}${q.name === sel ? ' sel' : ''}`}
+      href={queueHref(conn, q.name)}
+      onFocus={() => q.name !== sel && onSelect(q.name)}
+    >
+      <span className="qname">
+        <Dot tone={v.tone === 'paused' || !v.tone ? 'idle' : v.tone} />
+        <span className="truncate">{q.name}</span>
+      </span>
+      <span>
+        <span className="pill" data-tone={v.tone} title={q.health.label}>
+          {v.word}
+        </span>
+      </span>
+      <Num n={waiting} />
+      <Num n={q.counts.active} />
+      <Num n={q.counts.completed} />
+      <Num n={q.counts.failed} danger={q.counts.failed > 0} />
+      {q.workers === null ? <span className="num zero" title="This Redis server does not allow CLIENT LIST">—</span> : <Num n={q.workers} danger={q.workers === 0 && waiting > 0} />}
+      <Sparkline spark={q.spark} />
+    </a>
+  )
+}
+
+const WORST_TONE: Record<string, 'danger' | 'warning' | 'success' | 'idle'> = {
+  Failing: 'danger',
+  Stalled: 'danger',
+  Degraded: 'warning',
+  Healthy: 'success',
+  Idle: 'idle',
+  Paused: 'idle',
+}
+const compact = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 })
+
+/** A group's header: toggles open and closed; sums its queues' counts. */
+function GroupRow({ group: g, onToggle }: { group: QueueGroup; onToggle: () => void }) {
+  const tone = WORST_TONE[g.worst]
+  return (
+    <button type="button" className="qrow grp" aria-expanded={g.open} onClick={onToggle}>
+      <span className="grp-name">
+        {g.open ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
+        <Dot tone={tone} />
+        {g.key === null ? <span>Other</span> : <span className="mono truncate">{g.key}</span>}
+        <span className="faint">{formatCount(g.count)}</span>
+        {g.attention > 0 && (
+          <span className={`grp-att ${tone === 'danger' ? 'danger-text' : 'warn-text'}`}>
+            {formatCount(g.attention)} need{g.attention === 1 ? 's' : ''} attention
+          </span>
+        )}
+      </span>
+      <Num n={g.sums.waiting} />
+      <Num n={g.sums.active} />
+      <span className={`num${g.sums.completed === 0 ? ' zero' : ''}`} title={formatCount(g.sums.completed)}>
+        {compact.format(g.sums.completed)}
+      </span>
+      <Num n={g.sums.failed} danger={g.sums.failed > 0} />
+      {g.sums.workers === null ? <span className="num zero">—</span> : <Num n={g.sums.workers} />}
+      <span />
+    </button>
+  )
+}
+
+const encList = (xs: string[]) => enc(xs.map(enc).join(','))
+
+/**
+ * Which groups the user opened or closed against their default, and which show every row.
+ * Kept for the browser session, per connection.
+ */
+function useGroupState(conn: string): [{ flip: string[]; more: string[] }, (token: string) => void, (token: string) => void] {
+  const key = `bullship-groups:${conn}`
+  const read = () => {
+    try {
+      const v = JSON.parse(sessionStorage.getItem(key) ?? '')
+      return { flip: Array.isArray(v.flip) ? v.flip : [], more: Array.isArray(v.more) ? v.more : [] }
+    } catch {
+      return { flip: [] as string[], more: [] as string[] }
+    }
+  }
+  const [state, setState] = useState(read)
+  useEffect(() => setState(read()), [key])
+  const update = (next: { flip: string[]; more: string[] }) => {
+    sessionStorage.setItem(key, JSON.stringify(next))
+    setState(next)
+  }
+  const toggle = (t: string) => update({ ...state, flip: state.flip.includes(t) ? state.flip.filter((x: string) => x !== t) : [...state.flip, t] })
+  const expand = (t: string) => update({ ...state, more: [...state.more, t] })
+  return [state, toggle, expand]
 }
 
 /** The server's filter and name search, applied to a list that already holds every queue. */

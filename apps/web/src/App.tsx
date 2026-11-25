@@ -1,6 +1,6 @@
-import { Check, ChevronDown, Database, Layers, Moon, Plus, Search, Sun } from 'lucide-react'
+import { Check, ChevronDown, ChevronRight, Database, Layers, Moon, Plus, Search, Settings, Sun } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import type { ConnectionInfo, ConnectionsResponse, QueueListResponse } from '@bullship/shared'
+import type { ConnectionInfo, ConnectionsResponse, QueueListResponse, QueueSummary } from '@bullship/shared'
 import { formatCount, usePolled } from './api.ts'
 import { CommandPalette } from './CommandPalette.tsx'
 import { verdictOf } from '@bullship/shared'
@@ -8,7 +8,9 @@ import { Dot, openPalette } from './components.tsx'
 import { HomePage } from './HomePage.tsx'
 import { JobPage } from './JobPage.tsx'
 import { QueuePage } from './QueuePage.tsx'
-import { homeHref, queueHref, useRoute, type Route } from './router.ts'
+import { usePins } from './pins.ts'
+import { homeHref, queueHref, settingsHref, useRoute, type Route } from './router.ts'
+import { SettingsPage } from './SettingsPage.tsx'
 
 const enc = encodeURIComponent
 
@@ -26,22 +28,44 @@ export function App() {
         {error && <div className="error">{error}</div>}
         {!conn ? null : route.view === 'job' ? (
           <JobPage conn={conn} connName={current?.name ?? conn} queue={route.queue} id={route.id} params={route.params} />
+        ) : route.view === 'settings' ? (
+          <SettingsPage key={conn} conn={conn} connName={current?.name ?? conn} section={route.section} />
         ) : route.view === 'queue' ? (
           <QueuePage key={route.queue} conn={conn} connName={current?.name ?? conn} queue={route.queue} params={route.params} />
         ) : (
           <HomePage conn={conn} connName={current?.name ?? conn} host={current?.host} params={route.params} />
         )}
       </main>
-      <CommandPalette conn={conn} currentQueue={route.view === 'home' ? (route.params.get('sel') ?? undefined) : route.queue} />
+      <CommandPalette conn={conn} currentQueue={route.view === 'home' ? (route.params.get('sel') ?? undefined) : route.view === 'settings' ? undefined : route.queue} />
     </div>
   )
 }
 
+/** Above this many queues the sidebar lists only the ones needing attention, plus pins. */
+const SIDEBAR_ALL = 20
+const SIDEBAR_ATTENTION = 6
+
 function Sidebar({ conn, current, connections, route }: { conn?: string; current?: ConnectionInfo; connections: ConnectionInfo[]; route: Route }) {
-  // Every queue (up to the API's page cap), worst first by the shared verdict; the server caches the list.
-  const { data } = usePolled<QueueListResponse>(conn ? `/c/${enc(conn)}/queues?sort=health&dir=asc&pageSize=100` : null, 10_000)
-  const queues = data?.queues ?? []
-  const openQueue = route.view === 'home' ? undefined : route.queue
+  const base = conn ? `/c/${enc(conn)}/queues?list=flat&sort=health&dir=asc` : null
+  // Up to 20 queues, worst first: all of them when that is every queue. The server caches the list.
+  const { data } = usePolled<QueueListResponse>(base && `${base}&pageSize=${SIDEBAR_ALL}`, 10_000)
+  const many = !!data && data.total > SIDEBAR_ALL
+  const { data: attention } = usePolled<QueueListResponse>(many && base ? `${base}&filter=attention&pageSize=${SIDEBAR_ATTENTION}` : null, 10_000)
+  const [pins] = usePins(conn)
+  const { data: pinned } = usePolled<QueueListResponse>(
+    many && base && pins.length ? `/c/${enc(conn!)}/queues?list=flat&pageSize=100&names=${enc(pins.map(enc).join(','))}` : null,
+    10_000
+  )
+  const openQueue = route.view === 'queue' || route.view === 'job' ? route.queue : undefined
+  const row = (q: QueueSummary) => (
+    <a key={q.name} className="queue" href={queueHref(conn!, q.name)} title={q.health.label} aria-current={q.name === openQueue ? 'page' : undefined}>
+      <Dot tone={verdictOf(q).tone ?? 'idle'} />
+      <span className="truncate">{q.name}</span>
+      {q.counts.failed > 0 && <span className="count alert">{formatCount(q.counts.failed)}</span>}
+    </a>
+  )
+  // Pinned queues in the order they were pinned; a pin whose queue is gone is skipped.
+  const pinnedRows = pinned ? pins.flatMap((n) => pinned.queues.find((q) => q.name === n) ?? []) : []
   return (
     <nav className="sidebar" aria-label="Main">
       <div className="side-top">
@@ -57,27 +81,51 @@ function Sidebar({ conn, current, connections, route }: { conn?: string; current
           <span className="count">{data ? formatCount(data.total) : ''}</span>
         </a>
       </div>
-      {conn && data && (
+      {conn && data && !many && (
         <div className="nav queue-list">
           <h2 className="nav-label">
             Queues
             {data.overall.attention > 0 && <span>{formatCount(data.overall.attention)} need{data.overall.attention === 1 ? 's' : ''} attention</span>}
           </h2>
-          {queues.map((q) => (
-            <a key={q.name} className="queue" href={queueHref(conn, q.name)} title={q.health.label} aria-current={q.name === openQueue ? 'page' : undefined}>
-              <Dot tone={verdictOf(q).tone ?? 'idle'} />
-              <span className="truncate">{q.name}</span>
-              {q.counts.failed > 0 && <span className="count alert">{formatCount(q.counts.failed)}</span>}
-            </a>
-          ))}
-          {data.total > queues.length && (
-            <button type="button" className="more" onClick={openPalette}>
-              {formatCount(data.total - queues.length)} more, search with ⌘K
-            </button>
+          {data.queues.map(row)}
+        </div>
+      )}
+      {conn && many && (
+        <div className="queue-list">
+          {attention && attention.total > 0 && (
+            <div className="nav">
+              <h2 className="nav-label">
+                Needs attention<span>{formatCount(attention.total)}</span>
+              </h2>
+              {attention.queues.map(row)}
+              {attention.total > attention.queues.length && (
+                <a className="more-link" href={homeHref(conn, { show: 'attention' })}>
+                  <ChevronRight size={14} aria-hidden="true" />
+                  {formatCount(attention.total - attention.queues.length)} more
+                </a>
+              )}
+            </div>
+          )}
+          {pinnedRows.length > 0 && (
+            <div className="nav">
+              <h2 className="nav-label">Pinned</h2>
+              {pinnedRows.map(row)}
+            </div>
           )}
         </div>
       )}
       <footer className="side-foot">
+        {conn && (
+          <a
+            className="icon-btn tip"
+            href={settingsHref(conn)}
+            aria-label="Settings"
+            data-tip="Settings"
+            aria-current={route.view === 'settings' ? 'page' : undefined}
+          >
+            <Settings size={15} aria-hidden="true" />
+          </a>
+        )}
         <ThemeToggle />
       </footer>
     </nav>

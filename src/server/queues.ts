@@ -27,7 +27,7 @@ import type {
 import { JOB_STATES, JOB_TABS } from '../shared/types.ts'
 import { SharedResults } from './cache.ts'
 import type { RedisPool } from './redis-pool.ts'
-import { ERROR_GROUPS, FILTER_JOBS, JOB_DETAIL, JOB_SUMMARIES, QUEUE_METRICS, SORT_JOBS } from './scripts.ts'
+import { ERROR_GROUPS, FILTER_JOBS, JOB_DETAIL, JOB_RUNS, JOB_SUMMARIES, QUEUE_METRICS, SORT_JOBS } from './scripts.ts'
 
 /** Hard limits that keep every request's memory bounded regardless of Redis size. */
 export const LIMITS = {
@@ -42,6 +42,8 @@ export const LIMITS = {
   errorSample: 500,
   /** Above this many jobs in a tab, custom sorts fall back to Redis order (sorting runs in a Lua script, which blocks Redis while it runs). */
   maxSortJobs: 10_000,
+  /** Event-stream entries read to time a job's earlier attempts (BullMQ trims the stream to about 10,000). */
+  maxEventScan: 20_000,
 }
 
 const LIST_STATES = new Set<JobState>(['waiting', 'active', 'paused'])
@@ -64,6 +66,7 @@ type ScriptClient = Redis & {
   bsFilter(prefix: string, name: string, data: string, ...ids: string[]): Promise<string[]>
   bsErrors(failedKey: string, prefix: string, sample: number): Promise<unknown[]>
   bsSort(prefix: string, ...args: Array<string | number>): Promise<string[] | number[]>
+  bsRuns(eventsKey: string, jobId: string, start: string, end: string, maxScan: number): Promise<number[]>
 }
 
 const withScripts = new WeakSet<Redis>()
@@ -75,6 +78,7 @@ function scripts(client: Redis): ScriptClient {
     client.defineCommand('bsMetrics', { numberOfKeys: 4, lua: QUEUE_METRICS })
     client.defineCommand('bsErrors', { numberOfKeys: 2, lua: ERROR_GROUPS })
     client.defineCommand('bsSort', { numberOfKeys: 1, lua: SORT_JOBS })
+    client.defineCommand('bsRuns', { numberOfKeys: 1, lua: JOB_RUNS })
     withScripts.add(client)
   }
   return client as ScriptClient
@@ -95,15 +99,13 @@ export class QueueService {
   private readonly queueNames = new SharedResults<{ names: string[]; truncated: boolean }>({ max: 64, ttlMs: 10_000 })
   private readonly counts = new SharedResults<QueueSummary[]>({ max: 64, ttlMs: 2_000 })
   private readonly clients = new SharedResults<string | null>({ max: 64, ttlMs: 5_000 })
-  // 24-hour totals read up to 1,440 points per queue, so they are refreshed once a minute.
-  private readonly dayTotals = new SharedResults<Map<string, { completed: number; failed: number }>>({ max: 64, ttlMs: 60_000 })
 
   constructor(pool: RedisPool) {
     this.pool = pool
   }
 
   cacheSizes(): Record<string, number> {
-    return { queueNames: this.queueNames.size, counts: this.counts.size, clientLists: this.clients.size, dayTotals: this.dayTotals.size }
+    return { queueNames: this.queueNames.size, counts: this.counts.size, clientLists: this.clients.size }
   }
 
   private prefix(connectionId: string): string {
@@ -194,32 +196,20 @@ export class QueueService {
     })
   }
 
-  private dayFor(connectionId: string, names: string[]) {
-    return this.dayTotals.run(connectionId, async () => {
-      const results = await this.metrics(connectionId, names, false, true)
-      const map = new Map<string, { completed: number; failed: number }>()
-      names.forEach((name, i) => {
-        const day = results[i]?.day
-        if (day) map.set(name, day)
-      })
-      return map
-    })
-  }
-
   /** Counts, paused flag, worker count, metrics and health for every queue. */
   private async overview(connectionId: string, names: string[]): Promise<QueueSummary[]> {
-    const [base, metrics, workers, day] = await Promise.all([
+    const [base, metrics, workers] = await Promise.all([
       this.summaries(connectionId, names),
       this.metrics(connectionId, names, true),
       this.workerCounts(connectionId),
-      this.dayFor(connectionId, names),
     ])
     return base.map((queue, i) => {
       const withStats = {
         ...queue,
         workers: workers ? (workers.get(queue.name) ?? 0) : null,
         recent: metrics[i]?.recent ?? null,
-        day: day.get(queue.name) ?? null,
+        // 24-hour totals read up to 1,440 points per queue, so only the single-queue view has them.
+        day: null,
       }
       return { ...withStats, health: healthOf(withStats), spark: metrics[i]?.spark }
     })
@@ -585,6 +575,11 @@ export class QueueService {
         backoff = describeBackoff(o.backoff)
       } catch {}
     }
+    const attempts = attemptsOf(state, Number(atm) || 0, traces, optional(3), Number(processedOn) || undefined, Number(finishedOn) || undefined)
+    if (attempts.some((a) => a.outcome !== 'pending' && !a.startedAt)) {
+      const runs = await scripts(redis).bsRuns(`${base}events`, id, String(Number(timestamp) || 0), finishedOn ? String(Number(finishedOn) + 1) : '+', LIMITS.maxEventScan)
+      addRunTimes(attempts, runs)
+    }
     const parentParts = parentKey ? parentKey.split(':') : []
     const parentId = parentParts.pop()
     const parentQueue = parentParts.pop()
@@ -604,7 +599,7 @@ export class QueueService {
       data: at(0),
       opts,
       returnvalue: optional(2),
-      attempts: attemptsOf(state, Number(atm) || 0, traces, optional(3), Number(processedOn) || undefined, Number(finishedOn) || undefined),
+      attempts,
       parent: parentId && parentQueue ? { queue: parentQueue, id: parentId } : undefined,
       logCount: Number(row[19]),
     }
@@ -662,6 +657,25 @@ export class QueueService {
   forgetQueues(connectionId: string) {
     this.queueNames.invalidate(connectionId)
     this.counts.invalidate(connectionId)
+  }
+}
+
+/**
+ * Fills in start and finish times of attempts the job hash has none for, from the job's runs
+ * in the event stream. Runs line up with the newest attempts that ran, since BullMQ trims the
+ * oldest events first. When the stream starts after the job was added, the oldest runs may
+ * be gone; those attempts keep no times and say so.
+ */
+function addRunTimes(attempts: JobAttempt[], result: number[]) {
+  const [, ...flat] = result.map(Number)
+  const runs: Array<[number, number]> = []
+  for (let i = 0; i + 1 < flat.length; i += 2) runs.push([flat[i], flat[i + 1]])
+  const ran = attempts.filter((a) => a.outcome !== 'pending')
+  for (let i = 1; i <= Math.min(runs.length, ran.length); i++) {
+    const attempt = ran[ran.length - i]
+    const [start, end] = runs[runs.length - i]
+    attempt.startedAt ??= start
+    if (end) attempt.finishedAt ??= end
   }
 }
 
@@ -748,7 +762,7 @@ const QUEUE_SORT_VALUE: Record<QueueSort, (q: QueueSummary) => number | string |
   health: (q) => HEALTH_RANK[q.health.tone],
   waiting: (q) => q.counts.waiting + q.counts.prioritized,
   active: (q) => q.counts.active,
-  completed: (q) => q.day?.completed ?? null,
+  completed: (q) => q.counts.completed,
   failed: (q) => q.counts.failed,
   workers: (q) => q.workers,
   throughput: (q) => (q.recent ? q.recent.completed + q.recent.failed : null),

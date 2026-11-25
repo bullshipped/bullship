@@ -86,6 +86,53 @@ return out
 `
 
 /**
+ * Finds one job's runs in the queue's event stream, so earlier attempts get times too (the job
+ * hash only keeps the latest attempt's processedOn/finishedOn). KEYS[1] events stream,
+ * ARGV[1] job id, ARGV[2] start id, ARGV[3] end id, ARGV[4] max entries to read.
+ * Returns [streamFirstMs, runStart, runEnd, runStart, runEnd, ...] in order; only this job's
+ * entries leave Redis. A run ends on completed, failed or delayed (a retry); a run that ended
+ * any other way (stalled, moved back to wait) does not count as an attempt and is dropped.
+ * runEnd is 0 for a run still going. streamFirstMs is 0 for an empty stream.
+ */
+export const JOB_RUNS = `
+local job, cursor, stop, budget = ARGV[1], ARGV[2], ARGV[3], tonumber(ARGV[4])
+local first = redis.call('XRANGE', KEYS[1], '-', '+', 'COUNT', 1)
+local out = {0}
+if #first > 0 then out[1] = tonumber(string.match(first[1][1], '^(%d+)')) end
+local open = nil
+while budget > 0 do
+  local entries = redis.call('XRANGE', KEYS[1], cursor, stop, 'COUNT', math.min(500, budget))
+  if #entries == 0 then break end
+  budget = budget - #entries
+  for _, e in ipairs(entries) do
+    local f = e[2]
+    local event, id = nil, nil
+    for i = 1, #f, 2 do
+      if f[i] == 'event' then event = f[i + 1] elseif f[i] == 'jobId' then id = f[i + 1] end
+    end
+    if id == job then
+      local at = tonumber(string.match(e[1], '^(%d+)'))
+      if event == 'active' then
+        open = at
+      elseif open and (event == 'completed' or event == 'failed' or event == 'delayed') then
+        out[#out + 1] = open
+        out[#out + 1] = at
+        open = nil
+      elseif open and event ~= 'progress' then
+        open = nil
+      end
+    end
+  end
+  cursor = '(' .. entries[#entries][1]
+end
+if open then
+  out[#out + 1] = open
+  out[#out + 1] = 0
+end
+return out
+`
+
+/**
  * Filters job ids by name and/or a plain-text match inside data, in Redis.
  * KEYS[1] queue key prefix, ARGV[1] name needle (lowercase, '' = any), ARGV[2] data needle
  * ('' = any), ARGV[3..] ids. Returns the matching ids.

@@ -20,7 +20,7 @@ const FIRST_DIR: Record<QueueSort, SortDir> = {
   throughput: 'desc',
 }
 const COMPLETED_HELP =
-  'Jobs completed in the last 24 hours, from BullMQ worker metrics. Redis itself keeps only the newest completed jobs (removeOnComplete), so its count is shown in the inspector as \u201ckept\u201d.'
+  'Completed jobs Redis still keeps. BullMQ deletes older ones past each job\u2019s removeOnComplete, so this is not a total. The inspector shows completions in the last 24 hours.'
 
 /**
  * Home: every queue in one dense table, unhealthy first, with an inspector beside it.
@@ -105,7 +105,7 @@ export function HomePage({ conn, connName, host, params }: { conn: string; connN
                 ['health', 'Status'],
                 ['waiting', 'Waiting', true],
                 ['active', 'Active', true],
-                ['completed', 'Done 24 h', true, COMPLETED_HELP],
+                ['completed', 'Completed, kept', true, COMPLETED_HELP],
                 ['failed', 'Failed', true, 'Failed jobs kept in Redis'],
                 ['workers', 'Workers', true],
                 ['throughput', 'Last 30 min', false, 'Jobs finished per minute in the last 30 minutes'],
@@ -156,7 +156,7 @@ export function HomePage({ conn, connName, host, params }: { conn: string; connN
                 </span>
                 <Num n={waiting} />
                 <Num n={q.counts.active} />
-                {q.day ? <Num n={q.day.completed} /> : <span className="num zero" title="No worker metrics for this queue">—</span>}
+                <Num n={q.counts.completed} />
                 <Num n={q.counts.failed} danger={q.counts.failed > 0} />
                 {q.workers === null ? <span className="num zero" title="This Redis server does not allow CLIENT LIST">—</span> : <Num n={q.workers} danger={q.workers === 0 && waiting > 0} />}
                 <Sparkline spark={q.spark} />
@@ -169,7 +169,7 @@ export function HomePage({ conn, connName, host, params }: { conn: string; connN
         </div>
         {pages > 1 && <Pager page={page} pages={pages} setPage={(p) => set({ page: p === 1 ? undefined : p }, false)} />}
         <p className="caption hint">
-          Click a column to sort. Done 24 h counts completions from worker metrics; Redis keeps fewer completed jobs (removeOnComplete). <kbd>j</kbd> <kbd>k</kbd> move between queues, <kbd>Enter</kbd> opens one.
+          Click a column to sort. Completed, kept counts the completed jobs Redis still holds, which removeOnComplete caps; Done 24 h in the inspector counts every completion. <kbd>j</kbd> <kbd>k</kbd> move between queues, <kbd>Enter</kbd> opens one.
         </p>
       </div>
     </Frame>
@@ -374,7 +374,7 @@ function Inspector({ conn, summary }: { conn: string; summary: QueueSummary }) {
           <InspStat label="Delayed" value={formatCount(q.counts.delayed)} />
           <InspStat label="Workers" value={q.workers === null ? '—' : formatCount(q.workers)} title={q.workers === null ? 'This Redis server does not allow CLIENT LIST' : undefined} />
           <InspStat label="Rate" value={rate === null ? '—' : <>{formatCount(rate)}<span className="unit">/min</span></>} title="Finished jobs per minute, last 30 min" />
-          <InspStat label="Completed" value={formatCount(q.counts.completed)} title="Completed jobs Redis still keeps; BullMQ deletes older ones per removeOnComplete" />
+          <InspStat label="Completed, kept" value={formatCount(q.counts.completed)} title="Completed jobs Redis still keeps; BullMQ deletes older ones per removeOnComplete" />
           <InspStat label="Done 24 h" value={q.day ? formatCount(q.day.completed) : '—'} title="Completions in the last 24 hours, from BullMQ worker metrics" />
         </dl>
       </section>

@@ -335,8 +335,15 @@ export function JobPage({ conn, connName, queue, id, params }: { conn: string; c
                         <Dot tone={TONE[a.outcome]} />
                         Attempt {a.n}
                       </span>
-                      <span className="caption">
-                        {a.startedAt ? clock(a.startedAt) : a.outcome === 'pending' ? 'not started' : 'no timing kept'}
+                      <span
+                        className="caption"
+                        title={
+                          a.startedAt || a.outcome === 'pending'
+                            ? undefined
+                            : 'BullMQ keeps times only for the latest attempt. Earlier ones come from the queue\u2019s event stream, which BullMQ trims to about 10,000 events, so this attempt\u2019s have been dropped.'
+                        }
+                      >
+                        {a.startedAt ? clock(a.startedAt) : a.outcome === 'pending' ? 'not started' : 'time no longer kept'}
                         {a.startedAt && a.finishedAt ? `, ${duration(a.finishedAt - a.startedAt)}` : a.outcome === 'active' ? ', running' : ''}
                       </span>
                     </button>

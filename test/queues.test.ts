@@ -177,6 +177,33 @@ describe('job attempts', () => {
     assert.equal(detail.backoff, 'exponential backoff, 2 s base')
     assert.deepEqual(detail.parent, { queue: 'users.onboard', id: '9921' })
   })
+
+  test('earlier attempts get their times from the event stream; stalled runs and other jobs are skipped', async () => {
+    const t0 = Date.now() - 60_000
+    const events = `${prefix}:timed:events`
+    const ev = (ms: number, event: string, jobId: string) => redis.xadd(events, `${ms}-0`, 'event', event, 'jobId', jobId)
+    await ev(t0, 'added', '5')
+    await ev(t0 + 1_000, 'active', '5') // stalled: back to waiting, not an attempt
+    await ev(t0 + 2_000, 'waiting', '5')
+    await ev(t0 + 3_000, 'active', '5') // attempt 1
+    await ev(t0 + 3_500, 'active', '6') // another job
+    await ev(t0 + 4_000, 'delayed', '5')
+    await ev(t0 + 5_000, 'failed', '6')
+    await ev(t0 + 9_000, 'active', '5') // attempt 2
+    await ev(t0 + 9_250, 'delayed', '5')
+    await ev(t0 + 20_000, 'active', '5') // attempt 3, also on the job hash
+    await ev(t0 + 20_100, 'failed', '5')
+    await failedJob('timed', '5', { atm: '3', timestamp: String(t0), processedOn: String(t0 + 20_000), finishedOn: String(t0 + 20_100) }, t0 + 20_100)
+    const detail = await service.jobDetail('t', 'timed', '5')
+    assert.deepEqual(
+      detail.attempts.map((a) => [a.n, a.startedAt && a.startedAt - t0, a.finishedAt && a.finishedAt - t0]),
+      [
+        [1, 3_000, 4_000],
+        [2, 9_000, 9_250],
+        [3, 20_000, 20_100],
+      ]
+    )
+  })
 })
 
 describe('workers and writes', () => {

@@ -57,7 +57,7 @@ export interface QueueSummary {
   workers: number | null
   /** Completed and failed jobs in the last 30 minutes, from BullMQ worker metrics. */
   recent: { completed: number; failed: number } | null
-  /** Completed and failed jobs in the last 24 hours, from BullMQ worker metrics. */
+  /** Completed and failed jobs in the last 24 hours, from BullMQ worker metrics. Single-queue view only; null in the queue list. */
   day: { completed: number; failed: number } | null
   health: QueueHealth
   /** Per-minute completed and failed counts for the last 30 minutes, oldest first. Page rows only. */
@@ -164,7 +164,7 @@ export interface JobAttempt {
   reason?: TextField
   /** The stack trace BullMQ stored for this attempt, if it kept one (see stackTraceLimit). */
   trace?: TextField
-  /** BullMQ records times only for the latest attempt. */
+  /** From the job for the latest attempt; earlier ones from the event stream while it still has them. */
   startedAt?: number
   finishedAt?: number
 }

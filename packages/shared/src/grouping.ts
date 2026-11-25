@@ -16,6 +16,15 @@ export interface GroupingSettings {
 
 export const DEFAULT_GROUPING: GroupingSettings = { on: true, sep: '.', depth: 1 }
 
+/** Validates grouping settings from a request body or saved file; throws an Error saying what is wrong. */
+export function parseGrouping(input: unknown): GroupingSettings {
+  const o = (input ?? {}) as Record<string, unknown>
+  if (typeof o.on !== 'boolean') throw new Error('grouping.on must be true or false')
+  if (!(GROUP_SEPS as readonly unknown[]).includes(o.sep)) throw new Error(`grouping.sep must be one of ${GROUP_SEPS.join(' ')}`)
+  if (o.depth !== 1 && o.depth !== 2) throw new Error('grouping.depth must be 1 or 2')
+  return { on: o.on, sep: o.sep as GroupSep, depth: o.depth }
+}
+
 /** The URL and sessionStorage token for the Other group, which has no key of its own. */
 export const OTHER_GROUP = '~other'
 

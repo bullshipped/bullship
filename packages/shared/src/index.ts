@@ -42,6 +42,8 @@ export interface ConnectionInfo {
   host: string
   /** "env" connections come from environment variables and cannot be removed in the app. */
   source: 'env' | 'saved'
+  /** How the Queues page groups this connection's queues. Env connections set it with BULLSHIP_…_GROUP_SEP/_GROUP_DEPTH. */
+  grouping: GroupingSettings
   state: string
   lastError?: string
 }
@@ -56,6 +58,7 @@ export interface NewConnection {
   name: string
   url: string
   prefix?: string
+  grouping?: GroupingSettings
 }
 
 export type HealthTone = 'danger' | 'warning' | 'paused' | 'success'

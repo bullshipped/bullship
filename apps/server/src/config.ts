@@ -1,11 +1,14 @@
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { parseGrouping, type GroupingSettings } from '@bullship/shared'
 
 export interface ConnectionConfig {
   id: string
   name: string
   url: string
   prefix: string
+  /** How the Queues page groups this connection's queues; the default when unset. */
+  grouping?: GroupingSettings
 }
 
 export interface Config {
@@ -27,20 +30,23 @@ const URL_VAR = /^BULLSHIP_REDIS_URL_([A-Z0-9_]+)$/
  * Connections come from the environment:
  *   BULLSHIP_REDIS_URL_<NAME>=redis://host:6379
  *   BULLSHIP_REDIS_URL_<NAME>_PREFIX=bull   (optional, default "bull")
- * REDIS_URL alone gives one connection named "default". With neither, Bullship starts with no
+ *   BULLSHIP_REDIS_URL_<NAME>_GROUP_SEP=.   (optional: . : - _ / or off; groups queues by name)
+ *   BULLSHIP_REDIS_URL_<NAME>_GROUP_DEPTH=1 (optional: 1 or 2 parts of the name)
+ * REDIS_URL alone gives one connection named "default", with BULLSHIP_PREFIX and BULLSHIP_GROUP_SEP/_DEPTH. With neither, Bullship starts with no
  * connections and the app asks for one.
  */
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const connections: ConnectionConfig[] = []
   for (const [key, value] of Object.entries(env)) {
     const match = URL_VAR.exec(key)
-    if (!match || !value || key.endsWith('_PREFIX')) continue
+    if (!match || !value || /_(PREFIX|GROUP_SEP|GROUP_DEPTH)$/.test(key)) continue
     const name = match[1]
     connections.push({
       id: name.toLowerCase().replace(/_/g, '-'),
       name: name.charAt(0) + name.slice(1).toLowerCase().replace(/_/g, ' '),
       url: value,
       prefix: env[`${key}_PREFIX`] || 'bull',
+      grouping: envGrouping(env, key),
     })
   }
   if (connections.length === 0 && env.REDIS_URL) {
@@ -49,6 +55,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       name: 'Default',
       url: env.REDIS_URL,
       prefix: env.BULLSHIP_PREFIX || 'bull',
+      grouping: envGrouping(env, 'BULLSHIP'),
     })
   }
   connections.sort((a, b) => a.name.localeCompare(b.name))
@@ -59,5 +66,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     dataDir: env.BULLSHIP_DATA_DIR || join(homedir(), '.bullship'),
     secretKey: env.BULLSHIP_SECRET_KEY || undefined,
     connectionsEditable: env.BULLSHIP_CONNECTIONS_EDITABLE !== 'false',
+  }
+}
+
+/** <base>_GROUP_SEP and <base>_GROUP_DEPTH, or undefined when neither is set. A bad value stops startup. */
+function envGrouping(env: NodeJS.ProcessEnv, base: string): GroupingSettings | undefined {
+  const sep = env[`${base}_GROUP_SEP`]
+  const depth = env[`${base}_GROUP_DEPTH`]
+  if (!sep && !depth) return undefined
+  const off = sep === 'off'
+  try {
+    return parseGrouping({ on: !off, sep: off || !sep ? '.' : sep, depth: depth ? Number(depth) : 1 })
+  } catch (e) {
+    throw new Error(`${base}_GROUP_SEP/_GROUP_DEPTH: ${(e as Error).message}`)
   }
 }

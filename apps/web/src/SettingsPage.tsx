@@ -10,7 +10,7 @@ const enc = encodeURIComponent
 const SECTIONS = [{ id: 'grouping', label: 'Queue grouping' }]
 const CHIPS = 14
 
-export function SettingsPage({ conn, connName, section }: { conn: string; connName: string; section: string }) {
+export function SettingsPage({ conn, connName, section, locked }: { conn: string; connName: string; section: string; locked?: string }) {
   const current = SECTIONS.find((s) => s.id === section) ?? SECTIONS[0]
   return (
     <Frame crumbs={[<a key="c" href={homeHref(conn)}>{connName}</a>, <span key="s" className="here">Settings</span>]}>
@@ -24,14 +24,15 @@ export function SettingsPage({ conn, connName, section }: { conn: string; connNa
               </a>
             ))}
           </nav>
-          <GroupingSection conn={conn} connName={connName} />
+          <GroupingSection conn={conn} connName={connName} locked={locked} />
         </div>
       </div>
     </Frame>
   )
 }
 
-function GroupingSection({ conn, connName }: { conn: string; connName: string }) {
+/** Grouping is part of the connection's config; `locked` says why it can't be changed here. */
+function GroupingSection({ conn, connName, locked }: { conn: string; connName: string; locked?: string }) {
   const { data: saved, reload } = usePolled<GroupingSettings>(`/c/${enc(conn)}/settings/grouping`)
   const { data: names } = usePolled<{ names: string[]; truncated: boolean }>(`/c/${enc(conn)}/queue-names`)
   const [draft, setDraft] = useState<GroupingSettings>()
@@ -91,7 +92,7 @@ function GroupingSection({ conn, connName }: { conn: string; connName: string })
             <div className="setting-label" id="grp-on">Group queues</div>
             <div className="setting-help">Off shows one flat list.</div>
           </div>
-          <button type="button" role="switch" className="switch" aria-checked={g?.on ?? false} aria-labelledby="grp-on" disabled={!g} onClick={() => set({ on: !g!.on })}>
+          <button type="button" role="switch" className="switch" aria-checked={g?.on ?? false} aria-labelledby="grp-on" disabled={!g || !!locked} onClick={() => set({ on: !g!.on })}>
             <span />
           </button>
         </div>
@@ -102,7 +103,7 @@ function GroupingSection({ conn, connName }: { conn: string; connName: string })
           </div>
           <div className="seg mono" role="group" aria-labelledby="grp-sep">
             {GROUP_SEPS.map((sep) => (
-              <button key={sep} type="button" aria-pressed={g?.sep === sep} aria-label={SEP_NAME[sep]} disabled={!g?.on} onClick={() => set({ sep })}>
+              <button key={sep} type="button" aria-pressed={g?.sep === sep} aria-label={SEP_NAME[sep]} disabled={!g?.on || !!locked} onClick={() => set({ sep })}>
                 {sep}
               </button>
             ))}
@@ -116,10 +117,10 @@ function GroupingSection({ conn, connName }: { conn: string; connName: string })
             </div>
           </div>
           <div className="seg" role="group" aria-labelledby="grp-depth">
-            <button type="button" aria-pressed={g?.depth === 1} disabled={!g?.on} onClick={() => set({ depth: 1 })}>
+            <button type="button" aria-pressed={g?.depth === 1} disabled={!g?.on || !!locked} onClick={() => set({ depth: 1 })}>
               First part
             </button>
-            <button type="button" aria-pressed={g?.depth === 2} disabled={!g?.on} onClick={() => set({ depth: 2 })}>
+            <button type="button" aria-pressed={g?.depth === 2} disabled={!g?.on || !!locked} onClick={() => set({ depth: 2 })}>
               First two parts
             </button>
           </div>
@@ -127,10 +128,14 @@ function GroupingSection({ conn, connName }: { conn: string; connName: string })
         {g && names && <Preview g={g} names={names.names} />}
       </div>
       <footer className="settings-foot">
-        <span className="caption">{error ? <span className="danger-text">{error}</span> : 'Queues that don\u2019t contain the separator, and groups of one, go in Other.'}</span>
-        <button type="button" className="primary" disabled={!changed || busy} onClick={save}>
-          Save
-        </button>
+        <span className="caption">
+          {error ? <span className="danger-text">{error}</span> : (locked ?? 'Queues that don\u2019t contain the separator, and groups of one, go in Other.')}
+        </span>
+        {!locked && (
+          <button type="button" className="primary" disabled={!changed || busy} onClick={save}>
+            Save
+          </button>
+        )}
       </footer>
       {toast && (
         <div className="toast" role="status">

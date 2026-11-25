@@ -29,7 +29,19 @@ export function App() {
         {!conn ? null : route.view === 'job' ? (
           <JobPage conn={conn} connName={current?.name ?? conn} queue={route.queue} id={route.id} params={route.params} />
         ) : route.view === 'settings' ? (
-          <SettingsPage key={conn} conn={conn} connName={current?.name ?? conn} section={route.section} />
+          <SettingsPage
+            key={conn}
+            conn={conn}
+            connName={current?.name ?? conn}
+            section={route.section}
+            locked={
+              current?.source === 'env'
+                ? 'This connection comes from environment variables, so its grouping does too: set BULLSHIP_REDIS_URL_<NAME>_GROUP_SEP and _GROUP_DEPTH (BULLSHIP_GROUP_SEP for REDIS_URL).'
+                : connectionList && !connectionList.editable
+                  ? 'Connections are locked to environment variables (BULLSHIP_CONNECTIONS_EDITABLE=false).'
+                  : undefined
+            }
+          />
         ) : route.view === 'queue' ? (
           <QueuePage key={route.queue} conn={conn} connName={current?.name ?? conn} queue={route.queue} params={route.params} />
         ) : (

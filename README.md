@@ -72,6 +72,8 @@ All settings are environment variables:
 | `BULLSHIP_PREFIX` | `bull` | BullMQ key prefix for `REDIS_URL` |
 | `BULLSHIP_REDIS_URL_<NAME>` | | A connection named `<NAME>`; repeat for several Redis |
 | `BULLSHIP_REDIS_URL_<NAME>_PREFIX` | `bull` | BullMQ key prefix for that connection |
+| `BULLSHIP_REDIS_URL_<NAME>_GROUP_SEP` | `.` | How the Queues page groups that connection's queues: `.` `:` `-` `_` `/`, or `off` (`BULLSHIP_GROUP_SEP` for `REDIS_URL`) |
+| `BULLSHIP_REDIS_URL_<NAME>_GROUP_DEPTH` | `1` | Group by the first 1 or 2 parts of the name (`BULLSHIP_GROUP_DEPTH` for `REDIS_URL`) |
 | `BULLSHIP_DATA_DIR` | `~/.bullship` (`/data` in the image) | Where connections added in the app are saved |
 | `BULLSHIP_SECRET_KEY` | | Encrypts the saved connection URLs |
 | `BULLSHIP_CONNECTIONS_EDITABLE` | `true` | `false` stops the app from adding or removing connections |

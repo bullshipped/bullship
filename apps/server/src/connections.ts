@@ -2,7 +2,7 @@ import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'node:
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Redis } from 'ioredis'
-import type { ConnectionInfo, NewConnection } from '@bullship/shared'
+import { DEFAULT_GROUPING, parseGrouping, type ConnectionInfo, type GroupingSettings, type NewConnection } from '@bullship/shared'
 import type { ConnectionConfig } from './config.ts'
 import { redact, type RedisPool } from './redis-pool.ts'
 
@@ -21,6 +21,7 @@ interface SavedEntry {
   prefix: string
   url?: string
   encryptedUrl?: string
+  grouping?: GroupingSettings
 }
 
 /**
@@ -60,8 +61,29 @@ export class ConnectionStore {
       prefix: c.prefix,
       host: hostOf(c.url),
       source: this.env.includes(c) ? 'env' : 'saved',
+      grouping: this.grouping(c.id),
       ...this.pool.status(c.id),
     }
+  }
+
+  /** How the Queues page groups a connection's queues. */
+  grouping(id: string): GroupingSettings {
+    return { ...DEFAULT_GROUPING, ...this.list().find((c) => c.id === id)?.grouping }
+  }
+
+  /** Saves a saved connection's grouping; env connections set theirs with environment variables. */
+  setGrouping(id: string, input: unknown): GroupingSettings {
+    this.assertEditable()
+    const config = this.saved.find((c) => c.id === id)
+    if (!config) {
+      if (this.env.some((c) => c.id === id)) {
+        throw new ConnectionInputError('This connection is set by environment variables; set its grouping with BULLSHIP_REDIS_URL_<NAME>_GROUP_SEP and _GROUP_DEPTH')
+      }
+      throw new ConnectionInputError(`Unknown connection: ${id}`, 404)
+    }
+    config.grouping = groupingInput(input)
+    this.save()
+    return config.grouping
   }
 
   /** Checks that the Redis answers, then saves the connection. */
@@ -83,7 +105,7 @@ export class ConnectionStore {
     if (parsed.protocol !== 'redis:' && parsed.protocol !== 'rediss:') throw new ConnectionInputError('The URL must start with redis:// or rediss://')
     if (/\s/.test(prefix) || prefix.length > 64) throw new ConnectionInputError('The prefix cannot contain spaces')
     await ping(url)
-    const config = { id, name, url, prefix }
+    const config: ConnectionConfig = { id, name, url, prefix, ...(input.grouping !== undefined && { grouping: groupingInput(input.grouping) }) }
     this.saved.push(config)
     this.save()
     this.pool.add(config)
@@ -120,7 +142,8 @@ export class ConnectionStore {
           continue
         }
       } else plain++
-      const config = { id: entry.id, name: entry.name, prefix: entry.prefix, url: url! }
+      const grouping = savedGrouping(entry)
+      const config: ConnectionConfig = { id: entry.id, name: entry.name, prefix: entry.prefix, url: url!, ...(grouping && { grouping }) }
       this.saved.push(config)
       this.pool.add(config)
     }
@@ -130,13 +153,32 @@ export class ConnectionStore {
   }
 
   private save() {
-    const entries: SavedEntry[] = this.saved.map(({ id, name, prefix, url }) =>
-      this.key ? { id, name, prefix, encryptedUrl: encrypt(url, this.key) } : { id, name, prefix, url }
+    const entries: SavedEntry[] = this.saved.map(({ id, name, prefix, url, grouping }) =>
+      this.key ? { id, name, prefix, encryptedUrl: encrypt(url, this.key), grouping } : { id, name, prefix, url, grouping }
     )
     mkdirSync(this.dataDir, { recursive: true, mode: 0o700 })
     const tmp = `${this.file}.${process.pid}.tmp`
     writeFileSync(tmp, `${JSON.stringify({ version: 1, connections: entries }, null, 2)}\n`, { mode: 0o600 })
     renameSync(tmp, this.file)
+  }
+}
+
+function groupingInput(input: unknown): GroupingSettings {
+  try {
+    return parseGrouping(input)
+  } catch (e) {
+    throw new ConnectionInputError((e as Error).message)
+  }
+}
+
+/** A saved entry's grouping; a hand-edited bad value falls back to the default instead of dropping the connection. */
+function savedGrouping(entry: SavedEntry): GroupingSettings | undefined {
+  if (entry.grouping === undefined) return undefined
+  try {
+    return parseGrouping(entry.grouping)
+  } catch (e) {
+    console.error(`Saved connection "${entry.name}" has invalid grouping (${(e as Error).message}); using the default.`)
+    return undefined
   }
 }
 

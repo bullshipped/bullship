@@ -47,6 +47,7 @@ import {
   QUEUE_FILTER_MATCH,
   assignGroups,
   groupQueues,
+  sortQueues,
   verdictOf,
   type GroupingSettings,
 } from '@bullship/shared'
@@ -1676,43 +1677,6 @@ export interface JobFilter {
   dmin?: number
   err?: string
   data?: string
-}
-
-const QUEUE_SORT_VALUE: Record<QueueSort, (q: QueueSummary) => number | string | null> = {
-  name: (q) => q.name,
-  health: (q) => verdictOf(q).rank,
-  waiting: (q) => q.counts.waiting + q.counts.prioritized,
-  active: (q) => q.counts.active,
-  completed: (q) => q.counts.completed,
-  failed: (q) => q.counts.failed,
-  workers: (q) => q.workers,
-  throughput: (q) => (q.recent ? q.recent.completed + q.recent.failed : null),
-}
-
-/**
- * Sorts queues by one column. Unknown values (no worker metrics, CLIENT LIST refused) go last
- * in both directions. Ties under health fall back to most failures, then most waiting; all
- * other ties to the name.
- */
-export function sortQueues(queues: QueueSummary[], sort: QueueSort, dir: SortDir): QueueSummary[] {
-  const value = QUEUE_SORT_VALUE[sort]
-  const sign = dir === 'desc' ? -1 : 1
-  return [...queues].sort((a, b) => {
-    const x = value(a)
-    const y = value(b)
-    if (x === null || y === null) {
-      if (x !== y) return x === null ? 1 : -1
-    } else if (x !== y) {
-      return sign * (typeof x === 'string' ? x.localeCompare(String(y)) : x - (y as number))
-    }
-    if (sort === 'health') {
-      const tie =
-        (b.recent?.failed ?? b.counts.failed) - (a.recent?.failed ?? a.counts.failed) ||
-        b.counts.waiting - a.counts.waiting
-      if (tie) return tie
-    }
-    return a.name.localeCompare(b.name)
-  })
 }
 
 /**

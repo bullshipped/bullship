@@ -990,3 +990,6 @@ a.fl-name:hover { text-decoration: underline; }
 .fl-tree > .faint { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .fl-tree .fl-parent-tag { flex: none; }
 .fl-lane > span.fl-tag { z-index: 3; padding: 0 4px; border-radius: 4px; background: var(--panel); line-height: 16px; }
+
+/* While a new view loads, the previous rows stay, dimmed after a moment, so nothing jumps. */
+table[aria-busy='true'] tbody { opacity: 0.55; transition: opacity 0.15s 0.2s; }

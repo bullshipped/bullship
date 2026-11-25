@@ -10,7 +10,7 @@ import type {
   SortDir,
 } from '@bullship/shared'
 import { QUEUE_FILTERS, QUEUE_SORTS } from '@bullship/shared'
-import { OTHER_GROUP, QUEUE_FILTER_MATCH, groupQueues, verdictOf, type QueueGroup } from '@bullship/shared'
+import { OTHER_GROUP, QUEUE_FILTER_MATCH, groupQueues, sortQueues, verdictOf, type QueueGroup } from '@bullship/shared'
 import { formatCount, post, usePolled } from './api.ts'
 import { Dot, Frame, Pager, Skeleton, SortHeader, Sparkline, StepChart, useConfirm } from './components.tsx'
 import { verdict } from './QueueHealth.tsx'
@@ -77,12 +77,14 @@ export function HomePage({
   const groupQuery = `&list=${listParam ?? 'auto'}&flip=${encList(groupState.flip)}&more=${encList(groupState.more)}`
   const { data, error } = usePolled<QueueListResponse>(
     local
-      ? `/c/${enc(conn)}/queues?pageSize=${PAGE_SIZE}&sort=${sort}&dir=${dir}&list=flat`
+      ? `/c/${enc(conn)}/queues?pageSize=${PAGE_SIZE}&list=flat`
       : `/c/${enc(conn)}/queues?page=${page}&pageSize=${PAGE_SIZE}&sort=${sort}&dir=${dir}&filter=${show}&search=${enc(search)}${groupQuery}`,
     3_000
   )
   if (data && (local || !search)) fleet.current = local ? data.total : data.filterCounts.all
-  const view = local && data ? filterLocally(data, show, search) : data
+  // Sorting a fleet that fits on one page happens here too, so it is instant and keeps the URL fixed.
+  const view =
+    local && data ? filterLocally({ ...data, queues: sortQueues(data.queues, sort, dir) }, show, search) : data
   const grouped = !view
     ? false
     : local

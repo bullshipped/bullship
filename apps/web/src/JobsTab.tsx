@@ -56,6 +56,45 @@ const FIRST_DIR: Record<JobSort, SortDir> = {
   priority: 'desc',
   error: 'asc',
 }
+/** The order SORT_JOBS gives in Redis: missing values last either way, then the id. */
+function sortJobs(rows: JobSummary[], sort: JobSort, dir: SortDir): JobSummary[] {
+  const value = (j: JobSummary): number | string | undefined => {
+    switch (sort) {
+      case 'id':
+        return /^-?\d+(\.\d+)?$/.test(j.id) ? Number(j.id) : j.id
+      case 'name':
+        return j.name.toLowerCase()
+      case 'state':
+        return j.state
+      case 'error':
+        return j.state === 'failed' ? j.failedReason : undefined
+      case 'duration':
+        return j.processedOn && j.finishedOn ? j.finishedOn - j.processedOn : undefined
+      case 'added':
+        return j.timestamp
+      case 'started':
+        return j.processedOn
+      case 'finished':
+        return j.finishedOn
+      case 'attempts':
+        return j.attemptsMade
+      case 'priority':
+        return j.priority
+    }
+  }
+  const byId = (a: JobSummary, b: JobSummary) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+  return rows
+    .map((j) => [value(j), j] as const)
+    .sort(([x, a], [y, b]) => {
+      if (x === undefined || y === undefined) return x === y ? byId(a, b) : x === undefined ? 1 : -1
+      if (x === y) return byId(a, b)
+      if (typeof x !== typeof y) return typeof x === 'number' ? -1 : 1
+      const lt = x < y
+      return dir === 'desc' ? (lt ? 1 : -1) : lt ? -1 : 1
+    })
+    .map(([, j]) => j)
+}
+
 const STATE_TONE: Partial<Record<JobState, 'danger' | 'success' | 'info'>> = {
   failed: 'danger',
   completed: 'success',
@@ -127,6 +166,9 @@ export function JobsTab(props: {
   const [tick, setTick] = useState(0)
   const [inserted, setInserted] = useState(false)
   const loaded = useRef<string | null>(null)
+  /** True from a view change until its first rows arrive; the old rows show dimmed meanwhile. */
+  const instant = useRef<string | null>(null)
+  const pending = loaded.current !== view && rows !== null && instant.current !== view
 
   const [selected, setSelected] = useState<Map<string, JobState>>(new Map())
   const [hovering, setHovering] = useState(false)
@@ -149,10 +191,19 @@ export function JobsTab(props: {
       ? (Object.fromEntries(Object.keys(JOB_TABS).map((t) => [t, tabCount(t as JobTab)!])) as Record<JobTab, number>)
       : null
 
-  // A new view starts from scratch; changing tab or filters also drops the selection.
+  // A new view starts from scratch; changing tab or filters also drops the selection. The rows on
+  // screen stay until the new ones arrive, so the table keeps its height. When only the sort
+  // changed and every row of the view is already here, they are reordered at once, the way Redis
+  // will order them.
+  const shownView = useRef(view)
   useEffect(() => {
+    const before = shownView.current.split('|')
+    shownView.current = view
+    const after = view.split('|')
+    const sortOnly = before[0] === after[0] && before[3] === '0' && after[3] === '0' && before[4] === after[4]
     loaded.current = null
-    setRows(null)
+    instant.current = rows && sortOnly && sort && rows.length >= total ? view : null
+    if (instant.current && sort) setRows(sortJobs(rows!, sort, dir))
     setSince(undefined)
     setFresh(0)
     setPageSize(PAGE_SIZE)
@@ -587,6 +638,7 @@ export function JobsTab(props: {
       )}
 
       <table
+        aria-busy={pending || undefined}
         ref={tableRef}
         className="table jobs"
         onPointerEnter={() => setHovering(true)}

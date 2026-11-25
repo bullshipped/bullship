@@ -252,14 +252,14 @@ async function ping(url: string) {
   }
 }
 
-function encrypt(text: string, key: Buffer): string {
+export function encrypt(text: string, key: Buffer): string {
   const iv = randomBytes(12)
   const cipher = createCipheriv('aes-256-gcm', key, iv)
   const body = Buffer.concat([cipher.update(text, 'utf8'), cipher.final()])
   return ['v1', iv.toString('base64'), cipher.getAuthTag().toString('base64'), body.toString('base64')].join('.')
 }
 
-function decrypt(value: string, key: Buffer): string | undefined {
+export function decrypt(value: string, key: Buffer): string | undefined {
   try {
     const [, iv, tag, body] = value.split('.')
     const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(iv, 'base64'))

@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
 import { Hono } from 'hono'
+import { AlertService } from '../src/alerts.ts'
 import { createApi } from '../src/app.ts'
 import { createAuth } from '../src/auth.ts'
 import { ConnectionStore } from '../src/connections.ts'
@@ -15,12 +16,11 @@ import { RedisPool } from '../src/redis-pool.ts'
 const dataDir = mkdtempSync(join(tmpdir(), 'bullship-auth-'))
 const pool = new RedisPool([])
 const auth = await createAuth({ enabled: true, dataDir })
+const service = new QueueService(pool)
+const alerts = await AlertService.open(pool, service, { dataDir })
 const app = new Hono()
 app.on(['GET', 'POST'], '/api/auth/*', (c) => auth.handler(c.req.raw))
-app.route(
-  '/api',
-  createApi(pool, new QueueService(pool), new ConnectionStore([], pool, { dataDir, editable: true }), auth)
-)
+app.route('/api', createApi(pool, service, new ConnectionStore([], pool, { dataDir, editable: true }), auth, alerts))
 
 after(async () => {
   await pool.close()

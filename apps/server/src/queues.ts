@@ -33,13 +33,16 @@ import type {
   FlowStatus,
   FlowSummary,
   FlowsResponse,
+  AlertMetric,
+  AlertScope,
+  AlertSeries,
   SortDir,
   TextField,
   WorkerInfo,
   WorkerTabResponse,
   WorkerTabRow,
 } from '@bullship/shared'
-import { JOB_STATES, JOB_TABS } from '@bullship/shared'
+import { ALERT_POINTS, ALERT_STEP_MS, JOB_STATES, JOB_TABS, queueMatches } from '@bullship/shared'
 import { SharedResults } from './cache.ts'
 import type { RedisPool } from './redis-pool.ts'
 import {
@@ -67,6 +70,7 @@ import {
   QUEUE_METRICS,
   SCHEDULER_RUNS,
   SORT_JOBS,
+  STALLED_EVENTS,
   WORKER_ACTIVITY,
 } from './scripts.ts'
 
@@ -140,6 +144,7 @@ type ScriptClient = Redis & {
   bsSchedulerRuns(prefix: string, ...args: Array<string | number>): Promise<string>
   bsFlowRoots(prefix: string, ...args: Array<string | number>): Promise<string>
   bsFlowTree(rootKey: string, ...args: Array<string | number>): Promise<string>
+  bsStalled(eventsKey: string, since: number, budget: number): Promise<number[]>
 }
 
 const withScripts = new WeakSet<Redis>()
@@ -160,6 +165,7 @@ function scripts(client: Redis): ScriptClient {
     client.defineCommand('bsFlowRoots', { numberOfKeys: 1, lua: FLOW_ROOTS })
     client.defineCommand('bsFlowTree', { numberOfKeys: 1, lua: FLOW_TREE })
     client.defineCommand('bsBacklog', { numberOfKeys: 1, lua: QUEUE_BACKLOG })
+    client.defineCommand('bsStalled', { numberOfKeys: 1, lua: STALLED_EVENTS })
     withScripts.add(client)
   }
   return client as ScriptClient
@@ -1357,6 +1363,154 @@ export class QueueService {
       results.forEach((r, j) => schedulers.push(...r.schedulers.map((s) => ({ ...s, queue: batch[j] }))))
     }
     return { now: Date.now(), schedulers, scanned: LIMITS.schedulerRunScan }
+  }
+
+  /** The queues an alert rule's scope covers now; [""] for the connection itself. */
+  async alertTargets(connectionId: string, scope: AlertScope): Promise<string[]> {
+    if (scope.kind === 'connection') return ['']
+    if (scope.kind === 'queue') return [scope.queue]
+    const { names } = await this.discover(connectionId)
+    return scope.kind === 'all' ? names : names.filter((n) => queueMatches(scope.pattern, n))
+  }
+
+  /**
+   * One reading of an alert metric for each target, in a few pipelined round trips whatever the
+   * number of queues. A metric that can't be read (no maxmemory, CLIENT LIST refused) gives a problem.
+   */
+  async alertReadings(
+    connectionId: string,
+    metric: AlertMetric,
+    targets: string[],
+    windowMs: number
+  ): Promise<{ values: Map<string, number>; problem?: string }> {
+    const redis = await this.pool.get(connectionId)
+    const values = new Map<string, number>()
+    const now = Date.now()
+    const keyOf = (q: string) => this.queueKey(connectionId, q)
+    const run = async (add: (p: ReturnType<Redis['pipeline']>, q: string, i: number) => void) => {
+      const p = redis.pipeline()
+      targets.forEach((q, i) => add(p, q, i))
+      return (await p.exec()) ?? []
+    }
+    switch (metric) {
+      case 'memory': {
+        const info = await redis.info('memory')
+        const field = (k: string) => Number(new RegExp(`^${k}:(\\d+)`, 'm').exec(info)?.[1] ?? 0)
+        const max = field('maxmemory')
+        if (!max) return { values, problem: 'maxmemory is not set on this Redis, so there is no limit to compare with' }
+        values.set('', Math.round((field('used_memory') / max) * 1000) / 10)
+        return { values }
+      }
+      case 'failed': {
+        const res = await run((p, q) => p.zcount(`${keyOf(q)}failed`, now - windowMs, '+inf'))
+        targets.forEach((q, i) => values.set(q, Number(res[i]?.[1] ?? 0)))
+        return { values }
+      }
+      case 'waiting': {
+        const res = await run((p, q) =>
+          p
+            .llen(`${keyOf(q)}wait`)
+            .llen(`${keyOf(q)}paused`)
+            .zcard(`${keyOf(q)}prioritized`)
+        )
+        targets.forEach((q, i) =>
+          values.set(
+            q,
+            [0, 1, 2].reduce((sum, j) => sum + Number(res[i * 3 + j]?.[1] ?? 0), 0)
+          )
+        )
+        return { values }
+      }
+      case 'oldest': {
+        // BullMQ adds to the head of wait and workers take from the tail, so the tail waited longest.
+        const ids = await run((p, q) => p.lindex(`${keyOf(q)}wait`, -1))
+        const stamps = await run((p, q, i) => {
+          const id = ids[i]?.[1] as string | null
+          if (id) p.hget(`${keyOf(q)}${id}`, 'timestamp')
+          else p.echo('')
+        })
+        targets.forEach((q, i) => {
+          const ts = Number(stamps[i]?.[1])
+          values.set(q, ts ? Math.max(0, Math.round((now - ts) / 1000)) : 0)
+        })
+        return { values }
+      }
+      case 'workers': {
+        const counts = await this.workerCounts(connectionId)
+        if (!counts) return { values, problem: 'This Redis refuses CLIENT LIST, so workers cannot be counted' }
+        for (const q of targets) values.set(q, counts.get(q) ?? 0)
+        return { values }
+      }
+      case 'stalled': {
+        const s = scripts(redis)
+        const res = await Promise.all(
+          targets.map((q) => s.bsStalled(`${keyOf(q)}events`, now - windowMs, LIMITS.maxEventScan))
+        )
+        targets.forEach((q, i) => values.set(q, res[i].length))
+        return { values }
+      }
+      case 'scheduler': {
+        const counts = await run((p, q) => p.zcard(`${keyOf(q)}repeat`))
+        const withAny = targets.filter((_, i) => Number(counts[i]?.[1]) > 0)
+        for (const q of targets) values.set(q, 0)
+        for (let i = 0; i < withAny.length; i += 8) {
+          const batch = withAny.slice(i, i + 8)
+          const res = await Promise.all(batch.map((q) => this.schedulers(connectionId, q)))
+          batch.forEach((q, j) => values.set(q, res[j].schedulers.filter((sc) => sc.runs[0]?.failed).length))
+        }
+        return { values }
+      }
+    }
+  }
+
+  /**
+   * The last 24 h of a count metric read back from BullMQ, for the rule editor's preview before
+   * Bullship has recorded any: failed jobs from the failed set (by finishedOn), stalled jobs from the
+   * event stream. Only what BullMQ still keeps counts, so removeOnFail and stream trimming lower it.
+   * Undefined for other metrics or more than 50 queues.
+   */
+  async alertHistory(
+    connectionId: string,
+    metric: AlertMetric,
+    targets: string[],
+    windowMs: number
+  ): Promise<AlertSeries | undefined> {
+    if ((metric !== 'failed' && metric !== 'stalled') || !targets.length || targets.length > 50 || !windowMs)
+      return undefined
+    const redis = await this.pool.get(connectionId)
+    const now = Date.now()
+    const start = Math.floor(now / ALERT_STEP_MS) * ALERT_STEP_MS - (ALERT_POINTS - 1) * ALERT_STEP_MS
+    // Readings at each step's end and every window inside it, as the evaluator would have taken.
+    const sub = Math.max(windowMs, ALERT_STEP_MS / 15)
+    const times: number[][] = []
+    for (let i = 0; i < ALERT_POINTS; i++) {
+      const end = Math.min(now, start + (i + 1) * ALERT_STEP_MS)
+      const at: number[] = []
+      for (let t = end; t > start + i * ALERT_STEP_MS; t -= sub) at.push(t)
+      times.push(at)
+    }
+    const perTarget: number[][][] = []
+    if (metric === 'failed') {
+      const p = redis.pipeline()
+      for (const q of targets)
+        for (const at of times) for (const t of at) p.zcount(`${this.queueKey(connectionId, q)}failed`, t - windowMs, t)
+      const res = (await p.exec()) ?? []
+      let k = 0
+      for (const _ of targets) perTarget.push(times.map((at) => at.map(() => Number(res[k++]?.[1] ?? 0))))
+    } else {
+      const s = scripts(redis)
+      for (const q of targets) {
+        const stamps = await s.bsStalled(
+          `${this.queueKey(connectionId, q)}events`,
+          start - windowMs,
+          LIMITS.maxEventScan
+        )
+        perTarget.push(times.map((at) => at.map((t) => stamps.filter((x) => x > t - windowMs && x <= t).length)))
+      }
+    }
+    const hi = times.map((at, i) => (at.length ? Math.max(...perTarget.flatMap((pt) => pt[i])) : null))
+    const lo = times.map((at, i) => (at.length ? Math.min(...perTarget.flatMap((pt) => pt[i])) : null))
+    return { start, hi, lo }
   }
 
   /**

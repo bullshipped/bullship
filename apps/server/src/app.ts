@@ -1,14 +1,19 @@
 import { Hono } from 'hono'
 import type { Context } from 'hono'
 import type {
+  AlertOperator,
+  AlertRuleInput,
+  AlertScope,
   ConnectionsResponse,
   ErrorStateEntry,
   HealthResponse,
   JobState,
   JobTab,
   NewConnection,
+  NewDestination,
 } from '@bullship/shared'
 import { atLeast, ERROR_WINDOWS, JOB_SORTS, JOB_STATES, JOB_TABS, QUEUE_FILTERS, QUEUE_SORTS } from '@bullship/shared'
+import type { AlertService } from './alerts.ts'
 import { me, requireRole, type Auth, type AuthEnv } from './auth.ts'
 import { ConnectionInputError, type ConnectionStore } from './connections.ts'
 import { LIMITS, NotFoundError, type JobFilter, type QueueService } from './queues.ts'
@@ -16,7 +21,13 @@ import { RedisUnavailableError, type RedisPool } from './redis-pool.ts'
 
 const RETRYABLE = new Set<JobState>(['failed', 'completed'])
 
-export function createApi(pool: RedisPool, service: QueueService, store: ConnectionStore, auth: Auth) {
+export function createApi(
+  pool: RedisPool,
+  service: QueueService,
+  store: ConnectionStore,
+  auth: Auth,
+  alerts: AlertService
+) {
   const api = new Hono<AuthEnv>()
 
   api.onError((error, c) => {
@@ -380,6 +391,61 @@ export function createApi(pool: RedisPool, service: QueueService, store: Connect
   api.get('/c/:conn/flows/:queue/:id', async (c) =>
     c.json(await service.flow(c.req.param('conn'), c.req.param('queue'), c.req.param('id')))
   )
+  // Alerts: rules per connection, and the destinations every connection's rules send to.
+  api.get('/destinations', (c) => c.json(alerts.destinations()))
+  api.post('/destinations', async (c) => c.json(alerts.addDestination(await body<NewDestination>(c)), 201))
+  api.delete('/destinations/:id', (c) => {
+    alerts.removeDestination(c.req.param('id'))
+    return c.json({ ok: true })
+  })
+  const by = (c: Context<AuthEnv>) => c.get('user').name || c.get('user').email
+  api.get('/c/:conn/alerts', (c) => {
+    service.assertConnection(c.req.param('conn'))
+    if (c.req.query('summary')) return c.json({ firing: alerts.firingCount(c.req.param('conn')) })
+    return c.json(alerts.list(c.req.param('conn')))
+  })
+  api.post('/c/:conn/alerts', async (c) => {
+    service.assertConnection(c.req.param('conn'))
+    return c.json(alerts.create(c.req.param('conn'), await body<AlertRuleInput>(c), by(c)), 201)
+  })
+  /** ?metric&op&window, and the scope as ?scope=queue&queue= | scope=match&pattern= | scope=all. */
+  api.get('/c/:conn/alerts/preview', async (c) => {
+    service.assertConnection(c.req.param('conn'))
+    const kind = c.req.query('scope')
+    const scope: AlertScope =
+      kind === 'queue'
+        ? { kind, queue: c.req.query('queue') ?? '' }
+        : kind === 'match'
+          ? { kind, pattern: c.req.query('pattern') ?? '' }
+          : kind === 'all'
+            ? { kind }
+            : { kind: 'connection' }
+    return c.json(
+      await alerts.preview(c.req.param('conn'), {
+        metric: c.req.query('metric') as AlertRuleInput['metric'],
+        op: (oneOf(c.req.query('op'), ['above', 'below', 'equals'] as const, 'op') ?? 'above') as AlertOperator,
+        windowMs: num(c, 'window', 0),
+        scope,
+      })
+    )
+  })
+  api.post('/c/:conn/alerts/test', async (c) => {
+    service.assertConnection(c.req.param('conn'))
+    return c.json(await alerts.test(c.req.param('conn'), await body<{ name?: string; destinations?: string[] }>(c)))
+  })
+  api.get('/c/:conn/alerts/:id', (c) => c.json(alerts.detail(c.req.param('conn'), c.req.param('id'))))
+  api.put('/c/:conn/alerts/:id', async (c) =>
+    c.json(alerts.update(c.req.param('conn'), c.req.param('id'), await body<AlertRuleInput>(c)))
+  )
+  api.delete('/c/:conn/alerts/:id', (c) => {
+    alerts.remove(c.req.param('conn'), c.req.param('id'))
+    return c.json({ ok: true })
+  })
+  /** Body { until: ms } mutes until then; { until: null } unmutes. */
+  api.post('/c/:conn/alerts/:id/mute', async (c) => {
+    const { until } = await body<{ until?: number | null }>(c)
+    return c.json(alerts.mute(c.req.param('conn'), c.req.param('id'), until ? Number(until) : null, by(c)))
+  })
   api.get('/c/:conn/schedulers', async (c) => c.json(await service.allSchedulers(c.req.param('conn'))))
   api.get('/c/:conn/queue-names', async (c) => c.json(await service.listNames(c.req.param('conn'))))
   api.get('/c/:conn/settings/grouping', (c) => {
@@ -397,6 +463,12 @@ export function createApi(pool: RedisPool, service: QueueService, store: Connect
 }
 
 class BadRequest extends Error {}
+
+async function body<T>(c: Context): Promise<T> {
+  return (await c.req.json().catch(() => {
+    throw new BadRequest('Expected a JSON body')
+  })) as T
+}
 
 /** A comma-separated query parameter, such as names=a,b. Names are URL-encoded, so commas inside them survive. */
 function list(c: Context, name: string): string[] {

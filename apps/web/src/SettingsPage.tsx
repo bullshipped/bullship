@@ -5,11 +5,15 @@ import { assignGroups, GROUP_SEPS, groupKey, type GroupingSettings } from '@bull
 import { api, formatCount, usePolled } from './api.ts'
 import { useMe } from './auth.tsx'
 import { UsersSection } from './UsersSection.tsx'
+import { DestinationsSection } from './AlertsPage.tsx'
 import { Frame } from './components.tsx'
 import { homeHref, settingsHref } from './router.ts'
 
 const enc = encodeURIComponent
-const SECTIONS = [{ id: 'grouping', label: 'Queue grouping' }]
+const SECTIONS = [
+  { id: 'grouping', label: 'Queue grouping' },
+  { id: 'alerts', label: 'Alert destinations' },
+]
 const CHIPS = 14
 
 export function SettingsPage({
@@ -49,6 +53,8 @@ export function SettingsPage({
           </nav>
           {current.id === 'users' ? (
             <UsersSection />
+          ) : current.id === 'alerts' ? (
+            <DestinationsSection />
           ) : (
             <GroupingSection conn={conn} connName={connName} locked={locked} />
           )}

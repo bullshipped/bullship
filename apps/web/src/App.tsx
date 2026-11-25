@@ -1,4 +1,5 @@
 import {
+  Bell,
   Check,
   ChevronDown,
   ChevronRight,
@@ -23,10 +24,20 @@ import { Dot, openPalette } from './components.tsx'
 import { HomePage } from './HomePage.tsx'
 import { JobPage } from './JobPage.tsx'
 import { QueuePage } from './QueuePage.tsx'
+import { AlertsPage } from './AlertsPage.tsx'
 import { FlowsPage } from './FlowsPage.tsx'
 import { SchedulersPage } from './SchedulersPage.tsx'
 import { usePins } from './pins.ts'
-import { flowsHref, homeHref, queueHref, schedulersHref, settingsHref, useRoute, type Route } from './router.ts'
+import {
+  alertsHref,
+  flowsHref,
+  homeHref,
+  queueHref,
+  schedulersHref,
+  settingsHref,
+  useRoute,
+  type Route,
+} from './router.ts'
 import { Logo } from './Logo.tsx'
 import { SettingsPage } from './SettingsPage.tsx'
 
@@ -94,6 +105,8 @@ export function App() {
                     : undefined
             }
           />
+        ) : route.view === 'alerts' ? (
+          <AlertsPage conn={conn} connName={current?.name ?? conn} params={route.params} />
         ) : route.view === 'flows' ? (
           <FlowsPage conn={conn} connName={current?.name ?? conn} params={route.params} />
         ) : route.view === 'schedulers' ? (
@@ -137,7 +150,10 @@ export function App() {
         currentQueue={
           route.view === 'home'
             ? (route.params.get('sel') ?? undefined)
-            : route.view === 'settings' || route.view === 'schedulers' || route.view === 'flows'
+            : route.view === 'settings' ||
+                route.view === 'schedulers' ||
+                route.view === 'flows' ||
+                route.view === 'alerts'
               ? undefined
               : route.queue
         }
@@ -202,6 +218,7 @@ function Sidebar({
   const base = conn ? `/c/${enc(conn)}/queues?list=flat&sort=health&dir=asc` : null
   // Up to 20 queues, worst first: all of them when that is every queue. The server caches the list.
   const { data } = usePolled<QueueListResponse>(base && `${base}&pageSize=${SIDEBAR_ALL}`, 10_000)
+  const { data: alerts } = usePolled<{ firing: number }>(conn ? `/c/${enc(conn)}/alerts?summary=1` : null, 15_000)
   const many = !!data && data.total > SIDEBAR_ALL
   const { data: attention } = usePolled<QueueListResponse>(
     many && base ? `${base}&filter=attention&pageSize=${SIDEBAR_ATTENTION}` : null,
@@ -273,6 +290,13 @@ function Sidebar({
           <a href={flowsHref(conn)} aria-current={route.view === 'flows' ? 'page' : undefined}>
             <Workflow size={15} aria-hidden="true" />
             Flows
+          </a>
+        )}
+        {conn && (
+          <a href={alertsHref(conn)} aria-current={route.view === 'alerts' ? 'page' : undefined}>
+            <Bell size={15} aria-hidden="true" />
+            Alerts
+            {!!alerts?.firing && <span className="count danger-text">{formatCount(alerts.firing)}</span>}
           </a>
         )}
       </div>

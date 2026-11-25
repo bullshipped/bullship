@@ -23,9 +23,10 @@ export interface Auth {
 }
 
 /** Who may call each API route. Reads need a signed-in viewer; writes need an operator, and
- * connections, settings and users need an admin. A write route added later is covered too. */
+ * connections, alert destinations, settings and users need an admin. A write route added later is covered too. */
 export function minimumRole(method: string, path: string): Role {
-  if (/^\/api\/(connections|c\/[^/]+\/settings)(\/|$)/.test(path)) return method === 'GET' ? 'viewer' : 'admin'
+  if (/^\/api\/(connections|destinations|c\/[^/]+\/settings)(\/|$)/.test(path))
+    return method === 'GET' ? 'viewer' : 'admin'
   if (method === 'GET' || method === 'HEAD' || path.endsWith('/queues/refresh')) return 'viewer'
   return 'operator'
 }

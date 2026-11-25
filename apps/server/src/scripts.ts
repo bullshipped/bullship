@@ -828,3 +828,28 @@ while #stack > 0 do
 end
 return cjson.encode({ nodes = nodes, truncated = truncated })
 `
+
+/**
+ * Alerts: the times (ms) of stalled events in a queue's event stream since ARGV[1] (ms), reading at
+ * most ARGV[2] entries, so a long stream cannot block Redis. Stalled events are rare, so the list is short.
+ */
+export const STALLED_EVENTS = `
+local cursor, budget = ARGV[1] .. '-0', tonumber(ARGV[2])
+local out = {}
+while budget > 0 do
+  local entries = redis.call('XRANGE', KEYS[1], cursor, '+', 'COUNT', math.min(1000, budget))
+  if #entries == 0 then break end
+  budget = budget - #entries
+  for _, e in ipairs(entries) do
+    local f = e[2]
+    for i = 1, #f, 2 do
+      if f[i] == 'event' then
+        if f[i + 1] == 'stalled' then out[#out + 1] = tonumber(string.match(e[1], '^(%d+)')) end
+        break
+      end
+    end
+  end
+  cursor = '(' .. entries[#entries][1]
+end
+return out
+`

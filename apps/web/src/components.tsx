@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { ChevronRight, Search } from 'lucide-react'
 import { createPortal } from 'react-dom'
-import type { HealthTone, QueueHealth } from '../../src/shared/types.ts'
+import type { HealthTone, QueueHealth } from '@bullship/shared'
 
 /** A colored dot plus its label, for status lines. Color is never the only signal. */
 export function Status({ health }: { health: QueueHealth }) {

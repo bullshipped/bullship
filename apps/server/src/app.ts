@@ -1,7 +1,7 @@
 import { Hono } from 'hono'
 import type { Context } from 'hono'
-import type { ConnectionInfo, HealthResponse, JobState, JobTab } from '../shared/types.ts'
-import { JOB_SORTS, JOB_STATES, JOB_TABS, QUEUE_SORTS } from '../shared/types.ts'
+import type { ConnectionInfo, HealthResponse, JobState, JobTab } from '@bullship/shared'
+import { JOB_SORTS, JOB_STATES, JOB_TABS, QUEUE_SORTS } from '@bullship/shared'
 import { LIMITS, NotFoundError, type QueueService } from './queues.ts'
 import { RedisUnavailableError, type RedisPool } from './redis-pool.ts'
 

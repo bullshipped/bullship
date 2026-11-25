@@ -1,0 +1,19 @@
+{
+  "name": "@bullship/bench",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "seed": "node seed.ts",
+    "bench": "node compare.ts",
+    "workload": "node workload.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "bullmq": "^6.7.10",
+    "ioredis": "^6.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "typescript": "^7.0.2"
+  }
+}

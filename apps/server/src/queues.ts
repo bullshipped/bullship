@@ -1,4 +1,4 @@
-import { Queue } from 'bullmq'
+import type { Queue } from 'bullmq'
 import type { Redis } from 'ioredis'
 import type {
   ErrorGroup,
@@ -23,8 +23,8 @@ import type {
   SortDir,
   TextField,
   WorkerInfo,
-} from '../shared/types.ts'
-import { JOB_STATES, JOB_TABS } from '../shared/types.ts'
+} from '@bullship/shared'
+import { JOB_STATES, JOB_TABS } from '@bullship/shared'
 import { SharedResults } from './cache.ts'
 import type { RedisPool } from './redis-pool.ts'
 import { ERROR_GROUPS, FILTER_JOBS, JOB_DETAIL, JOB_RUNS, JOB_SUMMARIES, QUEUE_METRICS, SORT_JOBS } from './scripts.ts'
@@ -640,10 +640,12 @@ export class QueueService {
   /**
    * Writes go through BullMQ's own scripts for correctness. The Queue object borrows the
    * shared client (BullMQ does not close a client it was handed) and is dropped afterwards,
-   * so writes never leave a cached Queue, socket, or listener behind.
+   * so writes never leave a cached Queue, socket, or listener behind. BullMQ is imported on
+   * the first write, so a dashboard that only reads never loads it.
    */
   async mutate<T>(connectionId: string, queue: string, action: (q: Queue) => Promise<T>): Promise<T> {
     const redis = await this.pool.get(connectionId)
+    const { Queue } = await import('bullmq')
     const q = new Queue(queue, { connection: redis, prefix: this.prefix(connectionId), skipVersionCheck: true })
     q.on('error', () => {})
     try {

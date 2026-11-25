@@ -8,25 +8,73 @@ failed and worker counts and a 30-minute sparkline, with every column sortable, 
 with top errors, Retry failed and Pause/Resume. Each queue has a page of all its jobs, with tabs
 per state and a table sorted by any column.
 
-The Completed column counts jobs completed in the last 24 hours, from BullMQ's worker metrics.
-Redis keeps only the newest completed jobs (`removeOnComplete`), so the number of completed jobs
-it holds is usually a fixed cap; that number appears as "Completed, kept" in the inspector and on
-the Completed tab.
+The "Completed, kept" column counts the completed jobs Redis still holds. Redis keeps only the
+newest ones (`removeOnComplete`), so that number is usually a fixed cap; the inspector also shows
+"Done 24 h", the jobs completed in the last 24 hours from BullMQ's worker metrics.
 Every view lives in the URL, `⌘K` searches queues and jumps to jobs, and `j`/`k` move through
 rows. The job page shows each attempt as a pill with its own stack trace, then logs, then data
 and options side by side.
 
 ## Run it
 
-Needs Node 22.18+ and a Redis your BullMQ apps use.
+Bullship needs one thing: the URL of the Redis your BullMQ apps use. It keeps no database,
+no volume and no state of its own, so there is nothing to migrate or back up.
+
+With Docker, from a clone of this repository:
 
 ```sh
-pnpm install
-pnpm build                      # builds the UI into dist/
-REDIS_URL=redis://localhost:6379 pnpm start   # http://localhost:3200
+docker compose up -d                                       # http://localhost:3200
 ```
 
-Several Redis connections:
+That starts Bullship and an empty Redis for it to watch. To point it at your Redis, put the
+connection in a `.env` file next to `compose.yaml` and run `docker compose up -d` again, which
+restarts Bullship with the new settings:
+
+```sh
+echo 'BULLSHIP_REDIS_URL_PRODUCTION=redis://host.docker.internal:6379' >> .env
+docker compose up -d
+```
+
+Add one `BULLSHIP_REDIS_URL_<NAME>` line per Redis; each becomes a connection named after
+`<NAME>` in the sidebar. Inside the container `localhost` is the container itself;
+`host.docker.internal` reaches a Redis on the Docker host (on Linux too), and any other host
+name or address works as usual. `.env` is ignored by git, so passwords in the URLs stay local.
+
+To build and run the image without Compose:
+
+```sh
+docker build -t bullship .
+docker run -p 3200:3200 -e REDIS_URL=redis://your-redis:6379 bullship
+```
+
+The image is Node plus one bundled server file and the UI, with no `node_modules`; it runs as a
+non-root user and has a health check on `/api/health`.
+
+With Node 22.18+ and pnpm (`npm install -g pnpm`), without Docker:
+
+```sh
+pnpm install && pnpm build
+REDIS_URL=redis://localhost:6379 pnpm start               # http://localhost:3200
+```
+
+`pnpm build` leaves a self-contained server in `apps/server/dist`: copy that directory anywhere
+with Node and run `node server.js`. It is also the `bullship` npm package, so once published,
+`npx bullship` runs it with nothing else installed.
+
+### Settings
+
+All settings are environment variables:
+
+| Variable | Default | |
+| --- | --- | --- |
+| `REDIS_URL` | `redis://localhost:6379` | One connection, named "Default" |
+| `BULLSHIP_PREFIX` | `bull` | BullMQ key prefix for `REDIS_URL` |
+| `BULLSHIP_REDIS_URL_<NAME>` | | A connection named `<NAME>`; repeat for several Redis |
+| `BULLSHIP_REDIS_URL_<NAME>_PREFIX` | `bull` | BullMQ key prefix for that connection |
+| `PORT` | `3200` | |
+| `HOST` | `0.0.0.0` | |
+
+When any `BULLSHIP_REDIS_URL_<NAME>` is set, `REDIS_URL` is ignored. For example:
 
 ```sh
 BULLSHIP_REDIS_URL_PROD=rediss://… BULLSHIP_REDIS_URL_PROD_PREFIX=bull \
@@ -63,28 +111,30 @@ traffic. It seeds 301 queues, one holding 20,000 failed jobs with 10 KB payloads
 Redis):
 
 ```sh
-DURABULL_DIR=/path/to/durabull node bench/compare.ts 300 20000 10
+pnpm build
+DURABULL_DIR=/path/to/durabull pnpm bench 300 20000 10
 ```
 
 | Measure | Durabull | Bullship |
 | --- | ---: | ---: |
-| Idle RSS after start (MB) | 404 | 118 |
-| Queue list: peak RSS (MB) | 995 | 149 |
-| Queue list: median page time (ms) | 154 | 5 |
+| Idle RSS after start (MB) | 404 | 75 |
+| Queue list: peak RSS (MB) | 979 | 113 |
+| Queue list: median page time (ms) | 136 | 1 |
 | Redis connections held | 302 | 1 |
 | Failed jobs page: response size (KB) | 1032 | 27 |
-| Failed jobs page: median time (ms) | 16 | 4 |
-| Failed jobs page: peak RSS (MB) | 958 | 153 |
-| Full search: time (ms) | 1046 | 97 |
-| Full search: peak RSS (MB) | 1422 | 156 |
-| 5 concurrent searches: peak RSS (MB) | 1588 | 175 |
-| RSS after load, 5 s idle (MB) | 440 | 175 |
+| Failed jobs page: median time (ms) | 18 | 3 |
+| Failed jobs page: peak RSS (MB) | 909 | 113 |
+| Full search: time (ms) | 827 | 78 |
+| Full search: peak RSS (MB) | 1374 | 117 |
+| 5 concurrent searches: peak RSS (MB) | 1744 | 122 |
+| RSS after load, 5 s idle (MB) | 439 | 122 |
 
-Measured on Linux x64, 4 vCPU, Node 26, Bun 1.4.4, Redis 8.0. Durabull's idle number includes
+Measured on Linux x64, 4 vCPU, Node 26, Bun 1.4.4, Redis 8.0, with Bullship running as it
+ships (the bundled `apps/server/dist/server.js`). Durabull's idle number includes
 its embedded PGlite database and background monitors. The difference that matters is growth
 under load: Durabull's memory grows with Redis size and with concurrent users; Bullship's does
 not. In a 40-round soak of the same traffic plus two unreachable Redis hosts polled every round,
-Bullship's heap stayed between 41 and 74 MB with no upward trend, RSS leveled off near 205 MB,
+Bullship's heap stayed between 26 and 84 MB with no upward trend, RSS leveled off at 208 MB,
 and it never held more than one Redis connection.
 
 Job sorting runs inside Redis and returns one page of ids, for tabs of up to 10,000 jobs; larger
@@ -93,15 +143,19 @@ tabs are shown in queue order and say so. Filters scan in chunks of 500 and cont
 
 ## Layout
 
-- `src/server`: the API. `queues.ts` reads BullMQ's keys directly; `scripts.ts` has the Lua
-  that measures, truncates, filters and groups inside Redis; `redis-pool.ts` owns connections;
-  `cache.ts` is the size-capped cache every in-memory result goes through. Writes use BullMQ's
-  own `Queue` on the shared client and drop it afterwards.
-- `src/shared/types.ts`: response types shared with the UI.
-- `web/src`: the React UI, in the Geist look (light and dark; light follows the system until
-  the user picks a theme in the sidebar). Colors and fonts live in `looks/geist.css`; sizes and
-  spacing in `tokens.css`; components in `styles.css` use only those variables. To try another
-  look, add `looks/<name>.css` defining the same variables and change the import in `main.tsx`.
-  The home screen, queue page and job page follow the chosen designs; schedulers and workers
-  are plain.
+A pnpm workspace:
+
+- `apps/server` (the `bullship` package): the Hono API. `queues.ts` reads BullMQ's keys
+  directly; `scripts.ts` has the Lua that measures, truncates, filters and groups inside Redis;
+  `redis-pool.ts` owns connections; `cache.ts` is the size-capped cache every in-memory result
+  goes through. Writes use BullMQ's own `Queue` on the shared client and drop it afterwards;
+  BullMQ is loaded on the first write. `pnpm build` bundles the server with Rolldown into
+  `dist/`, copies the UI into `dist/public` and writes brotli and gzip copies of it.
+- `apps/web`: the React UI, built with Vite, in the Geist look (light and dark; light follows
+  the system until the user picks a theme in the sidebar). Colors and fonts live in
+  `looks/geist.css`; sizes and spacing in `tokens.css`; components in `styles.css` use only
+  those variables. To try another look, add `looks/<name>.css` defining the same variables and
+  change the import in `main.tsx`. The home screen, queue page and job page follow the chosen
+  designs; schedulers and workers are plain.
+- `packages/shared`: response types and constants shared by the API and the UI.
 - `bench`: seeding, the demo workload, and the Durabull comparison.

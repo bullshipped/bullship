@@ -3,7 +3,8 @@
 //
 //   DURABULL_DIR=/path/to/durabull node bench/compare.ts [queues=300] [bigJobs=20000] [payloadKB=10]
 //
-// Needs redis-server and bun on PATH, and a Durabull checkout with `bun install` done.
+// Needs redis-server and bun on PATH, a Durabull checkout with `bun install` done, and
+// `pnpm build` run first: Bullship runs as it ships, from apps/server/dist.
 // It starts its own Redis on BENCH_REDIS_PORT (default 6390) and wipes it.
 import { spawn, type ChildProcess } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -171,8 +172,8 @@ const bullship: Server = {
   name: 'Bullship',
   base: 'http://127.0.0.1:3302/api',
   async start() {
-    const child = spawn(process.execPath, ['src/server/index.ts'], {
-      cwd: join(import.meta.dirname, '..'),
+    const child = spawn(process.execPath, ['dist/server.js'], {
+      cwd: join(import.meta.dirname, '../apps/server'),
       stdio: ['ignore', 'ignore', 'inherit'],
       env: { ...process.env, PORT: '3302', REDIS_URL, NODE_ENV: 'production' },
     })

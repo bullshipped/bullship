@@ -4,8 +4,8 @@ import assert from 'node:assert/strict'
 import { after, before, describe, test } from 'node:test'
 import { Queue, Worker } from 'bullmq'
 import { Redis } from 'ioredis'
-import { LIMITS, QueueService, healthOf } from '../src/server/queues.ts'
-import { RedisPool } from '../src/server/redis-pool.ts'
+import { LIMITS, QueueService, healthOf } from '../src/queues.ts'
+import { RedisPool } from '../src/redis-pool.ts'
 
 const url = process.env.REDIS_URL || 'redis://localhost:6379'
 const prefix = `bstest${process.pid}`

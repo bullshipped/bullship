@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { QueueListResponse } from '../../src/shared/types.ts'
+import type { QueueListResponse } from '@bullship/shared'
 import { api } from './api.ts'
 import { Dot } from './components.tsx'
 import { go, homeHref, jobHref, queueHref } from './router.ts'

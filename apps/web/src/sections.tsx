@@ -1,5 +1,5 @@
 // Not designed yet: schedulers and workers, kept plain and token-driven.
-import type { SchedulerInfo, WorkerInfo } from '../../src/shared/types.ts'
+import type { SchedulerInfo, WorkerInfo } from '@bullship/shared'
 import { formatAgo, formatTime, usePolled } from './api.ts'
 
 export function SchedulersSection({ path }: { path: string }) {

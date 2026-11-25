@@ -3,8 +3,8 @@
 // (?tab=&sort=&dir=&q=&start=). Sorting and filtering run in Redis; see QueueService.jobs.
 import { Pause, Play, RotateCcw, Search } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import type { JobListResponse, JobSort, JobState, JobSummary, JobTab, QueueDetail, SortDir } from '../../src/shared/types.ts'
-import { JOB_SORTS, JOB_TABS } from '../../src/shared/types.ts'
+import type { JobListResponse, JobSort, JobState, JobSummary, JobTab, QueueDetail, SortDir } from '@bullship/shared'
+import { JOB_SORTS, JOB_TABS } from '@bullship/shared'
 import { api, formatCount, formatTime, post, usePolled } from './api.ts'
 import { Action, Dot, Frame, Pager, SortHeader, useConfirm } from './components.tsx'
 import { SchedulersSection, WorkersSection } from './sections.tsx'

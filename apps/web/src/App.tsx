@@ -1,6 +1,6 @@
 import { Check, ChevronDown, Database, Layers, Moon, Plus, Search, Sun } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import type { ConnectionInfo, QueueListResponse } from '../../src/shared/types.ts'
+import type { ConnectionInfo, QueueListResponse } from '@bullship/shared'
 import { formatCount, usePolled } from './api.ts'
 import { CommandPalette } from './CommandPalette.tsx'
 import { Dot, openPalette } from './components.tsx'

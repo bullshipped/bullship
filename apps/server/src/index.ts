@@ -1,8 +1,8 @@
 import { existsSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
-import { extname, join, normalize } from 'node:path'
+import { join } from 'node:path'
 import { serve } from '@hono/node-server'
-import { Hono } from 'hono'
+import { serveStatic } from '@hono/node-server/serve-static'
+import { Hono, type Context } from 'hono'
 import { createApi } from './app.ts'
 import { loadConfig } from './config.ts'
 import { QueueService } from './queues.ts'
@@ -32,28 +32,20 @@ function hostOf(url: string) {
   }
 }
 
-// Serve the built UI from dist/ (run `pnpm build` first). Files are read per request and not
-// cached in memory; the OS page cache does that job.
-const webRoot = join(import.meta.dirname, '../../dist')
-const TYPES: Record<string, string> = {
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'text/javascript',
-  '.css': 'text/css',
-  '.svg': 'image/svg+xml',
-  '.png': 'image/png',
+// The built UI: next to the bundled server in dist/public, or apps/web/dist when running from
+// source. Files stream from disk (the OS page cache keeps them hot), precompressed when the
+// browser accepts brotli or gzip.
+const uiRoot = [join(import.meta.dirname, 'public'), join(import.meta.dirname, '../../web/dist')].find((dir) =>
+  existsSync(join(dir, 'index.html'))
+)
+if (uiRoot) {
+  const cacheControl = (path: string, c: Context) =>
+    c.header('cache-control', path.includes('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache')
+  app.use('*', serveStatic({ root: uiRoot, precompressed: true, onFound: cacheControl }))
+  app.get('*', serveStatic({ root: uiRoot, path: 'index.html', precompressed: true, onFound: cacheControl }))
+} else {
+  app.get('*', (c) => c.text('UI not built. Run `pnpm build`.', 404))
 }
-app.get('*', async (c) => {
-  if (!existsSync(webRoot)) return c.text('UI not built. Run `pnpm build`.', 404)
-  const path = normalize(c.req.path).replace(/^(\.\.[/\\])+/, '')
-  const file = join(webRoot, path)
-  const target = file.startsWith(webRoot) && extname(file) && existsSync(file) ? file : join(webRoot, 'index.html')
-  const body = await readFile(target)
-  const immutable = target.includes(`${join(webRoot, 'assets')}`)
-  return c.body(body, 200, {
-    'content-type': TYPES[extname(target)] ?? 'application/octet-stream',
-    'cache-control': immutable ? 'public, max-age=31536000, immutable' : 'no-cache',
-  })
-})
 
 const server = serve({ fetch: app.fetch, port: config.port, hostname: config.host }, (info) => {
   console.log(`Bullship listening on http://localhost:${info.port}`)

@@ -2,8 +2,8 @@
 // then data and options side by side. The selected attempt lives in the URL (?attempt=N).
 import { Copy, RotateCcw } from 'lucide-react'
 import { Fragment, useEffect, useState, type ReactNode } from 'react'
-import type { JobAttempt, JobDetail, JobLogsResponse, TextField } from '../../src/shared/types.ts'
-import { JOB_TABS } from '../../src/shared/types.ts'
+import type { JobAttempt, JobDetail, JobLogsResponse, TextField } from '@bullship/shared'
+import { JOB_TABS } from '@bullship/shared'
 import { formatBytes, formatCount, formatTime, post, usePolled } from './api.ts'
 import { Action, Dot, Frame, Pager, Skeleton } from './components.tsx'
 import { go, homeHref, isTyping, jobHref, queueHref, withParams } from './router.ts'

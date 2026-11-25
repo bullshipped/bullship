@@ -1,0 +1,22 @@
+# Bullship: docker build -t bullship . && docker run -p 3200:3200 -e REDIS_URL=redis://host:6379 bullship
+FROM node:26-alpine AS build
+RUN npm install -g pnpm@12.0.0
+WORKDIR /src
+COPY pnpm-lock.yaml pnpm-workspace.yaml package.json ./
+COPY apps/server/package.json apps/server/
+COPY apps/web/package.json apps/web/
+COPY packages/shared/package.json packages/shared/
+COPY bench/package.json bench/
+RUN pnpm install --frozen-lockfile --filter 'bullship...'
+COPY . .
+RUN pnpm build
+
+# The runtime image is Node plus one bundled server file and the static UI: no node_modules.
+FROM node:26-alpine
+ENV NODE_ENV=production PORT=3200
+WORKDIR /app
+COPY --from=build /src/apps/server/dist ./
+USER node
+EXPOSE 3200
+HEALTHCHECK --interval=30s --timeout=3s CMD wget -qO /dev/null "http://127.0.0.1:$PORT/api/health" || exit 1
+CMD ["node", "server.js"]

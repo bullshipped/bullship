@@ -1,2 +1,12 @@
+packages:
+  - apps/*
+  - packages/*
+  - bench
 allowBuilds:
   msgpackr-extract: true
+# The geist font package lists Next.js as a peer; Bullship only uses its font files.
+packageExtensions:
+  geist:
+    peerDependenciesMeta:
+      next:
+        optional: true

@@ -3,8 +3,7 @@
     "target": "es2023",
     "module": "nodenext",
     "moduleResolution": "nodenext",
-    "lib": ["es2023", "dom", "dom.iterable"],
-    "jsx": "react-jsx",
+    "lib": ["es2023"],
     "strict": true,
     "noEmit": true,
     "skipLibCheck": true,
@@ -12,7 +11,6 @@
     "rewriteRelativeImportExtensions": false,
     "verbatimModuleSyntax": true,
     "erasableSyntaxOnly": true,
-    "types": ["node"]
-  },
-  "include": ["src", "web", "bench", "test", "scripts", "vite.config.ts"]
+    "types": []
+  }
 }

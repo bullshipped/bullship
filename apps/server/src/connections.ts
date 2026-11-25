@@ -1,0 +1,191 @@
+import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { Redis } from 'ioredis'
+import type { ConnectionInfo, NewConnection } from '@bullship/shared'
+import type { ConnectionConfig } from './config.ts'
+import { redact, type RedisPool } from './redis-pool.ts'
+
+export class ConnectionInputError extends Error {
+  readonly status: 400 | 403 | 404 | 409
+  constructor(message: string, status: 400 | 403 | 404 | 409 = 400) {
+    super(message)
+    this.status = status
+  }
+}
+
+/** One saved connection in connections.json. The URL is encrypted when a secret key is set. */
+interface SavedEntry {
+  id: string
+  name: string
+  prefix: string
+  url?: string
+  encryptedUrl?: string
+}
+
+/**
+ * Connections from the environment plus connections added in the app, which are saved to
+ * <dataDir>/connections.json. The file is written atomically, readable only by its owner
+ * (0600, directory 0700), and its URLs, which can hold passwords, never leave the server: the
+ * API reports host:port only. With BULLSHIP_SECRET_KEY set, URLs are encrypted with AES-256-GCM.
+ */
+export class ConnectionStore {
+  private readonly env: ConnectionConfig[]
+  private readonly saved: ConnectionConfig[] = []
+  private readonly pool: RedisPool
+  private readonly file: string
+  private readonly dataDir: string
+  private readonly key?: Buffer
+  readonly editable: boolean
+
+  constructor(env: ConnectionConfig[], pool: RedisPool, opts: { dataDir: string; secretKey?: string; editable: boolean }) {
+    this.env = env
+    this.pool = pool
+    this.dataDir = opts.dataDir
+    this.file = join(opts.dataDir, 'connections.json')
+    // scrypt makes a guessed passphrase expensive to test against a stolen file.
+    this.key = opts.secretKey ? scryptSync(opts.secretKey, 'bullship-connections-v1', 32) : undefined
+    this.editable = opts.editable
+    this.load()
+  }
+
+  list(): ConnectionConfig[] {
+    return [...this.env, ...this.saved]
+  }
+
+  info(c: ConnectionConfig): ConnectionInfo {
+    return {
+      id: c.id,
+      name: c.name,
+      prefix: c.prefix,
+      host: hostOf(c.url),
+      source: this.env.includes(c) ? 'env' : 'saved',
+      ...this.pool.status(c.id),
+    }
+  }
+
+  /** Checks that the Redis answers, then saves the connection. */
+  async add(input: NewConnection): Promise<ConnectionConfig> {
+    this.assertEditable()
+    const name = String(input.name ?? '').trim()
+    const url = String(input.url ?? '').trim()
+    const prefix = String(input.prefix ?? '').trim() || 'bull'
+    if (!name || name.length > 40) throw new ConnectionInputError('Give the connection a name of up to 40 characters')
+    const id = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
+    if (!id) throw new ConnectionInputError('The name needs at least one letter or digit')
+    if (this.list().some((c) => c.id === id)) throw new ConnectionInputError(`A connection named "${name}" already exists`, 409)
+    let parsed: URL
+    try {
+      parsed = new URL(url)
+    } catch {
+      throw new ConnectionInputError('Enter a URL like redis://:password@host:6379')
+    }
+    if (parsed.protocol !== 'redis:' && parsed.protocol !== 'rediss:') throw new ConnectionInputError('The URL must start with redis:// or rediss://')
+    if (/\s/.test(prefix) || prefix.length > 64) throw new ConnectionInputError('The prefix cannot contain spaces')
+    await ping(url)
+    const config = { id, name, url, prefix }
+    this.saved.push(config)
+    this.save()
+    this.pool.add(config)
+    return config
+  }
+
+  async remove(id: string) {
+    this.assertEditable()
+    const index = this.saved.findIndex((c) => c.id === id)
+    if (index === -1) {
+      if (this.env.some((c) => c.id === id)) throw new ConnectionInputError('This connection is set by an environment variable; remove it there', 400)
+      throw new ConnectionInputError(`Unknown connection: ${id}`, 404)
+    }
+    this.saved.splice(index, 1)
+    this.save()
+    await this.pool.remove(id)
+  }
+
+  private assertEditable() {
+    if (!this.editable) throw new ConnectionInputError('Connections are locked to environment variables (BULLSHIP_CONNECTIONS_EDITABLE=false)', 403)
+  }
+
+  private load() {
+    if (!existsSync(this.file)) return
+    const entries = (JSON.parse(readFileSync(this.file, 'utf8')) as { connections?: SavedEntry[] }).connections ?? []
+    let plain = 0
+    for (const entry of entries) {
+      if (this.env.some((c) => c.id === entry.id)) continue
+      let url = entry.url
+      if (entry.encryptedUrl) {
+        url = this.key ? decrypt(entry.encryptedUrl, this.key) : undefined
+        if (!url) {
+          console.error(`Saved connection "${entry.name}" is encrypted and BULLSHIP_SECRET_KEY is ${this.key ? 'wrong' : 'not set'}; skipping it.`)
+          continue
+        }
+      } else plain++
+      const config = { id: entry.id, name: entry.name, prefix: entry.prefix, url: url! }
+      this.saved.push(config)
+      this.pool.add(config)
+    }
+    // Encrypt entries saved before a key was set.
+    if (plain && this.key) this.save()
+    else if (plain) console.warn(`${this.file} stores Redis URLs unencrypted; set BULLSHIP_SECRET_KEY to encrypt them.`)
+  }
+
+  private save() {
+    const entries: SavedEntry[] = this.saved.map(({ id, name, prefix, url }) =>
+      this.key ? { id, name, prefix, encryptedUrl: encrypt(url, this.key) } : { id, name, prefix, url }
+    )
+    mkdirSync(this.dataDir, { recursive: true, mode: 0o700 })
+    const tmp = `${this.file}.${process.pid}.tmp`
+    writeFileSync(tmp, `${JSON.stringify({ version: 1, connections: entries }, null, 2)}\n`, { mode: 0o600 })
+    renameSync(tmp, this.file)
+  }
+}
+
+/** host:port of a Redis URL, never its credentials. */
+export function hostOf(url: string) {
+  try {
+    const u = new URL(url)
+    return `${u.hostname}:${u.port || 6379}`
+  } catch {
+    return ''
+  }
+}
+
+async function ping(url: string) {
+  const client = new Redis(url, {
+    lazyConnect: true,
+    enableOfflineQueue: false,
+    maxRetriesPerRequest: 0,
+    connectTimeout: 5_000,
+    retryStrategy: () => null,
+  })
+  // The error event carries the cause (wrong password, refused, DNS); the rejection often
+  // only says the connection closed.
+  let cause: string | undefined
+  client.on('error', (error) => (cause ??= error.message))
+  try {
+    await client.connect()
+    await client.ping()
+  } catch (error) {
+    throw new ConnectionInputError(`Could not reach Redis: ${redact(cause ?? (error as Error).message)}`)
+  } finally {
+    client.disconnect(false)
+  }
+}
+
+function encrypt(text: string, key: Buffer): string {
+  const iv = randomBytes(12)
+  const cipher = createCipheriv('aes-256-gcm', key, iv)
+  const body = Buffer.concat([cipher.update(text, 'utf8'), cipher.final()])
+  return ['v1', iv.toString('base64'), cipher.getAuthTag().toString('base64'), body.toString('base64')].join('.')
+}
+
+function decrypt(value: string, key: Buffer): string | undefined {
+  try {
+    const [, iv, tag, body] = value.split('.')
+    const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(iv, 'base64'))
+    decipher.setAuthTag(Buffer.from(tag, 'base64'))
+    return Buffer.concat([decipher.update(Buffer.from(body, 'base64')), decipher.final()]).toString('utf8')
+  } catch {
+    return undefined
+  }
+}

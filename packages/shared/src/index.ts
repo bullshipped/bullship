@@ -40,8 +40,22 @@ export interface ConnectionInfo {
   prefix: string
   /** host:port of the Redis server, without credentials. */
   host: string
+  /** "env" connections come from environment variables and cannot be removed in the app. */
+  source: 'env' | 'saved'
   state: string
   lastError?: string
+}
+
+export interface ConnectionsResponse {
+  connections: ConnectionInfo[]
+  /** False when BULLSHIP_CONNECTIONS_EDITABLE=false locks connections to the environment. */
+  editable: boolean
+}
+
+export interface NewConnection {
+  name: string
+  url: string
+  prefix?: string
 }
 
 export type HealthTone = 'danger' | 'warning' | 'paused' | 'success'

@@ -14,7 +14,7 @@
     "dist"
   ],
   "scripts": {
-    "dev": "node --watch src/index.ts",
+    "dev": "REDIS_URL=${REDIS_URL:-redis://localhost:6379} node --watch src/index.ts",
     "build": "rolldown -c && node build-ui.ts",
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit",

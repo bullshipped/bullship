@@ -1,6 +1,6 @@
 import { Check, ChevronDown, Database, Layers, Moon, Plus, Search, Sun } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import type { ConnectionInfo, QueueListResponse } from '@bullship/shared'
+import type { ConnectionInfo, ConnectionsResponse, QueueListResponse } from '@bullship/shared'
 import { formatCount, usePolled } from './api.ts'
 import { CommandPalette } from './CommandPalette.tsx'
 import { verdictOf } from '@bullship/shared'
@@ -14,7 +14,8 @@ const enc = encodeURIComponent
 
 export function App() {
   const route = useRoute()
-  const { data: connections, error } = usePolled<ConnectionInfo[]>('/connections', 10_000)
+  const { data: connectionList, error } = usePolled<ConnectionsResponse>('/connections', 10_000)
+  const connections = connectionList?.connections
   const conn = route.conn ?? connections?.[0]?.id
   const current = connections?.find((c) => c.id === conn)
 

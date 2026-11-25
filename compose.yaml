@@ -12,6 +12,9 @@ services:
     environment:
       REDIS_URL: ${REDIS_URL:-redis://redis:6379}
     extra_hosts: ["host.docker.internal:host-gateway"]
+    volumes: ["bullship-data:/data"]   # connections added in the app
     restart: unless-stopped
   redis:
     image: redis:8-alpine
+volumes:
+  bullship-data:

@@ -47,6 +47,18 @@ export class RedisPool {
     this.idleTimer.unref()
   }
 
+  add(config: ConnectionConfig) {
+    this.connections.set(config.id, config)
+  }
+
+  /** Forgets a connection and closes its client. */
+  async remove(id: string) {
+    this.connections.delete(id)
+    const client = this.slots.get(id)?.client
+    this.slots.delete(id)
+    await client?.quit().catch(() => client.disconnect(false))
+  }
+
   connection(id: string): ConnectionConfig | undefined {
     return this.connections.get(id)
   }
@@ -148,6 +160,6 @@ export class RedisPool {
   }
 }
 
-function redact(message: string): string {
+export function redact(message: string): string {
   return message.replace(/(rediss?:\/\/)[^@/\s]+@/gi, '$1[redacted]@')
 }

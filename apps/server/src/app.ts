@@ -1,18 +1,20 @@
 import { Hono } from 'hono'
 import type { Context } from 'hono'
-import type { ConnectionInfo, HealthResponse, JobState, JobTab } from '@bullship/shared'
+import type { ConnectionsResponse, HealthResponse, JobState, JobTab, NewConnection } from '@bullship/shared'
 import { JOB_SORTS, JOB_STATES, JOB_TABS, QUEUE_FILTERS, QUEUE_SORTS } from '@bullship/shared'
+import { ConnectionInputError, type ConnectionStore } from './connections.ts'
 import { LIMITS, NotFoundError, type QueueService } from './queues.ts'
 import { RedisUnavailableError, type RedisPool } from './redis-pool.ts'
 
 const RETRYABLE = new Set<JobState>(['failed', 'completed'])
 
-export function createApi(pool: RedisPool, service: QueueService, connections: { id: string; name: string; prefix: string; host: string }[]) {
+export function createApi(pool: RedisPool, service: QueueService, store: ConnectionStore) {
   const api = new Hono()
 
   api.onError((error, c) => {
     if (error instanceof NotFoundError) return c.json({ error: error.message }, 404)
     if (error instanceof BadRequest) return c.json({ error: error.message }, 400)
+    if (error instanceof ConnectionInputError) return c.json({ error: error.message }, error.status)
     if (error instanceof RedisUnavailableError) {
       c.header('Retry-After', String(Math.max(1, Math.ceil((error.retryAt - Date.now()) / 1000))))
       return c.json({ error: error.message }, 503)
@@ -33,10 +35,23 @@ export function createApi(pool: RedisPool, service: QueueService, connections: {
   })
 
   api.get('/connections', (c) =>
-    c.json(
-      connections.map((conn): ConnectionInfo => ({ ...conn, ...pool.status(conn.id) }))
-    )
+    c.json<ConnectionsResponse>({ connections: store.list().map((conn) => store.info(conn)), editable: store.editable })
   )
+
+  /** Saves a connection after checking that its Redis answers. */
+  api.post('/connections', async (c) => {
+    const body = await c.req.json<NewConnection>().catch(() => {
+      throw new BadRequest('Expected a JSON body')
+    })
+    return c.json(store.info(await store.add(body)), 201)
+  })
+
+  api.delete('/connections/:id', async (c) => {
+    const id = c.req.param('id')
+    await store.remove(id)
+    service.forgetQueues(id)
+    return c.json({ ok: true })
+  })
 
   const q = new Hono()
 

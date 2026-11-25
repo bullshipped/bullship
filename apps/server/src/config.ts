@@ -1,3 +1,6 @@
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+
 export interface ConnectionConfig {
   id: string
   name: string
@@ -8,7 +11,14 @@ export interface ConnectionConfig {
 export interface Config {
   port: number
   host: string
+  /** Connections from environment variables; connections added in the app are in the data dir. */
   connections: ConnectionConfig[]
+  /** Where connections added in the app are saved (connections.json). */
+  dataDir: string
+  /** Encrypts saved connection URLs when set. */
+  secretKey?: string
+  /** False locks connections to the environment: the app cannot add or remove any. */
+  connectionsEditable: boolean
 }
 
 const URL_VAR = /^BULLSHIP_REDIS_URL_([A-Z0-9_]+)$/
@@ -17,7 +27,8 @@ const URL_VAR = /^BULLSHIP_REDIS_URL_([A-Z0-9_]+)$/
  * Connections come from the environment:
  *   BULLSHIP_REDIS_URL_<NAME>=redis://host:6379
  *   BULLSHIP_REDIS_URL_<NAME>_PREFIX=bull   (optional, default "bull")
- * REDIS_URL alone gives one connection named "default".
+ * REDIS_URL alone gives one connection named "default". With neither, Bullship starts with no
+ * connections and the app asks for one.
  */
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const connections: ConnectionConfig[] = []
@@ -32,11 +43,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       prefix: env[`${key}_PREFIX`] || 'bull',
     })
   }
-  if (connections.length === 0) {
+  if (connections.length === 0 && env.REDIS_URL) {
     connections.push({
       id: 'default',
       name: 'Default',
-      url: env.REDIS_URL || 'redis://localhost:6379',
+      url: env.REDIS_URL,
       prefix: env.BULLSHIP_PREFIX || 'bull',
     })
   }
@@ -45,5 +56,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     port: Number(env.PORT) || 3200,
     host: env.HOST || '0.0.0.0',
     connections,
+    dataDir: env.BULLSHIP_DATA_DIR || join(homedir(), '.bullship'),
+    secretKey: env.BULLSHIP_SECRET_KEY || undefined,
+    connectionsEditable: env.BULLSHIP_CONNECTIONS_EDITABLE !== 'false',
   }
 }

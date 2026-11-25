@@ -5,6 +5,7 @@ import { serveStatic } from '@hono/node-server/serve-static'
 import { Hono, type Context } from 'hono'
 import { createApi } from './app.ts'
 import { loadConfig } from './config.ts'
+import { ConnectionStore } from './connections.ts'
 import { QueueService } from './queues.ts'
 import { RedisPool } from './redis-pool.ts'
 
@@ -12,25 +13,14 @@ const config = loadConfig()
 const pool = new RedisPool(config.connections)
 const service = new QueueService(pool)
 
-const app = new Hono()
-app.route(
-  '/api',
-  createApi(
-    pool,
-    service,
-    config.connections.map(({ id, name, prefix, url }) => ({ id, name, prefix, host: hostOf(url) }))
-  )
-)
+const store = new ConnectionStore(config.connections, pool, {
+  dataDir: config.dataDir,
+  secretKey: config.secretKey,
+  editable: config.connectionsEditable,
+})
 
-/** host:port of a Redis URL, never its credentials. */
-function hostOf(url: string) {
-  try {
-    const u = new URL(url)
-    return `${u.hostname}:${u.port || 6379}`
-  } catch {
-    return ''
-  }
-}
+const app = new Hono()
+app.route('/api', createApi(pool, service, store))
 
 // The built UI: next to the bundled server in dist/public, or apps/web/dist when running from
 // source. Files stream from disk (the OS page cache keeps them hot), precompressed when the
@@ -49,7 +39,8 @@ if (uiRoot) {
 
 const server = serve({ fetch: app.fetch, port: config.port, hostname: config.host }, (info) => {
   console.log(`Bullship listening on http://localhost:${info.port}`)
-  for (const c of config.connections) console.log(`  connection ${c.id} (prefix "${c.prefix}")`)
+  for (const c of store.list()) console.log(`  connection ${c.id} (prefix "${c.prefix}")`)
+  if (store.list().length === 0) console.log('  no connections yet: add one in the app')
 })
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {

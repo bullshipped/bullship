@@ -18,8 +18,8 @@ and options side by side.
 
 ## Run it
 
-Bullship needs one thing: the URL of the Redis your BullMQ apps use. It keeps no database,
-no volume and no state of its own, so there is nothing to migrate or back up.
+Bullship needs one thing: the URL of the Redis your BullMQ apps use. It keeps no database;
+the only state it writes is the connections you add in the app, in one small file.
 
 With Docker, from a clone of this repository:
 
@@ -68,10 +68,13 @@ All settings are environment variables:
 
 | Variable | Default | |
 | --- | --- | --- |
-| `REDIS_URL` | `redis://localhost:6379` | One connection, named "Default" |
+| `REDIS_URL` | | One connection, named "Default" |
 | `BULLSHIP_PREFIX` | `bull` | BullMQ key prefix for `REDIS_URL` |
 | `BULLSHIP_REDIS_URL_<NAME>` | | A connection named `<NAME>`; repeat for several Redis |
 | `BULLSHIP_REDIS_URL_<NAME>_PREFIX` | `bull` | BullMQ key prefix for that connection |
+| `BULLSHIP_DATA_DIR` | `~/.bullship` (`/data` in the image) | Where connections added in the app are saved |
+| `BULLSHIP_SECRET_KEY` | | Encrypts the saved connection URLs |
+| `BULLSHIP_CONNECTIONS_EDITABLE` | `true` | `false` stops the app from adding or removing connections |
 | `PORT` | `3200` | |
 | `HOST` | `0.0.0.0` | |
 
@@ -81,6 +84,18 @@ When any `BULLSHIP_REDIS_URL_<NAME>` is set, `REDIS_URL` is ignored. For example
 BULLSHIP_REDIS_URL_PROD=rediss://… BULLSHIP_REDIS_URL_PROD_PREFIX=bull \
 BULLSHIP_REDIS_URL_STAGING=redis://… pnpm start
 ```
+
+### Security
+
+Connections can also be added through the API (`POST /api/connections`, and `DELETE
+/api/connections/<id>` for saved ones); they are checked against Redis and saved to
+`connections.json` in the data directory. The file is readable only by Bullship's user (0600,
+directory 0700), and the API never returns a URL, only `host:port`. Set `BULLSHIP_SECRET_KEY`
+to encrypt the saved URLs (AES-256-GCM, key derived with scrypt); keep the key outside the data
+directory, for example in a secret manager. Bullship has no login yet, so anyone who can open it
+can add a connection, which makes the server connect to the host they name. Until auth arrives,
+keep Bullship on a private network, or set `BULLSHIP_CONNECTIONS_EDITABLE=false` and configure
+connections with environment variables only.
 
 Development: `pnpm dev` (API with reload on :3200, Vite on :5173). `pnpm workload` runs a demo
 workload with a failing queue and a queue without workers; `pnpm test` runs the integration

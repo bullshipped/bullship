@@ -27,14 +27,20 @@ export function SignInPage({ setup, onSignedIn }: { setup: boolean; onSignedIn: 
   }
   return (
     <main className="signin">
-      <form className="signin-form" onSubmit={(e) => void submit(e)} aria-describedby={error ? 'signin-error' : undefined}>
+      <form
+        className="signin-form"
+        onSubmit={(e) => void submit(e)}
+        aria-describedby={error ? 'signin-error' : undefined}
+      >
         <div className="signin-head">
           <span className="signin-mark">
             <Logo size={36} />
           </span>
           <h1>{setup ? 'Welcome to Bullship' : 'Sign in to Bullship'}</h1>
           <p className="signin-lede">
-            {setup ? 'Create the admin account. You add the rest of your team afterwards, in Settings › Users.' : 'Use the email and password your admin gave you.'}
+            {setup
+              ? 'Create the admin account. You add the rest of your team afterwards, in Settings › Users.'
+              : 'Use the email and password your admin gave you.'}
           </p>
         </div>
         <div className="signin-fields">
@@ -46,7 +52,14 @@ export function SignInPage({ setup, onSignedIn }: { setup: boolean; onSignedIn: 
           )}
           <label className="field">
             <span className="field-label">Email</span>
-            <input name="email" type="email" autoComplete={setup ? 'email' : 'username'} placeholder="you@company.com" required autoFocus={!setup} />
+            <input
+              name="email"
+              type="email"
+              autoComplete={setup ? 'email' : 'username'}
+              placeholder="you@company.com"
+              required
+              autoFocus={!setup}
+            />
           </label>
           <label className="field">
             <span className="field-label">Password</span>
@@ -69,7 +82,9 @@ export function SignInPage({ setup, onSignedIn }: { setup: boolean; onSignedIn: 
           </button>
         </div>
         <p className="signin-foot">
-          {setup ? 'This account can add connections and people, and change every setting.' : 'No account yet? Ask a Bullship admin to add you.'}
+          {setup
+            ? 'This account can add connections and people, and change every setting.'
+            : 'No account yet? Ask a Bullship admin to add you.'}
         </p>
       </form>
     </main>
@@ -77,7 +92,13 @@ export function SignInPage({ setup, onSignedIn }: { setup: boolean; onSignedIn: 
 }
 
 /** A password field with a show/hide button. */
-export function PasswordInput(props: { name: string; autoComplete: string; minLength?: number; invalid?: boolean; autoFocus?: boolean }) {
+export function PasswordInput(props: {
+  name: string
+  autoComplete: string
+  minLength?: number
+  invalid?: boolean
+  autoFocus?: boolean
+}) {
   const [show, setShow] = useState(false)
   return (
     <span className="pw">
@@ -90,7 +111,13 @@ export function PasswordInput(props: { name: string; autoComplete: string; minLe
         autoFocus={props.autoFocus}
         required
       />
-      <button type="button" className="icon-btn" aria-label={show ? 'Hide password' : 'Show password'} aria-pressed={show} onClick={() => setShow((s) => !s)}>
+      <button
+        type="button"
+        className="icon-btn"
+        aria-label={show ? 'Hide password' : 'Show password'}
+        aria-pressed={show}
+        onClick={() => setShow((s) => !s)}
+      >
         {show ? <EyeOff size={15} aria-hidden="true" /> : <Eye size={15} aria-hidden="true" />}
       </button>
     </span>

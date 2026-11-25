@@ -246,7 +246,6 @@ end
 return {enabled, out[1][1], out[2][1], out[1][2], out[2][2], out[1][3], out[2][3], out[1][4], out[2][4]}
 `
 
-
 /**
  * Lua: an error's fingerprint, its first line with the parts that vary swapped out, so one
  * problem is one group: emails become <email>, UUIDs and hex ids <id>, the property in

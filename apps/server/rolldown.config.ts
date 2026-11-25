@@ -7,5 +7,11 @@ import { defineConfig } from 'rolldown'
 export default defineConfig({
   input: { server: 'src/index.ts' },
   platform: 'node',
-  output: { dir: 'dist', format: 'esm', banner: (chunk) => (chunk.isEntry ? '#!/usr/bin/env -S node --max-semi-space-size=1' : ''), minify: true, cleanDir: true },
+  output: {
+    dir: 'dist',
+    format: 'esm',
+    banner: (chunk) => (chunk.isEntry ? '#!/usr/bin/env -S node --max-semi-space-size=1' : ''),
+    minify: true,
+    cleanDir: true,
+  },
 })

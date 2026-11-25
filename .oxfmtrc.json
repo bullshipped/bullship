@@ -4,5 +4,11 @@
   "singleQuote": true,
   "printWidth": 120,
   "trailingComma": "es5",
-  "ignorePatterns": ["**/*.css", "pnpm-lock.yaml"]
+  "ignorePatterns": [
+    "**/*.css",
+    "**/*.md",
+    "**/*.json",
+    "**/*.yaml",
+    "**/*.yml"
+  ]
 }

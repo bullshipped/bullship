@@ -11,7 +11,8 @@ const MIN = 60_000
 /** A failure rate at or above this is shown in red, and marks a minute as failing. */
 const FAILING_RATE = 0.05
 
-const hhmm = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+const hhmm = (ms: number) =>
+  new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
 const plural = (n: number, word: string) => `${formatCount(n)} ${word}${n === 1 ? '' : 's'}`
 const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0)
 const Mono = ({ children }: { children: ReactNode }) => <span className="mono">{children}</span>
@@ -33,19 +34,26 @@ export function verdict(q: QueueDetail, errors: QueueErrorsResponse | undefined)
   const withError = top ? (
     <>
       {' '}
-      {errors!.groups.length > 1 ? 'mostly with' : 'with'} <Mono>{top.signature.replace(/<(email|uuid|n|id|key)>/g, '…')}</Mono>
+      {errors!.groups.length > 1 ? 'mostly with' : 'with'}{' '}
+      <Mono>{top.signature.replace(/<(email|uuid|n|id|key)>/g, '…')}</Mono>
     </>
   ) : null
 
   switch (v.word) {
     case 'Paused':
-      return { ...v, headline: 'Taking no new jobs', why: `Workers finish ${plural(q.counts.active, 'active job')} and take no new ones. ${plural(waiting, 'job')} waiting.` }
+      return {
+        ...v,
+        headline: 'Taking no new jobs',
+        why: `Workers finish ${plural(q.counts.active, 'active job')} and take no new ones. ${plural(waiting, 'job')} waiting.`,
+      }
     case 'Stalled': {
       const rate = q.backlog.addedPerMin
       return {
         ...v,
         // Bullship sees connected workers, not when the last one left, so it dates the stall by the last finished job.
-        headline: q.backlog.lastFinishedAt ? `Nothing finished for ${formatCount(Math.max(1, Math.round((now - q.backlog.lastFinishedAt) / MIN)))} min` : 'No workers have connected',
+        headline: q.backlog.lastFinishedAt
+          ? `Nothing finished for ${formatCount(Math.max(1, Math.round((now - q.backlog.lastFinishedAt) / MIN)))} min`
+          : 'No workers have connected',
         why: `Nothing is processing. ${plural(waiting, 'job')} ${waiting === 1 ? 'is' : 'are'} waiting${rate ? ` and the backlog grows by about ${formatCount(Math.max(1, Math.round(rate)))} a minute` : ''}.`,
       }
     }
@@ -55,16 +63,28 @@ export function verdict(q: QueueDetail, errors: QueueErrorsResponse | undefined)
         headline: failingSince(q),
         why: (
           <>
-            {formatCount(failed)} of the last {plural(total, 'job')} failed{withError}.{(q.workers ?? 0) > 0 && ' Workers are up.'}
+            {formatCount(failed)} of the last {plural(total, 'job')} failed{withError}.
+            {(q.workers ?? 0) > 0 && ' Workers are up.'}
           </>
         ),
       }
     case 'Degraded':
       return q.recent
-        ? { ...v, headline: `${formatCount(failed)} failed in the last 30 min`, why: <>A few jobs fail{withError}. Everything else is processing normally.</> }
-        : { ...v, headline: `${plural(q.counts.failed, 'failed job')} kept`, why: 'Workers on this queue record no metrics, so Bullship cannot tell when they failed.' }
+        ? {
+            ...v,
+            headline: `${formatCount(failed)} failed in the last 30 min`,
+            why: <>A few jobs fail{withError}. Everything else is processing normally.</>,
+          }
+        : {
+            ...v,
+            headline: `${plural(q.counts.failed, 'failed job')} kept`,
+            why: 'Workers on this queue record no metrics, so Bullship cannot tell when they failed.',
+          }
     case 'Idle':
-      return { ...v, headline: q.backlog.nextScheduledAt ? `Idle until ${hhmm(q.backlog.nextScheduledAt)}` : 'Nothing to process' }
+      return {
+        ...v,
+        headline: q.backlog.nextScheduledAt ? `Idle until ${hhmm(q.backlog.nextScheduledAt)}` : 'Nothing to process',
+      }
     case 'Healthy':
       return q.recent
         ? {
@@ -72,7 +92,11 @@ export function verdict(q: QueueDetail, errors: QueueErrorsResponse | undefined)
             headline: 'Processing normally',
             why: `Processing ${plural(Math.round(total / 30), 'job')} a minute with no failures in the last 30 minutes.${q.workers ? ` ${plural(q.workers, 'worker')} online.` : ''}`,
           }
-        : { ...v, headline: 'No throughput data', why: 'Workers on this queue record no metrics. Start them with the metrics option to see failures and throughput over time.' }
+        : {
+            ...v,
+            headline: 'No throughput data',
+            why: 'Workers on this queue record no metrics. Start them with the metrics option to see failures and throughput over time.',
+          }
   }
 }
 
@@ -95,7 +119,8 @@ function failingSince(q: QueueDetail) {
 }
 
 /** Start time of the spark's i-th minute; its last value is the current minute. */
-const minuteAt = (q: QueueDetail, i: number) => (Math.floor(q.generatedAt / MIN) - (q.spark!.completed.length - 1 - i)) * MIN
+const minuteAt = (q: QueueDetail, i: number) =>
+  (Math.floor(q.generatedAt / MIN) - (q.spark!.completed.length - 1 - i)) * MIN
 
 function throughput(q: QueueDetail): { value: ReactNode; sub: string } {
   if (!q.spark) return { value: '—', sub: 'no metrics recorded' }
@@ -118,7 +143,10 @@ function throughput(q: QueueDetail): { value: ReactNode; sub: string } {
 }
 
 export function QueueHealth({ q, base, actions }: { q: QueueDetail; base: string; actions: ReactNode }) {
-  const { data: errors } = usePolled<QueueErrorsResponse>((q.recent?.failed ?? 0) > 0 ? `${base}/errors?minutes=30` : null, 10_000)
+  const { data: errors } = usePolled<QueueErrorsResponse>(
+    (q.recent?.failed ?? 0) > 0 ? `${base}/errors?minutes=30` : null,
+    10_000
+  )
   const v = verdict(q, errors)
   const waiting = q.counts.waiting + q.counts.prioritized
   const stalled = !q.isPaused && q.workers === 0 && waiting > 0
@@ -149,7 +177,11 @@ export function QueueHealth({ q, base, actions }: { q: QueueDetail; base: string
             <span className="stat-label">Waiting</span>
             <span className="stat-value">{formatCount(waiting)}</span>
             <span className="stat-sub">
-              {!oldest || waiting === 0 ? 'none waiting' : stalled ? `growing since ${hhmm(oldest)}` : `oldest ${formatCount(Math.max(0, Math.round((q.generatedAt - oldest) / MIN)))} min`}
+              {!oldest || waiting === 0
+                ? 'none waiting'
+                : stalled
+                  ? `growing since ${hhmm(oldest)}`
+                  : `oldest ${formatCount(Math.max(0, Math.round((q.generatedAt - oldest) / MIN)))} min`}
             </span>
           </div>
           <div className="stat">
@@ -169,12 +201,24 @@ export function QueueHealth({ q, base, actions }: { q: QueueDetail; base: string
                 '—'
               )}
             </span>
-            <span className="stat-sub">{q.recent ? `${formatCount(failed)} of ${plural(finished, 'job')}, 30 min` : 'no metrics recorded'}</span>
+            <span className="stat-sub">
+              {q.recent ? `${formatCount(failed)} of ${plural(finished, 'job')}, 30 min` : 'no metrics recorded'}
+            </span>
           </div>
           <div className="stat">
             <span className="stat-label">Workers</span>
-            <span className={`stat-value${q.workers === 0 && waiting > 0 ? ' bad' : ''}`}>{q.workers === null ? '—' : formatCount(q.workers)}</span>
-            <span className="stat-sub">{q.workers === null ? 'CLIENT LIST not allowed' : q.workers === 0 ? (waiting > 0 ? 'expected at least 1' : 'none connected') : 'all connected'}</span>
+            <span className={`stat-value${q.workers === 0 && waiting > 0 ? ' bad' : ''}`}>
+              {q.workers === null ? '—' : formatCount(q.workers)}
+            </span>
+            <span className="stat-sub">
+              {q.workers === null
+                ? 'CLIENT LIST not allowed'
+                : q.workers === 0
+                  ? waiting > 0
+                    ? 'expected at least 1'
+                    : 'none connected'
+                  : 'all connected'}
+            </span>
           </div>
         </div>
         <div className="chart-head">
@@ -202,7 +246,9 @@ export function QueueHealth({ q, base, actions }: { q: QueueDetail; base: string
             </div>
           </>
         ) : (
-          <p className="caption chart-body">No throughput recorded yet. BullMQ records it when workers finish jobs with the metrics option on.</p>
+          <p className="caption chart-body">
+            No throughput recorded yet. BullMQ records it when workers finish jobs with the metrics option on.
+          </p>
         )}
       </div>
     </section>

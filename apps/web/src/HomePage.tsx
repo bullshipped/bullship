@@ -1,6 +1,14 @@
 import { ChevronDown, ChevronRight, Folder, List, RotateCcw, Search } from 'lucide-react'
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
-import type { QueueDetail, QueueErrorsResponse, QueueFilter, QueueListResponse, QueueSort, QueueSummary, SortDir } from '@bullship/shared'
+import type {
+  QueueDetail,
+  QueueErrorsResponse,
+  QueueFilter,
+  QueueListResponse,
+  QueueSort,
+  QueueSummary,
+  SortDir,
+} from '@bullship/shared'
 import { QUEUE_FILTERS, QUEUE_SORTS } from '@bullship/shared'
 import { OTHER_GROUP, QUEUE_FILTER_MATCH, groupQueues, verdictOf, type QueueGroup } from '@bullship/shared'
 import { formatCount, post, usePolled } from './api.ts'
@@ -23,26 +31,42 @@ const FIRST_DIR: Record<QueueSort, SortDir> = {
 }
 const COMPLETED_HELP =
   'Completed jobs Redis still keeps. BullMQ deletes older ones past each job\u2019s removeOnComplete, so this is not a total.'
-const FILTER_LABEL: Record<QueueFilter, string> = { all: 'All', attention: 'Needs attention', failed: 'Has failed jobs', paused: 'Paused' }
+const FILTER_LABEL: Record<QueueFilter, string> = {
+  all: 'All',
+  attention: 'Needs attention',
+  failed: 'Has failed jobs',
+  paused: 'Paused',
+}
 
 /**
  * Home: an attention bar, the fleet overview, then every queue in one table, worst first.
  * Rows open the queue page. Filter, search, sort, page and the keyboard cursor are in the URL
  * (?show=&search=&sort=&dir=&page=&sel=).
  */
-export function HomePage({ conn, connName, params }: { conn: string; connName: string; host?: string; params: URLSearchParams }) {
+export function HomePage({
+  conn,
+  connName,
+  params,
+}: {
+  conn: string
+  connName: string
+  host?: string
+  params: URLSearchParams
+}) {
   const search = params.get('search') ?? ''
   const showParam = params.get('show') as QueueFilter | null
   const show: QueueFilter = showParam && (QUEUE_FILTERS as readonly string[]).includes(showParam) ? showParam : 'all'
   const sortParam = params.get('sort') as QueueSort | null
   const sort: QueueSort = sortParam && (QUEUE_SORTS as readonly string[]).includes(sortParam) ? sortParam : 'health'
-  const dir: SortDir = params.get('dir') === 'desc' || params.get('dir') === 'asc' ? (params.get('dir') as SortDir) : FIRST_DIR[sort]
+  const dir: SortDir =
+    params.get('dir') === 'desc' || params.get('dir') === 'asc' ? (params.get('dir') as SortDir) : FIRST_DIR[sort]
   const page = Math.max(1, Number(params.get('page')) || 1)
   const sel = params.get('sel')
   const set = (changes: Record<string, string | number | undefined | null>, replace = true) =>
     go(homeHref(conn, withParams(params, changes)), replace)
 
-  const listParam = params.get('list') === 'groups' || params.get('list') === 'flat' ? (params.get('list') as 'groups' | 'flat') : null
+  const listParam =
+    params.get('list') === 'groups' || params.get('list') === 'flat' ? (params.get('list') as 'groups' | 'flat') : null
   const [groupState, toggleGroup, expandGroup] = useGroupState(conn)
 
   // When every queue fits on one page, fetch them all once and filter, search and group in the
@@ -84,7 +108,8 @@ export function HomePage({ conn, connName, params }: { conn: string; connName: s
   const filterRef = useRef<HTMLInputElement>(null)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== '/' || isTyping(e) || e.metaKey || e.ctrlKey || e.altKey || document.querySelector('.overlay')) return
+      if (e.key !== '/' || isTyping(e) || e.metaKey || e.ctrlKey || e.altKey || document.querySelector('.overlay'))
+        return
       e.preventDefault()
       filterRef.current?.focus()
     }
@@ -105,7 +130,12 @@ export function HomePage({ conn, connName, params }: { conn: string; connName: s
           set({ sel: next.name })
           document.querySelector<HTMLElement>(`[data-queue="${CSS.escape(next.name)}"]`)?.focus()
         }
-      } else if (e.key === 'Enter' && sel && i >= 0 && !(e.target instanceof HTMLButtonElement || e.target instanceof HTMLAnchorElement)) {
+      } else if (
+        e.key === 'Enter' &&
+        sel &&
+        i >= 0 &&
+        !(e.target instanceof HTMLButtonElement || e.target instanceof HTMLAnchorElement)
+      ) {
         go(queueHref(conn, sel))
       }
     }
@@ -115,18 +145,32 @@ export function HomePage({ conn, connName, params }: { conn: string; connName: s
 
   const pages = view && !groups ? Math.max(1, Math.ceil(view.total / PAGE_SIZE)) : 1
   return (
-    <Frame crumbs={[<span key="c">{connName}</span>, <span key="q" className="here">Queues</span>]}>
+    <Frame
+      crumbs={[
+        <span key="c">{connName}</span>,
+        <span key="q" className="here">
+          Queues
+        </span>,
+      ]}
+    >
       <div className="page home">
         <h1>Queues</h1>
         <AttentionBar conn={conn} />
         {error && <div className="error">{error}</div>}
-        {data?.truncated && <div className="notice">Showing the first {formatCount(data.filterCounts.all)} queues found.</div>}
+        {data?.truncated && (
+          <div className="notice">Showing the first {formatCount(data.filterCounts.all)} queues found.</div>
+        )}
         {data && <Overview data={data} />}
         <div className="toolbar">
           <span className="filter-label">All queues</span>
           <div className="tabs" role="tablist" aria-label="Filter queues">
             {QUEUE_FILTERS.map((f) => (
-              <button key={f} role="tab" aria-selected={f === show} onClick={() => set({ show: f === 'all' ? undefined : f, page: undefined }, false)}>
+              <button
+                key={f}
+                role="tab"
+                aria-selected={f === show}
+                onClick={() => set({ show: f === 'all' ? undefined : f, page: undefined }, false)}
+              >
                 {FILTER_LABEL[f]} <span className="count">{view ? formatCount(view.filterCounts[f]) : ''}</span>
               </button>
             ))}
@@ -144,7 +188,14 @@ export function HomePage({ conn, connName, params }: { conn: string; connName: s
           </div>
           <label className="search-input">
             <Search size={14} aria-hidden="true" />
-            <input ref={filterRef} placeholder="Filter by name" aria-label="Filter queues by name" aria-keyshortcuts="/" value={search} onChange={(e) => set({ search: e.target.value, page: undefined })} />
+            <input
+              ref={filterRef}
+              placeholder="Filter by name"
+              aria-label="Filter queues by name"
+              aria-keyshortcuts="/"
+              value={search}
+              onChange={(e) => set({ search: e.target.value, page: undefined })}
+            />
             <kbd aria-hidden="true">/</kbd>
           </label>
         </div>
@@ -171,7 +222,13 @@ export function HomePage({ conn, connName, params }: { conn: string; connName: s
                 sort={sort}
                 dir={dir}
                 firstDir={FIRST_DIR[column]}
-                onSort={(c, d) => set({ sort: c === 'health' && d === 'asc' ? undefined : c, dir: c === 'health' && d === 'asc' ? undefined : d, page: undefined })}
+                onSort={(c, d) =>
+                  set({
+                    sort: c === 'health' && d === 'asc' ? undefined : c,
+                    dir: c === 'health' && d === 'asc' ? undefined : d,
+                    page: undefined,
+                  })
+                }
               />
             ))}
           </div>
@@ -198,7 +255,8 @@ export function HomePage({ conn, connName, params }: { conn: string; connName: s
                     {g.hidden > 0 && (
                       <button type="button" className="qrow grp-more" onClick={() => expandGroup(token)}>
                         <ChevronDown size={14} aria-hidden="true" />
-                        Show {formatCount(g.hidden)} more in {g.key === null ? 'Other' : <span className="mono">{g.key}</span>}
+                        Show {formatCount(g.hidden)} more in{' '}
+                        {g.key === null ? 'Other' : <span className="mono">{g.key}</span>}
                       </button>
                     )}
                   </Fragment>
@@ -207,20 +265,28 @@ export function HomePage({ conn, connName, params }: { conn: string; connName: s
             : rows.map((q) => <QueueRow key={q.name} q={q} conn={conn} sel={sel} onSelect={(n) => set({ sel: n })} />)}
           {view && (groups ? groups.length === 0 : rows.length === 0) && (
             <p className="caption empty">
-              {search ? `No queue matches \u201c${search}\u201d.` : show !== 'all' ? `No queues under \u201c${FILTER_LABEL[show]}\u201d.` : 'No BullMQ queues found under this prefix.'}
+              {search
+                ? `No queue matches \u201c${search}\u201d.`
+                : show !== 'all'
+                  ? `No queues under \u201c${FILTER_LABEL[show]}\u201d.`
+                  : 'No BullMQ queues found under this prefix.'}
             </p>
           )}
         </div>
-        {pages > 1 && <Pager page={page} pages={pages} setPage={(p) => set({ page: p === 1 ? undefined : p }, false)} />}
+        {pages > 1 && (
+          <Pager page={page} pages={pages} setPage={(p) => set({ page: p === 1 ? undefined : p }, false)} />
+        )}
         {groups && view ? (
           <p className="caption hint group-hint">
-            {formatCount(view.groupCount)} group{view.groupCount === 1 ? '' : 's'} from {formatCount(view.filterCounts.all)} queues (split at{' '}
-            <span className="mono">{view.grouping.sep}</span>). Groups with a problem open and show only their problem queues.{' '}
+            {formatCount(view.groupCount)} group{view.groupCount === 1 ? '' : 's'} from{' '}
+            {formatCount(view.filterCounts.all)} queues (split at <span className="mono">{view.grouping.sep}</span>).
+            Groups with a problem open and show only their problem queues.{' '}
             <a href={settingsHref(conn, 'grouping')}>Change grouping</a>
           </p>
         ) : (
           <p className="caption hint">
-            Click a column to sort. Completed counts the jobs Redis still keeps, which <code>removeOnComplete</code> caps. <kbd>j</kbd> <kbd>k</kbd> move between queues, <kbd>Enter</kbd> opens one.
+            Click a column to sort. Completed counts the jobs Redis still keeps, which <code>removeOnComplete</code>{' '}
+            caps. <kbd>j</kbd> <kbd>k</kbd> move between queues, <kbd>Enter</kbd> opens one.
           </p>
         )}
       </div>
@@ -228,7 +294,19 @@ export function HomePage({ conn, connName, params }: { conn: string; connName: s
   )
 }
 
-function QueueRow({ q, conn, sel, onSelect, child }: { q: QueueSummary; conn: string; sel: string | null; onSelect: (name: string) => void; child?: boolean }) {
+function QueueRow({
+  q,
+  conn,
+  sel,
+  onSelect,
+  child,
+}: {
+  q: QueueSummary
+  conn: string
+  sel: string | null
+  onSelect: (name: string) => void
+  child?: boolean
+}) {
   const waiting = q.counts.waiting + q.counts.prioritized
   const v = verdictOf(q)
   return (
@@ -251,7 +329,13 @@ function QueueRow({ q, conn, sel, onSelect, child }: { q: QueueSummary; conn: st
       <Num n={q.counts.active} />
       <Num n={q.counts.completed} />
       <Num n={q.counts.failed} danger={q.counts.failed > 0} />
-      {q.workers === null ? <span className="num zero" title="This Redis server does not allow CLIENT LIST">—</span> : <Num n={q.workers} danger={q.workers === 0 && waiting > 0} />}
+      {q.workers === null ? (
+        <span className="num zero" title="This Redis server does not allow CLIENT LIST">
+          —
+        </span>
+      ) : (
+        <Num n={q.workers} danger={q.workers === 0 && waiting > 0} />
+      )}
       <Sparkline spark={q.spark} />
     </a>
   )
@@ -301,7 +385,9 @@ const encList = (xs: string[]) => enc(xs.map(enc).join(','))
  * Which groups the user opened or closed against their default, and which show every row.
  * Kept for the browser session, per connection.
  */
-function useGroupState(conn: string): [{ flip: string[]; more: string[] }, (token: string) => void, (token: string) => void] {
+function useGroupState(
+  conn: string
+): [{ flip: string[]; more: string[] }, (token: string) => void, (token: string) => void] {
   const key = `bullship-groups:${conn}`
   const read = () => {
     try {
@@ -317,7 +403,8 @@ function useGroupState(conn: string): [{ flip: string[]; more: string[] }, (toke
     sessionStorage.setItem(key, JSON.stringify(next))
     setState(next)
   }
-  const toggle = (t: string) => update({ ...state, flip: state.flip.includes(t) ? state.flip.filter((x: string) => x !== t) : [...state.flip, t] })
+  const toggle = (t: string) =>
+    update({ ...state, flip: state.flip.includes(t) ? state.flip.filter((x: string) => x !== t) : [...state.flip, t] })
   const expand = (t: string) => update({ ...state, more: [...state.more, t] })
   return [state, toggle, expand]
 }
@@ -327,7 +414,8 @@ function filterLocally(data: QueueListResponse, show: QueueFilter, search: strin
   const needle = search.toLowerCase()
   const named = needle ? data.queues.filter((q) => q.name.toLowerCase().includes(needle)) : data.queues
   const filterCounts = { all: named.length, attention: 0, failed: 0, paused: 0 }
-  for (const q of named) for (const f of ['attention', 'failed', 'paused'] as const) if (QUEUE_FILTER_MATCH[f](q)) filterCounts[f]++
+  for (const q of named)
+    for (const f of ['attention', 'failed', 'paused'] as const) if (QUEUE_FILTER_MATCH[f](q)) filterCounts[f]++
   const queues = show === 'all' ? named : named.filter(QUEUE_FILTER_MATCH[show])
   return { ...data, queues, total: queues.length, filterCounts }
 }
@@ -340,7 +428,10 @@ const ATTENTION_ROWS = 10
  * each queue gets its headline and reason, read from its own detail only while open.
  */
 function AttentionBar({ conn }: { conn: string }) {
-  const { data } = usePolled<QueueListResponse>(`/c/${enc(conn)}/queues?filter=attention&sort=health&dir=asc&pageSize=${ATTENTION_ROWS}`, 5_000)
+  const { data } = usePolled<QueueListResponse>(
+    `/c/${enc(conn)}/queues?filter=attention&sort=health&dir=asc&pageSize=${ATTENTION_ROWS}`,
+    5_000
+  )
   const [open, setOpen] = useState(() => localStorage.getItem(ATTENTION_KEY) === '1')
   if (!data || data.total === 0) return null
   const worst = data.queues.some((q) => verdictOf(q).tone === 'danger')
@@ -356,7 +447,10 @@ function AttentionBar({ conn }: { conn: string }) {
           <Dot tone={worst ? 'danger' : 'warning'} />
           {n === 1 ? '1 queue needs attention' : `${formatCount(n)} queues need attention`}
         </span>
-        <span className="att-names mono">{data.queues.map((q) => q.name).join(', ')}{n > data.queues.length ? ', …' : ''}</span>
+        <span className="att-names mono">
+          {data.queues.map((q) => q.name).join(', ')}
+          {n > data.queues.length ? ', …' : ''}
+        </span>
         <span className="att-chev">
           {open ? 'Hide' : 'Show'}
           <ChevronDown size={14} aria-hidden="true" />
@@ -382,7 +476,10 @@ function AttentionRow({ conn, summary }: { conn: string; summary: QueueSummary }
   const base = `/c/${enc(conn)}/queues/${enc(summary.name)}`
   const { data: detail, reload } = usePolled<QueueDetail>(base, 5_000)
   const q = detail ?? null
-  const { data: errors } = usePolled<QueueErrorsResponse>((summary.recent?.failed ?? 0) > 0 ? `${base}/errors?minutes=30` : null, 15_000)
+  const { data: errors } = usePolled<QueueErrorsResponse>(
+    (summary.recent?.failed ?? 0) > 0 ? `${base}/errors?minutes=30` : null,
+    15_000
+  )
   const [confirmDialog, ask] = useConfirm()
   const [busy, setBusy] = useState(false)
   const [note, setNote] = useState<string>()
@@ -395,7 +492,8 @@ function AttentionRow({ conn, summary }: { conn: string; summary: QueueSummary }
       title: `Retry ${formatCount(failed)} failed jobs?`,
       body: (
         <p>
-          Moves every failed job in <code>{summary.name}</code> back to waiting. Jobs that partly ran before failing will run again.
+          Moves every failed job in <code>{summary.name}</code> back to waiting. Jobs that partly ran before failing
+          will run again.
         </p>
       ),
       confirmLabel: `Retry ${formatCount(failed)} jobs`,
@@ -423,7 +521,9 @@ function AttentionRow({ conn, summary }: { conn: string; summary: QueueSummary }
         </span>
         <span className="att-text">
           <span>{v?.headline ?? <Skeleton width={180} />}</span>
-          <span className="att-why" role={note ? 'status' : undefined}>{note ?? v?.why}</span>
+          <span className="att-why" role={note ? 'status' : undefined}>
+            {note ?? v?.why}
+          </span>
         </span>
       </a>
       {word === 'Stalled' ? (
@@ -457,11 +557,28 @@ function Overview({ data }: { data: QueueListResponse }) {
   return (
     <section className="card overview" aria-label="Overview">
       <div className="stats">
-        <Stat label="Waiting" value={formatCount(totals.waiting + totals.prioritized)} sub={`across ${formatCount(data.total)} queue${data.total === 1 ? '' : 's'}`} />
-        <Stat label="Failed" value={formatCount(totals.failed)} sub={!tp ? 'kept in Redis' : failed30 ? `${formatCount(failed30)} in the last 30 min` : 'none in 30 min'} />
+        <Stat
+          label="Waiting"
+          value={formatCount(totals.waiting + totals.prioritized)}
+          sub={`across ${formatCount(data.total)} queue${data.total === 1 ? '' : 's'}`}
+        />
+        <Stat
+          label="Failed"
+          value={formatCount(totals.failed)}
+          sub={!tp ? 'kept in Redis' : failed30 ? `${formatCount(failed30)} in the last 30 min` : 'none in 30 min'}
+        />
         <Stat
           label="Throughput"
-          value={tp ? <>{formatCount(Math.round(finished / tp.completed.length))}<span className="unit">/min</span></> : '—'}
+          value={
+            tp ? (
+              <>
+                {formatCount(Math.round(finished / tp.completed.length))}
+                <span className="unit">/min</span>
+              </>
+            ) : (
+              '—'
+            )
+          }
           sub={tp ? 'average, last 30 min' : 'enable worker metrics'}
         />
         <Stat
@@ -479,12 +596,22 @@ function Overview({ data }: { data: QueueListResponse }) {
       <div className="chart-head">
         <span>Jobs per minute, last 30 min</span>
         <span className="legend">
-          <span><i className="completed" />Completed</span>
-          <span><i className="failed" />Failed</span>
+          <span>
+            <i className="completed" />
+            Completed
+          </span>
+          <span>
+            <i className="failed" />
+            Failed
+          </span>
         </span>
       </div>
       <div className="chart-body">
-        {tp ? <StepChart series={tp} /> : <p className="caption">No throughput data. BullMQ records it when workers run with the metrics option.</p>}
+        {tp ? (
+          <StepChart series={tp} />
+        ) : (
+          <p className="caption">No throughput data. BullMQ records it when workers run with the metrics option.</p>
+        )}
       </div>
     </section>
   )
@@ -537,4 +664,3 @@ function useStableOrder(queues: QueueSummary[] | undefined, orderKey: string): Q
   order.current = [...kept, ...added]
   return order.current.map((n) => byName.get(n)!)
 }
-

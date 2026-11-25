@@ -7,7 +7,15 @@ import { Redis } from 'ioredis'
 const url = process.env.REDIS_URL || 'redis://localhost:6379'
 const conn = () => new Redis(url, { maxRetriesPerRequest: null })
 
-const BOUNCES = ['m.chen@acme.com', 'sales@vandelay.io', 'r.kim@pied.pi', 'jane@wayne.ent', 'ap@stark.io', 'h.ito@tyrell.jp', 'team@aperture.dev']
+const BOUNCES = [
+  'm.chen@acme.com',
+  'sales@vandelay.io',
+  'r.kim@pied.pi',
+  'jane@wayne.ent',
+  'ap@stark.io',
+  'h.ito@tyrell.jp',
+  'team@aperture.dev',
+]
 const EMAIL_ERRORS = [
   (i: number) => `SMTPError: 421 4.7.0 Too many concurrent connections (user-${i}@example.com)`,
   (i: number) => `SMTPError: 550 5.1.1 Recipient address rejected (${BOUNCES[i % BOUNCES.length]})`,
@@ -18,8 +26,18 @@ const EMAIL_ERRORS = [
 const plans = [
   // Several error types, so the Errors tab has rows to group: most are 421s, some are bounces to
   // different addresses (one group, many messages), a few are a code bug and an auth hiccup.
-  { name: 'email.send', failRate: 0.6, perMin: 40, err: (i: number) => EMAIL_ERRORS[i % 20 < 14 ? 0 : i % 20 < 18 ? 1 : i % 20 < 19 ? 2 : 3](i) },
-  { name: 'webhooks.deliver', failRate: 0.05, perMin: 30, err: (i: number) => `TimeoutError: Target did not respond within 10000 ms (hook ${i}12345)` },
+  {
+    name: 'email.send',
+    failRate: 0.6,
+    perMin: 40,
+    err: (i: number) => EMAIL_ERRORS[i % 20 < 14 ? 0 : i % 20 < 18 ? 1 : i % 20 < 19 ? 2 : 3](i),
+  },
+  {
+    name: 'webhooks.deliver',
+    failRate: 0.05,
+    perMin: 30,
+    err: (i: number) => `TimeoutError: Target did not respond within 10000 ms (hook ${i}12345)`,
+  },
   { name: 'billing.charge', failRate: 0, perMin: 10, err: () => '' },
   { name: 'media.transcode', failRate: 0, perMin: 8, err: () => '', noWorker: true },
   { name: 'reports.nightly', failRate: 0, perMin: 0, err: () => '' },
@@ -28,7 +46,12 @@ const plans = [
 ]
 
 function fleet() {
-  const quiet = (name: string, perMin = 3, failRate = 0, err = (i: number) => `UpstreamError: 502 from partner API (request ${i})`) => ({ name, failRate, perMin, err })
+  const quiet = (
+    name: string,
+    perMin = 3,
+    failRate = 0,
+    err = (i: number) => `UpstreamError: 502 from partner API (request ${i})`
+  ) => ({ name, failRate, perMin, err })
   return [
     ...['acme', 'globex', 'initech', 'umbrella', 'hooli'].map((t) => quiet(`billing.${t}`)),
     quiet('billing.stark', 6, 0.5, (i) => `CardDeclinedError: issuer declined charge ch_${i}`),
@@ -53,20 +76,53 @@ const EMAIL_NAMES = ['welcome-email', 'password-reset', 'invoice-receipt', 'dige
 for (const plan of plans) {
   const queue = new Queue(plan.name, { connection: conn() })
   await queue.waitUntilReady()
-  if (plan.name === 'reports.nightly') await queue.upsertJobScheduler('nightly', { pattern: '0 2 * * *' }, { name: 'nightly-rollup' })
+  if (plan.name === 'reports.nightly')
+    await queue.upsertJobScheduler('nightly', { pattern: '0 2 * * *' }, { name: 'nightly-rollup' })
   // Schedulers of each shape the Schedulers tab draws: a fast interval (a band), a cron every few
   // minutes, daily ones (one with a run limit and end date), and a weekly one.
   if (plan.name === 'email.send') {
     const keep = { removeOnComplete: 3000, removeOnFail: 2000 }
-    await queue.upsertJobScheduler('trial-ending-sweep', { every: 60_000 }, { name: 'trial-ending', data: { daysLeft: 3, template: 'trial-ending' }, opts: { attempts: 3, backoff: { type: 'exponential', delay: 5000 }, ...keep } })
-    await queue.upsertJobScheduler('password-reset-retry', { pattern: '*/5 * * * *' }, { name: 'password-reset', data: { batch: 50 }, opts: keep })
-    await queue.upsertJobScheduler('invoice-receipts-daily', { pattern: '0 6 * * *', tz: 'UTC' }, { name: 'invoice-receipt', data: { template: 'invoice-receipt', batch: 500 }, opts: { attempts: 5, backoff: { type: 'fixed', delay: 60_000 }, ...keep } })
-    await queue.upsertJobScheduler('onboarding-drip', { pattern: '0 10 * * *', tz: 'Europe/Berlin', limit: 30, endDate: Date.now() + 25 * 86_400_000 }, { name: 'welcome-email', data: { step: 'drip' }, opts: keep })
-    await queue.upsertJobScheduler('digest-weekly', { pattern: '0 9 * * 1', tz: 'Europe/Berlin' }, { name: 'digest-weekly', data: { period: 'week' }, opts: keep })
+    await queue.upsertJobScheduler(
+      'trial-ending-sweep',
+      { every: 60_000 },
+      {
+        name: 'trial-ending',
+        data: { daysLeft: 3, template: 'trial-ending' },
+        opts: { attempts: 3, backoff: { type: 'exponential', delay: 5000 }, ...keep },
+      }
+    )
+    await queue.upsertJobScheduler(
+      'password-reset-retry',
+      { pattern: '*/5 * * * *' },
+      { name: 'password-reset', data: { batch: 50 }, opts: keep }
+    )
+    await queue.upsertJobScheduler(
+      'invoice-receipts-daily',
+      { pattern: '0 6 * * *', tz: 'UTC' },
+      {
+        name: 'invoice-receipt',
+        data: { template: 'invoice-receipt', batch: 500 },
+        opts: { attempts: 5, backoff: { type: 'fixed', delay: 60_000 }, ...keep },
+      }
+    )
+    await queue.upsertJobScheduler(
+      'onboarding-drip',
+      { pattern: '0 10 * * *', tz: 'Europe/Berlin', limit: 30, endDate: Date.now() + 25 * 86_400_000 },
+      { name: 'welcome-email', data: { step: 'drip' }, opts: keep }
+    )
+    await queue.upsertJobScheduler(
+      'digest-weekly',
+      { pattern: '0 9 * * 1', tz: 'Europe/Berlin' },
+      { name: 'digest-weekly', data: { period: 'week' }, opts: keep }
+    )
   }
   // email.send runs on four named workers, so the Workers tab can compare them; sync.erp's worker
   // has no name option, so it shows up by connection id.
-  const names = plan.noWorker ? [] : plan.name === 'email.send' ? ['email-7f9c', 'email-a21e', 'email-3bd0', 'email-c88f'] : [plan.name === 'sync.erp' ? undefined : `${plan.name}-w1`]
+  const names = plan.noWorker
+    ? []
+    : plan.name === 'email.send'
+      ? ['email-7f9c', 'email-a21e', 'email-3bd0', 'email-c88f']
+      : [plan.name === 'sync.erp' ? undefined : `${plan.name}-w1`]
   for (const name of names) {
     new Worker(
       plan.name,
@@ -78,7 +134,12 @@ for (const plan of plans) {
         if (Math.random() < plan.failRate) throw new Error(plan.err(job.data.i))
         return { ok: true }
       },
-      { connection: conn(), ...(name && { name }), metrics: { maxDataPoints: MetricsTime.ONE_WEEK }, concurrency: plan.name === 'email.send' ? 3 : 5 }
+      {
+        connection: conn(),
+        ...(name && { name }),
+        metrics: { maxDataPoints: MetricsTime.ONE_WEEK },
+        concurrency: plan.name === 'email.send' ? 3 : 5,
+      }
     )
   }
   let i = 0
@@ -88,8 +149,21 @@ for (const plan of plans) {
       const email = plan.name === 'email.send'
       const name = email ? EMAIL_NAMES[n % EMAIL_NAMES.length] : 'job'
       // Some email jobs are prioritized or scheduled for later, so every tab and filter has something in it.
-      const extra = email ? { attempts: 3, backoff: { type: 'exponential', delay: 1000 }, ...(n % 9 === 0 && { priority: 1 + (n % 5) }), ...(n % 13 === 0 && { delay: 10 * 60_000 }) } : {}
-      queue.add(name, { i: n, user: `user-${n}@example.com` }, { removeOnComplete: email ? 3000 : 500, removeOnFail: 2000, ...extra }).catch((e: Error) => console.error(e.message))
+      const extra = email
+        ? {
+            attempts: 3,
+            backoff: { type: 'exponential', delay: 1000 },
+            ...(n % 9 === 0 && { priority: 1 + (n % 5) }),
+            ...(n % 13 === 0 && { delay: 10 * 60_000 }),
+          }
+        : {}
+      queue
+        .add(
+          name,
+          { i: n, user: `user-${n}@example.com` },
+          { removeOnComplete: email ? 3000 : 500, removeOnFail: 2000, ...extra }
+        )
+        .catch((e: Error) => console.error(e.message))
     }, 60_000 / plan.perMin)
   }
 }

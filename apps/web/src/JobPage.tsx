@@ -36,12 +36,29 @@ export function Json({ text }: { text: string }) {
   let last = 0
   for (const m of text.matchAll(JSON_TOKEN)) {
     if (m.index > last) out.push(text.slice(last, m.index))
-    if (m[1]) out.push(<span key={m.index} className={m[2] ? 'j-key' : 'j-str'}>{m[1]}</span>, m[2] ?? '')
-    else out.push(<span key={m.index} className="j-num">{m[3]}</span>)
+    if (m[1])
+      out.push(
+        <span key={m.index} className={m[2] ? 'j-key' : 'j-str'}>
+          {m[1]}
+        </span>,
+        m[2] ?? ''
+      )
+    else
+      out.push(
+        <span key={m.index} className="j-num">
+          {m[3]}
+        </span>
+      )
     last = m.index + m[0].length
   }
   out.push(text.slice(last))
-  return <>{out.map((p, i) => <Fragment key={i}>{p}</Fragment>)}</>
+  return (
+    <>
+      {out.map((p, i) => (
+        <Fragment key={i}>{p}</Fragment>
+      ))}
+    </>
+  )
 }
 
 function duration(ms: number) {
@@ -57,7 +74,10 @@ function statusLine(job: JobDetail): { tone?: string; text: string } {
   const last = job.attempts[job.attempts.length - 1]
   switch (job.state) {
     case 'failed':
-      return { tone: 'danger', text: `Failed after ${job.attemptsMade}${of} attempt${job.attemptsMade === 1 ? '' : 's'}` }
+      return {
+        tone: 'danger',
+        text: `Failed after ${job.attemptsMade}${of} attempt${job.attemptsMade === 1 ? '' : 's'}`,
+      }
     case 'completed':
       return { tone: 'success', text: `Completed on attempt ${last?.n ?? 1}${of}` }
     case 'active':
@@ -67,7 +87,12 @@ function statusLine(job: JobDetail): { tone?: string; text: string } {
     case 'unknown':
       return { text: 'Not in any state list (it may be moving between states)' }
     default:
-      return { text: job.state === 'waiting' ? 'Waiting for a worker' : `${job.state[0].toUpperCase()}${job.state.slice(1)}, not started` }
+      return {
+        text:
+          job.state === 'waiting'
+            ? 'Waiting for a worker'
+            : `${job.state[0].toUpperCase()}${job.state.slice(1)}, not started`,
+      }
   }
 }
 
@@ -78,7 +103,10 @@ function Trace({ field }: { field: TextField }) {
     <pre className="codebox trace">
       <span className="trace-head">{head}</span>
       {frames.map((line, i) => (
-        <span key={i} className={line.includes('node_modules') || line.includes('node:internal') ? 'frame' : 'frame app'}>
+        <span
+          key={i}
+          className={line.includes('node_modules') || line.includes('node:internal') ? 'frame' : 'frame app'}
+        >
           {'\n'}
           {line}
         </span>
@@ -112,8 +140,8 @@ function Outcome({ job, attempt }: { job: JobDetail; attempt: JobAttempt }) {
         )}
         {sameAs.length > 0 && (
           <p className="caption">
-            {sameAs.length === 1 ? `Attempt ${sameAs[0].n}` : `Attempts ${sameAs.map((a) => a.n).join(', ')}`} failed with the
-            same error.
+            {sameAs.length === 1 ? `Attempt ${sameAs[0].n}` : `Attempts ${sameAs.map((a) => a.n).join(', ')}`} failed
+            with the same error.
           </p>
         )}
       </>
@@ -121,7 +149,9 @@ function Outcome({ job, attempt }: { job: JobDetail; attempt: JobAttempt }) {
   }
   if (attempt.outcome === 'completed') {
     return job.returnvalue ? (
-      <pre className="codebox"><Json text={pretty(job.returnvalue)} /></pre>
+      <pre className="codebox">
+        <Json text={pretty(job.returnvalue)} />
+      </pre>
     ) : (
       <p className="caption">Completed with no return value.</p>
     )
@@ -149,10 +179,13 @@ function CopyButton({ text, label = 'Copy', small = true }: { text: string; labe
       type="button"
       className={small ? 'sm' : undefined}
       onClick={() => {
-        navigator.clipboard?.writeText(text).then(() => {
-          setDone(true)
-          setTimeout(() => setDone(false), 1500)
-        }, () => {})
+        navigator.clipboard?.writeText(text).then(
+          () => {
+            setDone(true)
+            setTimeout(() => setDone(false), 1500)
+          },
+          () => {}
+        )
       }}
     >
       <Copy size={small ? 12 : 14} aria-hidden="true" />
@@ -180,7 +213,19 @@ function FieldBlock({ title, field }: { title: string; field: TextField }) {
   )
 }
 
-export function JobPage({ conn, connName, queue, id, params }: { conn: string; connName: string; queue: string; id: string; params: URLSearchParams }) {
+export function JobPage({
+  conn,
+  connName,
+  queue,
+  id,
+  params,
+}: {
+  conn: string
+  connName: string
+  queue: string
+  id: string
+  params: URLSearchParams
+}) {
   const base = `/c/${enc(conn)}/queues/${enc(queue)}/jobs/${enc(id)}`
   const { data: job, error, reload } = usePolled<JobDetail>(base, 5_000)
   const [logStart, setLogStart] = useState(0)
@@ -191,8 +236,11 @@ export function JobPage({ conn, connName, queue, id, params }: { conn: string; c
   const denied = useDenied('operator')
 
   const requested = Number(params.get('attempt')) || undefined
-  const selected = job ? (job.attempts.find((a) => a.n === requested) ?? job.attempts[job.attempts.length - 1]) : undefined
-  const selectAttempt = (n: number) => go(`${jobHref(conn, queue, id)}${toQuery(withParams(params, { attempt: n }))}`, true)
+  const selected = job
+    ? (job.attempts.find((a) => a.n === requested) ?? job.attempts[job.attempts.length - 1])
+    : undefined
+  const selectAttempt = (n: number) =>
+    go(`${jobHref(conn, queue, id)}${toQuery(withParams(params, { attempt: n }))}`, true)
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -200,7 +248,11 @@ export function JobPage({ conn, connName, queue, id, params }: { conn: string; c
       if (e.key === 'Escape') {
         if (confirmRemove) setConfirmRemove(false)
         else go(queueHref(conn, queue))
-      } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'h' || e.key === 'l') && job && selected) {
+      } else if (
+        (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'h' || e.key === 'l') &&
+        job &&
+        selected
+      ) {
         const i = job.attempts.indexOf(selected)
         const next = job.attempts[i + (e.key === 'ArrowRight' || e.key === 'l' ? 1 : -1)]
         if (next) selectAttempt(next.n)
@@ -216,7 +268,11 @@ export function JobPage({ conn, connName, queue, id, params }: { conn: string; c
       await post(`${base}/${action}`)
       if (action === 'remove') go(queueHref(conn, queue))
       else {
-        setNote(action === 'retry' ? `Moved to waiting. Attempt ${(job?.attemptsMade ?? 0) + 1} runs when a worker picks it up.` : `Promoted job ${id} to waiting.`)
+        setNote(
+          action === 'retry'
+            ? `Moved to waiting. Attempt ${(job?.attemptsMade ?? 0) + 1} runs when a worker picks it up.`
+            : `Promoted job ${id} to waiting.`
+        )
         go(jobHref(conn, queue, id), true)
         reload()
       }
@@ -232,163 +288,210 @@ export function JobPage({ conn, connName, queue, id, params }: { conn: string; c
   return (
     <Frame
       crumbs={[
-        <a key="c" href={homeHref(conn, { sel: queue })}>{connName}</a>,
-        <a key="q" className="mono" href={queueHref(conn, queue)}>{queue}</a>,
-        ...(job && job.state !== 'unknown' ? [<a key="s" href={queueHref(conn, queue, { tab: job.state in JOB_TABS ? job.state : undefined })}>{job.state[0].toUpperCase() + job.state.slice(1)}</a>] : []),
-        <span key="id" className="mono here">#{id}</span>,
+        <a key="c" href={homeHref(conn, { sel: queue })}>
+          {connName}
+        </a>,
+        <a key="q" className="mono" href={queueHref(conn, queue)}>
+          {queue}
+        </a>,
+        ...(job && job.state !== 'unknown'
+          ? [
+              <a key="s" href={queueHref(conn, queue, { tab: job.state in JOB_TABS ? job.state : undefined })}>
+                {job.state[0].toUpperCase() + job.state.slice(1)}
+              </a>,
+            ]
+          : []),
+        <span key="id" className="mono here">
+          #{id}
+        </span>,
       ]}
     >
-    <div className="page job">
-      {error && <div className="error">{error}</div>}
+      <div className="page job">
+        {error && <div className="error">{error}</div>}
 
-      <header className="job-head">
-        <div className="stack tight">
-          <h1 className="job-title">
-            <span className="mono">{job?.name ?? <Skeleton width={160} />}</span> <span className="faint">#{id}</span>
-          </h1>
-          {status ? (
-            <span className="status" data-tone={status.tone}>
-              <span className="dot" />
-              {status.text}
-            </span>
-          ) : (
-            <Skeleton width={200} />
-          )}
-          {job && (
-            <p className="meta">
-              <span>
-                Queue <a className="mono" href={queueHref(conn, queue)}>{queue}</a>
+        <header className="job-head">
+          <div className="stack tight">
+            <h1 className="job-title">
+              <span className="mono">{job?.name ?? <Skeleton width={160} />}</span> <span className="faint">#{id}</span>
+            </h1>
+            {status ? (
+              <span className="status" data-tone={status.tone}>
+                <span className="dot" />
+                {status.text}
               </span>
-              <span title={formatTime(job.timestamp)}>
-                Added <b>{clock(job.timestamp)}</b>
-              </span>
-              {job.parent && (
-                <span>
-                  Parent <a className="mono" href={jobHref(conn, job.parent.queue, job.parent.id)}>{job.parent.queue} #{job.parent.id}</a>
-                </span>
-              )}
-              <span>
-                Priority <b>{job.priority}</b>
-              </span>
-              {job.delay > 0 && (
-                <span>
-                  Delay <b>{formatCount(job.delay)} ms</b>
-                </span>
-              )}
-            </p>
-          )}
-        </div>
-        {job && (
-          <div className="actions">
-            <Action variant="primary" busy={busy} onClick={() => act('retry')} disabledReason={denied || (!finished && 'Only failed or completed jobs can be retried')}>
-              <RotateCcw size={14} aria-hidden="true" />
-              Retry
-            </Action>
-            {job.state === 'delayed' && (
-              <Action busy={busy} onClick={() => act('promote')} disabledReason={denied} quiet>
-                Promote
-              </Action>
+            ) : (
+              <Skeleton width={200} />
             )}
-            <CopyButton text={id} label="Copy ID" small={false} />
-            <Action busy={busy} onClick={() => setConfirmRemove(true)} disabledReason={denied || (job.state === 'active' && 'Active jobs are locked by a worker')} quiet={!!denied}>
-              Remove
-            </Action>
+            {job && (
+              <p className="meta">
+                <span>
+                  Queue{' '}
+                  <a className="mono" href={queueHref(conn, queue)}>
+                    {queue}
+                  </a>
+                </span>
+                <span title={formatTime(job.timestamp)}>
+                  Added <b>{clock(job.timestamp)}</b>
+                </span>
+                {job.parent && (
+                  <span>
+                    Parent{' '}
+                    <a className="mono" href={jobHref(conn, job.parent.queue, job.parent.id)}>
+                      {job.parent.queue} #{job.parent.id}
+                    </a>
+                  </span>
+                )}
+                <span>
+                  Priority <b>{job.priority}</b>
+                </span>
+                {job.delay > 0 && (
+                  <span>
+                    Delay <b>{formatCount(job.delay)} ms</b>
+                  </span>
+                )}
+              </p>
+            )}
+          </div>
+          {job && (
+            <div className="actions">
+              <Action
+                variant="primary"
+                busy={busy}
+                onClick={() => act('retry')}
+                disabledReason={denied || (!finished && 'Only failed or completed jobs can be retried')}
+              >
+                <RotateCcw size={14} aria-hidden="true" />
+                Retry
+              </Action>
+              {job.state === 'delayed' && (
+                <Action busy={busy} onClick={() => act('promote')} disabledReason={denied} quiet>
+                  Promote
+                </Action>
+              )}
+              <CopyButton text={id} label="Copy ID" small={false} />
+              <Action
+                busy={busy}
+                onClick={() => setConfirmRemove(true)}
+                disabledReason={denied || (job.state === 'active' && 'Active jobs are locked by a worker')}
+                quiet={!!denied}
+              >
+                Remove
+              </Action>
+            </div>
+          )}
+        </header>
+        {confirmRemove && (
+          <div className="confirm" role="alert">
+            <span>
+              Remove job #{id} from <code>{queue}</code>? Its data and logs are deleted.
+            </span>
+            <span className="actions">
+              <button className="danger solid" disabled={busy} onClick={() => act('remove')} autoFocus>
+                Remove job
+              </button>
+              <button onClick={() => setConfirmRemove(false)}>Cancel</button>
+            </span>
           </div>
         )}
-      </header>
-      {confirmRemove && (
-        <div className="confirm" role="alert">
-          <span>
-            Remove job #{id} from <code>{queue}</code>? Its data and logs are deleted.
-          </span>
-          <span className="actions">
-            <button className="danger solid" disabled={busy} onClick={() => act('remove')} autoFocus>
-              Remove job
-            </button>
-            <button onClick={() => setConfirmRemove(false)}>Cancel</button>
-          </span>
-        </div>
-      )}
-      {note && (
-        <p className="caption" role="status">
-          {note}
-        </p>
-      )}
+        {note && (
+          <p className="caption" role="status">
+            {note}
+          </p>
+        )}
 
-      {job && selected && (
-        <>
-          <section className="sec">
-            <h2>
-              Attempts {job.backoff && <span className="caption">{job.backoff}</span>}
-            </h2>
-            <div className="attempts" role="tablist" aria-label="Attempts">
-              {job.attempts.map((a, i) => {
-                const prev = job.attempts[i - 1]
-                const gap = prev?.finishedAt && a.startedAt ? a.startedAt - prev.finishedAt : undefined
-                return (
-                  <Fragment key={a.n}>
-                    {i > 0 && (
-                      <span className="gap" title={gap !== undefined ? 'Wait between attempts (backoff)' : undefined}>
-                        {gap !== undefined ? duration(gap) : ''}
-                      </span>
-                    )}
-                    <button role="tab" className="attempt" aria-selected={a.n === selected.n} onClick={() => selectAttempt(a.n)}>
-                      <span className="attempt-name">
-                        <Dot tone={TONE[a.outcome]} />
-                        Attempt {a.n}
-                      </span>
-                      <span
-                        className="caption"
-                        title={
-                          a.startedAt || a.outcome === 'pending'
-                            ? undefined
-                            : 'BullMQ keeps times only for the latest attempt. Earlier ones come from the queue\u2019s event stream, which BullMQ trims to about 10,000 events, so this attempt\u2019s have been dropped.'
-                        }
+        {job && selected && (
+          <>
+            <section className="sec">
+              <h2>Attempts {job.backoff && <span className="caption">{job.backoff}</span>}</h2>
+              <div className="attempts" role="tablist" aria-label="Attempts">
+                {job.attempts.map((a, i) => {
+                  const prev = job.attempts[i - 1]
+                  const gap = prev?.finishedAt && a.startedAt ? a.startedAt - prev.finishedAt : undefined
+                  return (
+                    <Fragment key={a.n}>
+                      {i > 0 && (
+                        <span className="gap" title={gap !== undefined ? 'Wait between attempts (backoff)' : undefined}>
+                          {gap !== undefined ? duration(gap) : ''}
+                        </span>
+                      )}
+                      <button
+                        role="tab"
+                        className="attempt"
+                        aria-selected={a.n === selected.n}
+                        onClick={() => selectAttempt(a.n)}
                       >
-                        {a.startedAt ? clock(a.startedAt) : a.outcome === 'pending' ? 'not started' : 'time no longer kept'}
-                        {a.startedAt && a.finishedAt ? `, ${duration(a.finishedAt - a.startedAt)}` : a.outcome === 'active' ? ', running' : ''}
-                      </span>
-                    </button>
-                  </Fragment>
-                )
-              })}
-            </div>
-          </section>
+                        <span className="attempt-name">
+                          <Dot tone={TONE[a.outcome]} />
+                          Attempt {a.n}
+                        </span>
+                        <span
+                          className="caption"
+                          title={
+                            a.startedAt || a.outcome === 'pending'
+                              ? undefined
+                              : 'BullMQ keeps times only for the latest attempt. Earlier ones come from the queue\u2019s event stream, which BullMQ trims to about 10,000 events, so this attempt\u2019s have been dropped.'
+                          }
+                        >
+                          {a.startedAt
+                            ? clock(a.startedAt)
+                            : a.outcome === 'pending'
+                              ? 'not started'
+                              : 'time no longer kept'}
+                          {a.startedAt && a.finishedAt
+                            ? `, ${duration(a.finishedAt - a.startedAt)}`
+                            : a.outcome === 'active'
+                              ? ', running'
+                              : ''}
+                        </span>
+                      </button>
+                    </Fragment>
+                  )
+                })}
+              </div>
+            </section>
 
-          <section className="sec">
-            <div className="sec-head">
+            <section className="sec">
+              <div className="sec-head">
+                <h2>
+                  {selected.outcome === 'failed'
+                    ? 'Error'
+                    : selected.outcome === 'completed'
+                      ? 'Return value'
+                      : 'Progress'}{' '}
+                  <span className="caption">attempt {selected.n}</span>
+                </h2>
+                {selected.outcome === 'failed' && (selected.trace || selected.reason) && (
+                  <CopyButton text={(selected.trace ?? selected.reason)!.value} />
+                )}
+              </div>
+              <Outcome job={job} attempt={selected} />
+            </section>
+
+            <section className="sec">
               <h2>
-                {selected.outcome === 'failed' ? 'Error' : selected.outcome === 'completed' ? 'Return value' : 'Progress'}{' '}
-                <span className="caption">attempt {selected.n}</span>
+                Logs <span className="caption">{formatCount(logs?.total ?? job.logCount)}, all attempts</span>
               </h2>
-              {selected.outcome === 'failed' && (selected.trace || selected.reason) && (
-                <CopyButton text={(selected.trace ?? selected.reason)!.value} />
+              {logs?.logs.length ? (
+                <pre className="codebox logs">{logs.logs.join('\n')}</pre>
+              ) : (
+                <p className="caption">No logs. Workers write logs with job.log().</p>
               )}
+              {logs && logs.total > LOG_PAGE && (
+                <Pager
+                  page={Math.floor(logStart / LOG_PAGE) + 1}
+                  pages={Math.ceil(logs.total / LOG_PAGE)}
+                  setPage={(p) => setLogStart((p - 1) * LOG_PAGE)}
+                />
+              )}
+            </section>
+
+            <div className="two">
+              <FieldBlock title="Data" field={job.data} />
+              <FieldBlock title="Options" field={job.opts} />
             </div>
-            <Outcome job={job} attempt={selected} />
-          </section>
-
-          <section className="sec">
-            <h2>
-              Logs <span className="caption">{formatCount(logs?.total ?? job.logCount)}, all attempts</span>
-            </h2>
-            {logs?.logs.length ? (
-              <pre className="codebox logs">{logs.logs.join('\n')}</pre>
-            ) : (
-              <p className="caption">No logs. Workers write logs with job.log().</p>
-            )}
-            {logs && logs.total > LOG_PAGE && (
-              <Pager page={Math.floor(logStart / LOG_PAGE) + 1} pages={Math.ceil(logs.total / LOG_PAGE)} setPage={(p) => setLogStart((p - 1) * LOG_PAGE)} />
-            )}
-          </section>
-
-          <div className="two">
-            <FieldBlock title="Data" field={job.data} />
-            <FieldBlock title="Options" field={job.opts} />
-          </div>
-        </>
-      )}
-    </div>
+          </>
+        )}
+      </div>
     </Frame>
   )
 }

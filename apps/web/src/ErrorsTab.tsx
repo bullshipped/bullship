@@ -3,9 +3,28 @@
 // facts on the left, the latest job's stack trace, data and the distinct messages on the right.
 // Resolve and mute state lives in Redis (bullship:errors:<prefix>:<queue>), shared by everyone
 // using the connection. Window, list and sort live in the URL (?ewin=&ev=&esort=).
-import { BellOff, Check, ChevronDown, ChevronRight, ChevronUp, Copy, Bell, Ellipsis, FileText, RotateCcw, Trash2 } from 'lucide-react'
+import {
+  BellOff,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  ChevronUp,
+  Copy,
+  Bell,
+  Ellipsis,
+  FileText,
+  RotateCcw,
+  Trash2,
+} from 'lucide-react'
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
-import type { ErrorStateEntry, ErrorTabGroup, ErrorTabResponse, ErrorWindow, JobDetail, MuteMode } from '@bullship/shared'
+import type {
+  ErrorStateEntry,
+  ErrorTabGroup,
+  ErrorTabResponse,
+  ErrorWindow,
+  JobDetail,
+  MuteMode,
+} from '@bullship/shared'
 import { ERROR_WINDOWS } from '@bullship/shared'
 import { api, formatCount, usePolled } from './api.ts'
 import { Json, pretty } from './JobPage.tsx'
@@ -13,13 +32,24 @@ import { hhmm } from './jobFilters.ts'
 import { go, isTyping, jobHref, queueHref } from './router.ts'
 import { useDenied } from './auth.tsx'
 
-type Ask = (o: { title: string; body: ReactNode; confirmLabel: string; typeToConfirm?: string; danger?: boolean }) => Promise<boolean>
+type Ask = (o: {
+  title: string
+  body: ReactNode
+  confirmLabel: string
+  typeToConfirm?: string
+  danger?: boolean
+}) => Promise<boolean>
 type List = 'open' | 'muted' | 'resolved'
 type Sort = 'count' | 'latest' | 'oldest'
 
 const enc = encodeURIComponent
 const WINDOW_LABEL: Record<ErrorWindow, string> = { '1h': '1 hour', '24h': '24 hours', '7d': '7 days', all: 'All time' }
-const AXIS_START: Record<ErrorWindow, string> = { '1h': '1 h ago', '24h': '24 h ago', '7d': '7 days ago', all: '30 days ago' }
+const AXIS_START: Record<ErrorWindow, string> = {
+  '1h': '1 h ago',
+  '24h': '24 h ago',
+  '7d': '7 days ago',
+  all: '30 days ago',
+}
 const SORT_LABEL: Record<Sort, string> = { count: 'Most failures', latest: 'Latest', oldest: 'Oldest' }
 const HOT_MS = 3 * 3_600_000
 const DAY = 86_400_000
@@ -50,7 +80,15 @@ function slotLabel(start: number, end: number, slotMs: number) {
 function Fp({ fp }: { fp: string }) {
   return (
     <>
-      {fp.split(/(<email>|<n>|<id>|<key>)/).map((part, i) => (i % 2 ? <span key={i} className="ph">{part}</span> : <Fragment key={i}>{part}</Fragment>))}
+      {fp.split(/(<email>|<n>|<id>|<key>)/).map((part, i) =>
+        i % 2 ? (
+          <span key={i} className="ph">
+            {part}
+          </span>
+        ) : (
+          <Fragment key={i}>{part}</Fragment>
+        )
+      )}
     </>
   )
 }
@@ -76,12 +114,27 @@ function Tags({ g }: { g: ErrorTabGroup }) {
   )
 }
 
-export function ErrorsTab(props: { conn: string; queue: string; base: string; params: URLSearchParams; set: (c: Record<string, string | undefined>, replace?: boolean) => void; ask: Ask; setNote: (n: string) => void }) {
+export function ErrorsTab(props: {
+  conn: string
+  queue: string
+  base: string
+  params: URLSearchParams
+  set: (c: Record<string, string | undefined>, replace?: boolean) => void
+  ask: Ask
+  setNote: (n: string) => void
+}) {
   const { conn, queue, base, params, set, ask } = props
-  const win = (ERROR_WINDOWS as readonly string[]).includes(params.get('ewin') ?? '') ? (params.get('ewin') as ErrorWindow) : '24h'
-  const list: List = params.get('ev') === 'muted' || params.get('ev') === 'resolved' ? (params.get('ev') as List) : 'open'
-  const sort: Sort = params.get('esort') === 'latest' || params.get('esort') === 'oldest' ? (params.get('esort') as Sort) : 'count'
-  const { data, error, reload } = usePolled<ErrorTabResponse>(`${base}/error-groups?window=${win}&tz=${new Date().getTimezoneOffset()}`, 15_000)
+  const win = (ERROR_WINDOWS as readonly string[]).includes(params.get('ewin') ?? '')
+    ? (params.get('ewin') as ErrorWindow)
+    : '24h'
+  const list: List =
+    params.get('ev') === 'muted' || params.get('ev') === 'resolved' ? (params.get('ev') as List) : 'open'
+  const sort: Sort =
+    params.get('esort') === 'latest' || params.get('esort') === 'oldest' ? (params.get('esort') as Sort) : 'count'
+  const { data, error, reload } = usePolled<ErrorTabResponse>(
+    `${base}/error-groups?window=${win}&tz=${new Date().getTimezoneOffset()}`,
+    15_000
+  )
   const [openRows, setOpenRows] = useState<Set<string>>(new Set())
   const [toast, setToast] = useState<{ text: string; undo: () => void }>()
   const [busy, setBusy] = useState(false)
@@ -98,20 +151,37 @@ export function ErrorsTab(props: { conn: string; queue: string; base: string; pa
   for (const g of groups) counts[g.status]++
   const shown = groups
     .filter((g) => g.status === list)
-    .sort((a, b) => (sort === 'latest' ? b.lastAt - a.lastAt : sort === 'oldest' ? a.firstAt - b.firstAt : b.count - a.count))
+    .sort((a, b) =>
+      sort === 'latest' ? b.lastAt - a.lastAt : sort === 'oldest' ? a.firstAt - b.firstAt : b.count - a.count
+    )
 
   const changeState = async (g: ErrorTabGroup, action: 'resolve' | 'reopen' | 'mute' | 'unmute', mode?: MuteMode) => {
     const previous = g.entry ?? null
     const body = { fp: g.fp, action, mode, baseline: action === 'mute' && mode === 'worse' ? g.day / 24 : undefined }
     try {
-      await api(`${base}/error-groups/state`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+      await api(`${base}/error-groups/state`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      })
       reload()
       if (action === 'resolve' || action === 'mute') {
         setToast({
-          text: action === 'resolve' ? 'Resolved. It reopens if it fails again.' : mode === 'worse' ? 'Muted until it gets worse.' : mode === 'forever' ? 'Muted until you unmute it.' : `Muted for ${mode === '1h' ? '1 hour' : '24 hours'}.`,
+          text:
+            action === 'resolve'
+              ? 'Resolved. It reopens if it fails again.'
+              : mode === 'worse'
+                ? 'Muted until it gets worse.'
+                : mode === 'forever'
+                  ? 'Muted until you unmute it.'
+                  : `Muted for ${mode === '1h' ? '1 hour' : '24 hours'}.`,
           undo: async () => {
             setToast(undefined)
-            await api(`${base}/error-groups/state`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ fp: g.fp, action: 'restore', restore: previous }) })
+            await api(`${base}/error-groups/state`, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ fp: g.fp, action: 'restore', restore: previous }),
+            })
             reload()
           },
         })
@@ -122,13 +192,30 @@ export function ErrorsTab(props: { conn: string; queue: string; base: string; pa
   }
 
   // A group's failed jobs in this window, for Retry and Delete.
-  const groupFilter = (g: ErrorTabGroup) => ({ err: g.fp, ...(win !== 'all' && data ? { tf: 'finishedOn', from: String(data.slotStart) } : {}) })
+  const groupFilter = (g: ErrorTabGroup) => ({
+    err: g.fp,
+    ...(win !== 'all' && data ? { tf: 'finishedOn', from: String(data.slotStart) } : {}),
+  })
   const bulk = async (g: ErrorTabGroup, action: 'retry' | 'remove') => {
     const n = formatCount(g.count)
     const ok = await ask(
       action === 'retry'
-        ? { title: `Retry ${n} failed jobs?`, body: <p>Moves the jobs that failed with this error back to waiting.{g.count > 1000 ? ' Up to 1,000 at a time.' : ''}</p>, confirmLabel: `Retry ${n}` }
-        : { title: `Delete ${n} failed jobs?`, body: <p>Permanently deletes the jobs that failed with this error from {queue}. This cannot be undone.</p>, confirmLabel: `Delete ${n}`, danger: true }
+        ? {
+            title: `Retry ${n} failed jobs?`,
+            body: (
+              <p>
+                Moves the jobs that failed with this error back to waiting.
+                {g.count > 1000 ? ' Up to 1,000 at a time.' : ''}
+              </p>
+            ),
+            confirmLabel: `Retry ${n}`,
+          }
+        : {
+            title: `Delete ${n} failed jobs?`,
+            body: <p>Permanently deletes the jobs that failed with this error from {queue}. This cannot be undone.</p>,
+            confirmLabel: `Delete ${n}`,
+            danger: true,
+          }
     )
     if (!ok) return
     setBusy(true)
@@ -173,20 +260,32 @@ export function ErrorsTab(props: { conn: string; queue: string; base: string; pa
   return (
     <div className="errors">
       <p className="caption errors-intro">
-        {win === 'all' ? 'Every failed job still in Redis' : `Failed jobs from the last ${WINDOW_LABEL[win]}`}, grouped by error type. Numbers, IDs and email addresses don't split a group, so one problem is one row.
-        {data && data.sampled < data.failed ? ` Reads the newest ${formatCount(data.sampled)} of ${formatCount(data.failed)} failed jobs.` : ''}
+        {win === 'all' ? 'Every failed job still in Redis' : `Failed jobs from the last ${WINDOW_LABEL[win]}`}, grouped
+        by error type. Numbers, IDs and email addresses don't split a group, so one problem is one row.
+        {data && data.sampled < data.failed
+          ? ` Reads the newest ${formatCount(data.sampled)} of ${formatCount(data.failed)} failed jobs.`
+          : ''}
       </p>
       <div className="toolbar errors-bar">
         <div className="seg" role="group" aria-label="Error list">
           {(['open', 'muted', 'resolved'] as const).map((l) => (
-            <button key={l} type="button" aria-pressed={list === l} onClick={() => set({ ev: l === 'open' ? undefined : l })}>
+            <button
+              key={l}
+              type="button"
+              aria-pressed={list === l}
+              onClick={() => set({ ev: l === 'open' ? undefined : l })}
+            >
               {l[0].toUpperCase() + l.slice(1)} <span className="seg-count">{data ? counts[l] : ''}</span>
             </button>
           ))}
         </div>
         <label className="sort-select">
           <span className="muted">Sort</span>
-          <select value={sort} onChange={(e) => set({ esort: e.target.value === 'count' ? undefined : e.target.value })} aria-label="Sort errors">
+          <select
+            value={sort}
+            onChange={(e) => set({ esort: e.target.value === 'count' ? undefined : e.target.value })}
+            aria-label="Sort errors"
+          >
             {(Object.keys(SORT_LABEL) as Sort[]).map((s) => (
               <option key={s} value={s}>
                 {SORT_LABEL[s]}
@@ -197,14 +296,27 @@ export function ErrorsTab(props: { conn: string; queue: string; base: string; pa
         </label>
         <div className="seg" role="group" aria-label="Time window">
           {ERROR_WINDOWS.map((w) => (
-            <button key={w} type="button" aria-pressed={win === w} onClick={() => set({ ewin: w === '24h' ? undefined : w })}>
+            <button
+              key={w}
+              type="button"
+              aria-pressed={win === w}
+              onClick={() => set({ ewin: w === '24h' ? undefined : w })}
+            >
               {WINDOW_LABEL[w]}
             </button>
           ))}
         </div>
       </div>
-      {list === 'muted' && <p className="caption faint-line">Muted errors don't count toward the error count or alerts. Their jobs still fail and stay in Redis.</p>}
-      {list === 'resolved' && <p className="caption faint-line">A resolved error reopens, tagged Regressed, as soon as a job fails with it again.</p>}
+      {list === 'muted' && (
+        <p className="caption faint-line">
+          Muted errors don't count toward the error count or alerts. Their jobs still fail and stay in Redis.
+        </p>
+      )}
+      {list === 'resolved' && (
+        <p className="caption faint-line">
+          A resolved error reopens, tagged Regressed, as soon as a job fails with it again.
+        </p>
+      )}
       {error && <div className="error">{error}</div>}
 
       {!data ? (
@@ -214,10 +326,18 @@ export function ErrorsTab(props: { conn: string; queue: string; base: string; pa
           {list === 'open' ? (
             <>
               <p>No open errors in the {win === 'all' ? 'failed jobs Redis keeps' : `last ${WINDOW_LABEL[win]}`}.</p>
-              <p className="caption">{counts.muted + counts.resolved > 0 ? 'Muted and resolved errors are in their own lists.' : win === 'all' ? '' : 'Pick a longer window to see older errors.'}</p>
+              <p className="caption">
+                {counts.muted + counts.resolved > 0
+                  ? 'Muted and resolved errors are in their own lists.'
+                  : win === 'all'
+                    ? ''
+                    : 'Pick a longer window to see older errors.'}
+              </p>
             </>
           ) : list === 'muted' ? (
-            <p className="caption">No muted errors. Mute one from its ⋯ menu to stop it counting while you work on it.</p>
+            <p className="caption">
+              No muted errors. Mute one from its ⋯ menu to stop it counting while you work on it.
+            </p>
           ) : (
             <p className="caption">No resolved errors. Resolve one from its ⋯ menu, or press R with its row open.</p>
           )}
@@ -284,7 +404,13 @@ function ErrorRow(props: {
       <a className="btn sm" href={viewHref}>
         View {n} jobs
       </a>
-      <button type="button" className="sm" disabled={props.busy || !!denied} title={denied || undefined} onClick={() => props.onBulk('retry')}>
+      <button
+        type="button"
+        className="sm"
+        disabled={props.busy || !!denied}
+        title={denied || undefined}
+        onClick={() => props.onBulk('retry')}
+      >
         <RotateCcw size={13} aria-hidden="true" />
         Retry {n}
       </button>
@@ -293,8 +419,17 @@ function ErrorRow(props: {
   )
   return (
     <div className={open ? 'err-row open' : 'err-row'}>
-      <div className="err-head" role="button" tabIndex={0} aria-expanded={open} onClick={props.onToggle} onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), props.onToggle())}>
-        <span className="err-chev">{open ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}</span>
+      <div
+        className="err-head"
+        role="button"
+        tabIndex={0}
+        aria-expanded={open}
+        onClick={props.onToggle}
+        onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), props.onToggle())}
+      >
+        <span className="err-chev">
+          {open ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
+        </span>
         <span className="err-count">{n}</span>
         <div className="err-text">
           <div className="err-fp">
@@ -332,25 +467,52 @@ function Spark({ buckets, hot }: { buckets: number[]; hot: (i: number) => boolea
     <svg className="err-spark" width="120" height="28" viewBox="0 0 120 28" aria-hidden="true">
       {buckets.map((v, i) => {
         const h = v ? Math.max(2, (v / max) * 28) : 0
-        return <rect key={i} x={i * w + 0.5} y={28 - h} width={Math.max(1, w - 1.5)} height={h} className={hot(i) ? 'hot' : undefined} />
+        return (
+          <rect
+            key={i}
+            x={i * w + 0.5}
+            y={28 - h}
+            width={Math.max(1, w - 1.5)}
+            height={h}
+            className={hot(i) ? 'hot' : undefined}
+          />
+        )
       })}
     </svg>
   )
 }
 
-function ErrorDetail(props: { g: ErrorTabGroup; data: ErrorTabResponse; win: ErrorWindow; conn: string; queue: string; base: string; hot: (i: number) => boolean }) {
+function ErrorDetail(props: {
+  g: ErrorTabGroup
+  data: ErrorTabResponse
+  win: ErrorWindow
+  conn: string
+  queue: string
+  base: string
+  hot: (i: number) => boolean
+}) {
   const { g, data, win, conn, queue, base, hot } = props
   const [tip, setTip] = useState<number | null>(null)
   const max = Math.max(1, ...g.buckets)
   const mid = data.slotStart + Math.floor(data.slots / 2) * data.slotMs
-  const midLabel = data.slotMs >= DAY ? new Date(mid).toLocaleDateString([], { month: 'short', day: 'numeric' }) : data.slotMs >= 6 * 3_600_000 ? weekday(mid) : hhmm(mid)
+  const midLabel =
+    data.slotMs >= DAY
+      ? new Date(mid).toLocaleDateString([], { month: 'short', day: 'numeric' })
+      : data.slotMs >= 6 * 3_600_000
+        ? weekday(mid)
+        : hhmm(mid)
   const out = g.latest.attemptsMade >= g.latest.maxAttempts
   const openSlot = (i: number) => {
     const start = data.slotStart + i * data.slotMs
     const end = Math.min(data.now, start + data.slotMs)
     const params: Record<string, string> = { tab: 'failed', err: g.fp }
     // Clock-time filters cover today only, so older slots open the whole error.
-    if (isToday(start) && data.slotMs < DAY) Object.assign(params, { ftf: 'finished', ffrom: hhmm(start), fto: end >= data.now - 60_000 ? '' : hhmm(end - 60_000) })
+    if (isToday(start) && data.slotMs < DAY)
+      Object.assign(params, {
+        ftf: 'finished',
+        ffrom: hhmm(start),
+        fto: end >= data.now - 60_000 ? '' : hhmm(end - 60_000),
+      })
     go(queueHref(conn, queue, params))
   }
   return (
@@ -378,7 +540,9 @@ function ErrorDetail(props: { g: ErrorTabGroup; data: ErrorTabResponse; win: Err
                   <b>
                     {formatCount(v)} failure{v === 1 ? '' : 's'}
                   </b>
-                  <span>{slotLabel(data.slotStart + i * data.slotMs, data.slotStart + (i + 1) * data.slotMs, data.slotMs)}</span>
+                  <span>
+                    {slotLabel(data.slotStart + i * data.slotMs, data.slotStart + (i + 1) * data.slotMs, data.slotMs)}
+                  </span>
                 </span>
               )}
             </button>
@@ -392,7 +556,8 @@ function ErrorDetail(props: { g: ErrorTabGroup; data: ErrorTabResponse; win: Err
         {g.regressed && (
           <p className="err-note">
             Resolved {dayTime(g.regressed.resolvedAt)}
-            {g.regressed.by ? ` by ${g.regressed.by}` : ''}. Came back {isToday(g.regressed.backAt) ? 'today' : weekday(g.regressed.backAt)} at {hhmm(g.regressed.backAt)}.
+            {g.regressed.by ? ` by ${g.regressed.by}` : ''}. Came back{' '}
+            {isToday(g.regressed.backAt) ? 'today' : weekday(g.regressed.backAt)} at {hhmm(g.regressed.backAt)}.
           </p>
         )}
         <dl className="err-facts">
@@ -407,7 +572,8 @@ function ErrorDetail(props: { g: ErrorTabGroup; data: ErrorTabResponse; win: Err
           <div>
             <dt>Latest job</dt>
             <dd>
-              <a href={jobHref(conn, queue, g.latest.id)}>#{g.latest.id}</a> <span className="muted">· {isToday(g.latest.at) ? hhmm(g.latest.at) : dayTime(g.latest.at)}</span>
+              <a href={jobHref(conn, queue, g.latest.id)}>#{g.latest.id}</a>{' '}
+              <span className="muted">· {isToday(g.latest.at) ? hhmm(g.latest.at) : dayTime(g.latest.at)}</span>
             </dd>
           </div>
           <div>
@@ -472,7 +638,16 @@ function ErrorPanel({ g, base, conn, queue }: { g: ErrorTabGroup; base: string; 
             <span className="muted">Loading…</span>
           ) : trace ? (
             trace.split('\n').map((line, i) => (
-              <span key={i} className={i === 0 ? 'tl err' : line.includes('node_modules') || line.includes('node:internal') ? 'tl lib' : 'tl own'}>
+              <span
+                key={i}
+                className={
+                  i === 0
+                    ? 'tl err'
+                    : line.includes('node_modules') || line.includes('node:internal')
+                      ? 'tl lib'
+                      : 'tl own'
+                }
+              >
                 {line}
                 {'\n'}
               </span>
@@ -482,7 +657,15 @@ function ErrorPanel({ g, base, conn, queue }: { g: ErrorTabGroup; base: string; 
           )}
         </pre>
       ) : tab === 'data' ? (
-        <pre className="err-trace err-data">{job ? <Json text={pretty(job.data)} /> : error ? <span className="muted">This job is no longer in Redis.</span> : 'Loading…'}</pre>
+        <pre className="err-trace err-data">
+          {job ? (
+            <Json text={pretty(job.data)} />
+          ) : error ? (
+            <span className="muted">This job is no longer in Redis.</span>
+          ) : (
+            'Loading…'
+          )}
+        </pre>
       ) : (
         <div className="err-msgs">
           {all ? (
@@ -494,7 +677,11 @@ function ErrorPanel({ g, base, conn, queue }: { g: ErrorTabGroup; base: string; 
               </div>
               <div className="err-msgs-foot">
                 <span className="caption">
-                  {formatCount(g.messages.length)} messages{g.distinct > g.messages.length ? `, the most common of ${g.distinct >= 200 ? '200+' : g.distinct}` : ''} · scroll for more
+                  {formatCount(g.messages.length)} messages
+                  {g.distinct > g.messages.length
+                    ? `, the most common of ${g.distinct >= 200 ? '200+' : g.distinct}`
+                    : ''}{' '}
+                  · scroll for more
                 </span>
                 <button type="button" className="sm" onClick={() => setAll(false)}>
                   Show fewer
@@ -528,7 +715,13 @@ const Msg = ({ m }: { m: { text: string; count: number } }) => (
   </div>
 )
 
-function ErrorMenu(props: { g: ErrorTabGroup; conn: string; queue: string; onState: (action: 'resolve' | 'reopen' | 'mute' | 'unmute', mode?: MuteMode) => void; onDelete: () => void }) {
+function ErrorMenu(props: {
+  g: ErrorTabGroup
+  conn: string
+  queue: string
+  onState: (action: 'resolve' | 'reopen' | 'mute' | 'unmute', mode?: MuteMode) => void
+  onDelete: () => void
+}) {
   const { g } = props
   const [open, setOpen] = useState(false)
   const denied = useDenied('operator')
@@ -551,25 +744,50 @@ function ErrorMenu(props: { g: ErrorTabGroup; conn: string; queue: string; onSta
   }
   return (
     <div className="emenu-wrap" ref={ref}>
-      <button type="button" className="sm icon-sm" aria-label="More actions" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
+      <button
+        type="button"
+        className="sm icon-sm"
+        aria-label="More actions"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      >
         <Ellipsis size={15} aria-hidden="true" />
       </button>
       {open && (
         <div className="menu emenu" role="menu">
           {g.status === 'resolved' ? (
-            <button type="button" role="menuitem" disabled={!!denied} title={denied || undefined} onClick={pick(() => props.onState('reopen'))}>
+            <button
+              type="button"
+              role="menuitem"
+              disabled={!!denied}
+              title={denied || undefined}
+              onClick={pick(() => props.onState('reopen'))}
+            >
               <RotateCcw size={14} aria-hidden="true" />
               Reopen
             </button>
           ) : (
-            <button type="button" role="menuitem" disabled={!!denied} title={denied || undefined} onClick={pick(() => props.onState('resolve'))}>
+            <button
+              type="button"
+              role="menuitem"
+              disabled={!!denied}
+              title={denied || undefined}
+              onClick={pick(() => props.onState('resolve'))}
+            >
               <Check size={14} aria-hidden="true" />
               Resolve
               <kbd>R</kbd>
             </button>
           )}
           {g.status === 'muted' ? (
-            <button type="button" role="menuitem" disabled={!!denied} title={denied || undefined} onClick={pick(() => props.onState('unmute'))}>
+            <button
+              type="button"
+              role="menuitem"
+              disabled={!!denied}
+              title={denied || undefined}
+              onClick={pick(() => props.onState('unmute'))}
+            >
               <Bell size={14} aria-hidden="true" />
               Unmute
             </button>
@@ -587,14 +805,26 @@ function ErrorMenu(props: { g: ErrorTabGroup; conn: string; queue: string; onSta
                   ['forever', 'Until I unmute'],
                 ] as const
               ).map(([mode, label]) => (
-                <button key={mode} type="button" role="menuitem" className="indent" disabled={!!denied} title={denied || undefined} onClick={pick(() => props.onState('mute', mode))}>
+                <button
+                  key={mode}
+                  type="button"
+                  role="menuitem"
+                  className="indent"
+                  disabled={!!denied}
+                  title={denied || undefined}
+                  onClick={pick(() => props.onState('mute', mode))}
+                >
                   {label}
                 </button>
               ))}
             </>
           )}
           <div className="sep" />
-          <button type="button" role="menuitem" onClick={pick(() => navigator.clipboard?.writeText(g.messages[0]?.text ?? g.fp))}>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={pick(() => navigator.clipboard?.writeText(g.messages[0]?.text ?? g.fp))}
+          >
             <Copy size={14} aria-hidden="true" />
             Copy error
           </button>
@@ -608,7 +838,14 @@ function ErrorMenu(props: { g: ErrorTabGroup; conn: string; queue: string; onSta
             <span className="menu-aside">#{g.latest.id}</span>
           </button>
           <div className="sep" />
-          <button type="button" role="menuitem" className="danger-text" disabled={!!denied} title={denied || undefined} onClick={pick(props.onDelete)}>
+          <button
+            type="button"
+            role="menuitem"
+            className="danger-text"
+            disabled={!!denied}
+            title={denied || undefined}
+            onClick={pick(props.onDelete)}
+          >
             <Trash2 size={14} aria-hidden="true" />
             Delete {formatCount(g.count)} failed jobs
           </button>

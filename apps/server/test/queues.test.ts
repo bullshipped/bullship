@@ -18,7 +18,14 @@ const service = new QueueService(pool)
 async function failedJob(queue: string, id: string, fields: Record<string, string>, finishedOn: number) {
   const base = `${prefix}:${queue}:`
   await redis.hset(`${base}meta`, 'opts.maxLenEvents', '10000')
-  await redis.hset(`${base}${id}`, { name: 'job', data: '{}', opts: '{}', timestamp: String(finishedOn), atm: '1', ...fields })
+  await redis.hset(`${base}${id}`, {
+    name: 'job',
+    data: '{}',
+    opts: '{}',
+    timestamp: String(finishedOn),
+    atm: '1',
+    ...fields,
+  })
   await redis.zadd(`${base}failed`, finishedOn, id)
 }
 
@@ -72,7 +79,12 @@ describe('job search', () => {
     const total = 1_300
     const t0 = Date.now()
     for (let i = 0; i < total; i++) {
-      await failedJob(queue, String(i), { name: i % 7 === 0 ? 'charge-card' : 'send-email', data: JSON.stringify({ user: `u${i}` }) }, t0 + i)
+      await failedJob(
+        queue,
+        String(i),
+        { name: i % 7 === 0 ? 'charge-card' : 'send-email', data: JSON.stringify({ user: `u${i}` }) },
+        t0 + i
+      )
     }
     const expected = Array.from({ length: total }, (_, i) => i)
       .filter((i) => i % 7 === 0)
@@ -93,7 +105,10 @@ describe('job search', () => {
 
   test('data search matches text inside the payload', async () => {
     const res = await service.searchJobs('t', 'search', 'failed', { data: '"u1000"' }, 0, 25)
-    assert.deepEqual(res.jobs.map((j) => j.id), ['1000'])
+    assert.deepEqual(
+      res.jobs.map((j) => j.id),
+      ['1000']
+    )
   })
 })
 
@@ -132,7 +147,9 @@ describe('queue page jobs', () => {
     await redis.lpush(`${base}active`, 'd')
 
     const ids = async (dir: 'asc' | 'desc', sort: 'finished' | 'duration' = 'finished') =>
-      (await service.jobs('t', queue, { tab: 'all', sort, dir, start: 0, pageSize: 10 })).jobs.map((j) => `${j.id}:${j.state}`)
+      (await service.jobs('t', queue, { tab: 'all', sort, dir, start: 0, pageSize: 10 })).jobs.map(
+        (j) => `${j.id}:${j.state}`
+      )
     assert.deepEqual((await ids('asc')).slice(0, 2), ['b:failed', 'a:failed'])
     assert.deepEqual((await ids('desc')).slice(0, 2), ['a:failed', 'b:failed'])
     assert.deepEqual((await ids('desc')).slice(2).sort(), ['c:waiting', 'd:active'])
@@ -164,11 +181,27 @@ describe('job filters', () => {
     ]
     for (const [id, name, added, ran, atm, priority, reason] of jobs) {
       const at = t + added
-      await failedJob(queue, id, { name, timestamp: String(at), processedOn: String(at + 10), finishedOn: String(at + 10 + ran), atm: String(atm), priority: String(priority), opts: '{"attempts":3}', failedReason: reason }, at + 10 + ran)
+      await failedJob(
+        queue,
+        id,
+        {
+          name,
+          timestamp: String(at),
+          processedOn: String(at + 10),
+          finishedOn: String(at + 10 + ran),
+          atm: String(atm),
+          priority: String(priority),
+          opts: '{"attempts":3}',
+          failedReason: reason,
+        },
+        at + 10 + ran
+      )
     }
   })
   const ids = async (filter: Record<string, unknown>) =>
-    (await service.jobs('t', queue, { tab: 'failed', dir: 'desc', start: 0, pageSize: 10, filter })).jobs.map((j) => j.id)
+    (await service.jobs('t', queue, { tab: 'failed', dir: 'desc', start: 0, pageSize: 10, filter })).jobs.map(
+      (j) => j.id
+    )
 
   test('each field narrows the newest jobs inside Redis; errors match by signature, not text', async () => {
     assert.deepEqual(await ids({ names: ['welcome', 'receipt'] }), ['4', '3', '1'])
@@ -186,13 +219,20 @@ describe('job filters', () => {
     const cap = LIMITS.filterScan
     LIMITS.filterScan = 2
     try {
-      const res = await service.jobs('t', queue, { tab: 'failed', dir: 'desc', start: 0, pageSize: 10, filter: { names: ['welcome'] } })
+      const res = await service.jobs('t', queue, {
+        tab: 'failed',
+        dir: 'desc',
+        start: 0,
+        pageSize: 10,
+        filter: { names: ['welcome'] },
+      })
       assert.deepEqual([res.jobs.map((j) => j.id), res.total, res.scanned], [['3'], 1, 2])
     } finally {
       LIMITS.filterScan = cap
     }
     const fresh = async (filter: Record<string, unknown>) =>
-      (await service.jobs('t', queue, { tab: 'failed', dir: 'desc', start: 0, pageSize: 1, filter, since: t + 60_000 })).fresh
+      (await service.jobs('t', queue, { tab: 'failed', dir: 'desc', start: 0, pageSize: 1, filter, since: t + 60_000 }))
+        .fresh
     // Failed jobs arrive when they finish: 2, 3 and 4 finished after the minute mark.
     assert.equal(await fresh({}), 3)
     assert.equal(await fresh({ names: ['welcome'] }), 1)
@@ -211,22 +251,37 @@ describe('errors tab', () => {
       "TypeError: Cannot read properties of undefined (reading 'email')",
       'NotFound: order 3f2a9c1e-77aa-4b1c-9d2e-0123456789ab missing',
     ]
-    for (const [i, reason] of reasons.entries()) await failedJob(queue, String(i + 1), { failedReason: reason, finishedOn: String(now - 60_000 * (10 - i)) }, now - 60_000 * (10 - i))
-    const rows = async () => Object.fromEntries((await service.errorTab('t', queue, '24h')).groups.map((g) => [g.fp, g]))
+    for (const [i, reason] of reasons.entries())
+      await failedJob(
+        queue,
+        String(i + 1),
+        { failedReason: reason, finishedOn: String(now - 60_000 * (10 - i)) },
+        now - 60_000 * (10 - i)
+      )
+    const rows = async () =>
+      Object.fromEntries((await service.errorTab('t', queue, '24h')).groups.map((g) => [g.fp, g]))
 
     let g = await rows()
-    assert.deepEqual(Object.keys(g).sort(), [
-      'NotFound: order <id> missing',
-      'SMTPError: 421 for <email> after <n> ms',
-      "TypeError: Cannot read properties of undefined (reading '<key>')",
-    ].sort())
+    assert.deepEqual(
+      Object.keys(g).sort(),
+      [
+        'NotFound: order <id> missing',
+        'SMTPError: 421 for <email> after <n> ms',
+        "TypeError: Cannot read properties of undefined (reading '<key>')",
+      ].sort()
+    )
     // Short codes such as 421 stay: they tell error types apart.
     const smtp = 'SMTPError: 421 for <email> after <n> ms'
     assert.deepEqual([g[smtp].count, g[smtp].distinct], [3, 2])
 
     await service.setErrorState('t', queue, { fp: smtp, action: 'resolve', by: 'sam' })
     assert.equal((await rows())[smtp].status, 'resolved')
-    await failedJob(queue, '7', { failedReason: 'SMTPError: 421 for e@f.co after 1000 ms', finishedOn: String(Date.now() + 1000) }, Date.now() + 1000)
+    await failedJob(
+      queue,
+      '7',
+      { failedReason: 'SMTPError: 421 for e@f.co after 1000 ms', finishedOn: String(Date.now() + 1000) },
+      Date.now() + 1000
+    )
     g = await rows()
     assert.equal(g[smtp].status, 'open')
     assert.equal(g[smtp].regressed?.by, 'sam')
@@ -247,23 +302,39 @@ describe('schedulers tab', () => {
     // 00:15, 00:30, … 24:00 (the 24:00 run is inside the window because it starts 1 s late).
     assert.equal(upcomingRuns({ every: 15 * 60_000 }, from, day, 300).count, 96)
     // 10:00 in Berlin in November is 09:00 UTC.
-    assert.deepEqual(upcomingRuns({ pattern: '0 10 * * *', tz: 'Europe/Berlin' }, from, day, 300).times, [Date.UTC(2026, 10, 25, 9)])
+    assert.deepEqual(upcomingRuns({ pattern: '0 10 * * *', tz: 'Europe/Berlin' }, from, day, 300).times, [
+      Date.UTC(2026, 10, 25, 9),
+    ])
     // 28 of 30 added; the 28th is the one waiting, so 3 runs are left.
     assert.equal(upcomingRuns({ every: HOUR, limit: 30, iterationCount: 28 }, from, day, 300).count, 3)
     assert.equal(upcomingRuns({ every: HOUR, endDate: from + 5 * HOUR }, from, day, 300).count, 5)
   })
 
-  test('reads the template and finds each scheduler\'s runs by job id', async () => {
+  test("reads the template and finds each scheduler's runs by job id", async () => {
     const name = 'scheds'
     const queue = new Queue(name, { connection: { url }, prefix })
     try {
-      await queue.upsertJobScheduler('sweep', { every: 60_000 }, { name: 'trial-ending', data: { daysLeft: 3 }, opts: { attempts: 3 } })
-      await failedJob(name, 'repeat:sweep:1000', { failedReason: 'SMTPError: 421 busy\nat x', processedOn: '5000', finishedOn: '5900' }, 5900)
+      await queue.upsertJobScheduler(
+        'sweep',
+        { every: 60_000 },
+        { name: 'trial-ending', data: { daysLeft: 3 }, opts: { attempts: 3 } }
+      )
+      await failedJob(
+        name,
+        'repeat:sweep:1000',
+        { failedReason: 'SMTPError: 421 busy\nat x', processedOn: '5000', finishedOn: '5900' },
+        5900
+      )
       await failedJob(name, 'repeat:other:1000', { failedReason: 'nope' }, 6000)
       const res = await service.schedulers('t', name)
       const sweep = res.schedulers.find((s) => s.id === 'sweep')!
-      assert.deepEqual([sweep.name, sweep.every, sweep.data, sweep.opts.attempts], ['trial-ending', 60_000, { daysLeft: 3 }, 3])
-      assert.deepEqual(sweep.runs, [{ id: 'repeat:sweep:1000', failed: true, at: 5900, duration: 900, reason: 'SMTPError: 421 busy' }])
+      assert.deepEqual(
+        [sweep.name, sweep.every, sweep.data, sweep.opts.attempts],
+        ['trial-ending', 60_000, { daysLeft: 3 }, 3]
+      )
+      assert.deepEqual(sweep.runs, [
+        { id: 'repeat:sweep:1000', failed: true, at: 5900, duration: 900, reason: 'SMTPError: 421 busy' },
+      ])
     } finally {
       await queue.close()
     }
@@ -333,7 +404,8 @@ describe('job attempts', () => {
   test('earlier attempts get their times from the event stream; stalled runs and other jobs are skipped', async () => {
     const t0 = Date.now() - 60_000
     const events = `${prefix}:timed:events`
-    const ev = (ms: number, event: string, jobId: string) => redis.xadd(events, `${ms}-0`, 'event', event, 'jobId', jobId)
+    const ev = (ms: number, event: string, jobId: string) =>
+      redis.xadd(events, `${ms}-0`, 'event', event, 'jobId', jobId)
     await ev(t0, 'added', '5')
     await ev(t0 + 1_000, 'active', '5') // stalled: back to waiting, not an attempt
     await ev(t0 + 2_000, 'waiting', '5')
@@ -345,7 +417,12 @@ describe('job attempts', () => {
     await ev(t0 + 9_250, 'delayed', '5')
     await ev(t0 + 20_000, 'active', '5') // attempt 3, also on the job hash
     await ev(t0 + 20_100, 'failed', '5')
-    await failedJob('timed', '5', { atm: '3', timestamp: String(t0), processedOn: String(t0 + 20_000), finishedOn: String(t0 + 20_100) }, t0 + 20_100)
+    await failedJob(
+      'timed',
+      '5',
+      { atm: '3', timestamp: String(t0), processedOn: String(t0 + 20_000), finishedOn: String(t0 + 20_100) },
+      t0 + 20_100
+    )
     const detail = await service.jobDetail('t', 'timed', '5')
     assert.deepEqual(
       detail.attempts.map((a) => [a.n, a.startedAt && a.startedAt - t0, a.finishedAt && a.finishedAt - t0]),
@@ -372,8 +449,17 @@ describe('workers and writes', () => {
     )
     await worker.waitUntilReady()
     // A run by a worker that has since gone away: it isn't credited to w-a.
-    await failedJob(name, 'gone', { failedReason: 'old', pb: 'w-old', finishedOn: String(Date.now() - 60_000) }, Date.now() - 60_000)
-    await queue.addBulk([{ name: 'a', data: {} }, { name: 'b', data: {} }, { name: 'c', data: { fail: true } }])
+    await failedJob(
+      name,
+      'gone',
+      { failedReason: 'old', pb: 'w-old', finishedOn: String(Date.now() - 60_000) },
+      Date.now() - 60_000
+    )
+    await queue.addBulk([
+      { name: 'a', data: {} },
+      { name: 'b', data: {} },
+      { name: 'c', data: { fail: true } },
+    ])
     try {
       service.forgetQueues('t')
       await new Promise((r) => setTimeout(r, 5_100)) // CLIENT LIST results are shared for 5 s
@@ -381,7 +467,14 @@ describe('workers and writes', () => {
       assert.equal(res.queues.find((q) => q.name === name)?.workers, 1)
       const tab = await service.workerTab('t', name)
       assert.deepEqual(
-        tab.workers.map((w) => [w.name, w.named, w.addrs.length, w.completed, w.failed, w.blocks.reduce((n, b) => n + b.completed + b.failed, 0)]),
+        tab.workers.map((w) => [
+          w.name,
+          w.named,
+          w.addrs.length,
+          w.completed,
+          w.failed,
+          w.blocks.reduce((n, b) => n + b.completed + b.failed, 0),
+        ]),
         [['w-a', true, 1, 2, 1, 3]]
       )
     } finally {
@@ -405,8 +498,24 @@ describe('workers and writes', () => {
 })
 
 describe('health', () => {
-  const counts = { waiting: 0, active: 0, delayed: 0, prioritized: 0, 'waiting-children': 0, paused: 0, completed: 0, failed: 0 }
-  const q = (over: object) => ({ name: 'q', isPaused: false, counts, workers: 1, recent: { completed: 100, failed: 0 }, ...over })
+  const counts = {
+    waiting: 0,
+    active: 0,
+    delayed: 0,
+    prioritized: 0,
+    'waiting-children': 0,
+    paused: 0,
+    completed: 0,
+    failed: 0,
+  }
+  const q = (over: object) => ({
+    name: 'q',
+    isPaused: false,
+    counts,
+    workers: 1,
+    recent: { completed: 100, failed: 0 },
+    ...over,
+  })
 
   test('waiting jobs with no workers is the worst state, unless paused or workers are unknown', () => {
     assert.equal(healthOf(q({ workers: 0, counts: { ...counts, waiting: 3 } })).tone, 'danger')
@@ -438,14 +547,24 @@ describe('health', () => {
 })
 
 describe('queue grouping', () => {
-  const counts = { waiting: 0, active: 0, delayed: 0, prioritized: 0, 'waiting-children': 0, paused: 0, completed: 0, failed: 0 }
+  const counts = {
+    waiting: 0,
+    active: 0,
+    delayed: 0,
+    prioritized: 0,
+    'waiting-children': 0,
+    paused: 0,
+    completed: 0,
+    failed: 0,
+  }
   const row = (name: string, failed = 0) => {
     const base = { name, isPaused: false, counts, workers: 1, recent: { completed: 100, failed }, day: null }
     return { ...base, health: healthOf(base) }
   }
   const rows = [row('a.x'), row('b.ok1'), row('b.bad', 3), row('b.ok2'), row('c.solo'), row('plain'), row('a.y')]
   const fleet = rows.map((r) => r.name)
-  const shape = (gs: ReturnType<typeof groupQueues>) => gs.map((g) => [g.key, g.open, g.rows.map((r) => r.name), g.hidden])
+  const shape = (gs: ReturnType<typeof groupQueues>) =>
+    gs.map((g) => [g.key, g.open, g.rows.map((r) => r.name), g.hidden])
 
   test('groups of one and names without the separator go to Other, last; problem groups open on their problems', () => {
     assert.deepEqual(shape(groupQueues(fleet, rows, DEFAULT_GROUPING)), [
@@ -457,8 +576,14 @@ describe('queue grouping', () => {
 
   test('a flip closes a problem group and opens a healthy one; Show more reveals the rest', () => {
     const gs = groupQueues(fleet, rows, DEFAULT_GROUPING, new Set(['b', 'a']), new Set())
-    assert.deepEqual(shape(gs).slice(0, 2), [['b', false, [], 0], ['a', true, ['a.x', 'a.y'], 0]])
+    assert.deepEqual(shape(gs).slice(0, 2), [
+      ['b', false, [], 0],
+      ['a', true, ['a.x', 'a.y'], 0],
+    ])
     const more = groupQueues(fleet, rows, DEFAULT_GROUPING, new Set(), new Set(['b']))
-    assert.deepEqual(more[0].rows.map((r) => r.name), ['b.ok1', 'b.bad', 'b.ok2'])
+    assert.deepEqual(
+      more[0].rows.map((r) => r.name),
+      ['b.ok1', 'b.bad', 'b.ok2']
+    )
   })
 })

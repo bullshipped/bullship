@@ -16,7 +16,9 @@ import { Redis } from 'ioredis'
 const [QUEUES = 300, BIG_JOBS = 20_000, PAYLOAD_KB = 10] = process.argv.slice(2).map(Number)
 const DURABULL_DIR = process.env.DURABULL_DIR
 if (DURABULL_DIR && !existsSync(join(DURABULL_DIR, 'apps/api/src/index.ts'))) {
-  console.error('DURABULL_DIR is not a Durabull checkout (git clone https://github.com/durabullhq/durabull && bun install).')
+  console.error(
+    'DURABULL_DIR is not a Durabull checkout (git clone https://github.com/durabullhq/durabull && bun install).'
+  )
   process.exit(1)
 }
 if (!DURABULL_DIR) console.log('DURABULL_DIR is not set; measuring Bullship only.')
@@ -187,7 +189,14 @@ function bullshipServer(auth: boolean): Server {
       const child = spawn(process.execPath, ['--max-semi-space-size=1', 'dist/server.js'], {
         cwd: join(import.meta.dirname, '../apps/server'),
         stdio: ['ignore', 'ignore', 'inherit'],
-        env: { ...process.env, PORT: '3302', REDIS_URL, NODE_ENV: 'production', BULLSHIP_DATA_DIR: dataDir, BULLSHIP_AUTH: String(auth) },
+        env: {
+          ...process.env,
+          PORT: '3302',
+          REDIS_URL,
+          NODE_ENV: 'production',
+          BULLSHIP_DATA_DIR: dataDir,
+          BULLSHIP_AUTH: String(auth),
+        },
       })
       child.once('exit', () => rmSync(dataDir, { recursive: true, force: true }))
       await waitFor(`${this.base}/health`, 60_000, 10)
@@ -200,7 +209,10 @@ function bullshipServer(auth: boolean): Server {
           body: JSON.stringify({ name: 'Bench', email: 'bench@example.com', password: 'bench-password' }),
         })
         if (!res.ok) throw new Error(`sign-up failed: HTTP ${res.status} ${await res.text()}`)
-        cookie = res.headers.getSetCookie().map((c) => c.split(';')[0]).join('; ')
+        cookie = res.headers
+          .getSetCookie()
+          .map((c) => c.split(';')[0])
+          .join('; ')
       }
       return child
     },
@@ -264,7 +276,8 @@ async function run(server: Server, redis: Redis) {
       return r
     })
     const listed = (jobs.result[0].body as { jobs?: unknown[] }).jobs?.length
-    if (jobs.result[0].status !== 200 || listed !== 100) throw new Error(`${server.name} jobs page returned ${listed} jobs`)
+    if (jobs.result[0].status !== 200 || listed !== 100)
+      throw new Error(`${server.name} jobs page returned ${listed} jobs`)
     out['Failed jobs page: response size (KB)'] = (jobs.result[0].bytes / 1024).toFixed(0)
     out['Failed jobs page: median time (ms)'] = median(jobs.result.map((r) => r.ms)).toFixed(0)
     out['Failed jobs page: peak RSS (MB)'] = jobs.peakMB.toFixed(0)
@@ -314,7 +327,9 @@ function median(xs: number[]) {
   return s[Math.floor(s.length / 2)]
 }
 
-const redisServer = spawn('redis-server', ['--port', String(REDIS_PORT), '--save', '', '--appendonly', 'no'], { stdio: 'ignore' })
+const redisServer = spawn('redis-server', ['--port', String(REDIS_PORT), '--save', '', '--appendonly', 'no'], {
+  stdio: 'ignore',
+})
 try {
   await sleep(500)
   const redis = new Redis(REDIS_URL)
@@ -334,9 +349,15 @@ try {
     `| --- |${names.map(() => ' ---: |').join('')}`,
     ...rows.map((r) => `| ${r} | ${names.map((n) => results[n][r] ?? '').join(' | ')} |`),
   ].join('\n')
-  console.log(`\n${QUEUES + 1} queues, ${BIG_JOBS.toLocaleString()} failed jobs × ${PAYLOAD_KB} KB in ${BIG}, Redis ${used}\n`)
+  console.log(
+    `\n${QUEUES + 1} queues, ${BIG_JOBS.toLocaleString()} failed jobs × ${PAYLOAD_KB} KB in ${BIG}, Redis ${used}\n`
+  )
   console.log(table)
-  if (process.env.BENCH_OUT) writeFileSync(process.env.BENCH_OUT, JSON.stringify({ queues: QUEUES, bigJobs: BIG_JOBS, payloadKB: PAYLOAD_KB, redis: used, results }, null, 2))
+  if (process.env.BENCH_OUT)
+    writeFileSync(
+      process.env.BENCH_OUT,
+      JSON.stringify({ queues: QUEUES, bigJobs: BIG_JOBS, payloadKB: PAYLOAD_KB, redis: used, results }, null, 2)
+    )
   await redis.quit()
 } finally {
   redisServer.kill()

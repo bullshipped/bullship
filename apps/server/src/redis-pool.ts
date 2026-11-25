@@ -122,12 +122,8 @@ export class RedisPool {
       client.disconnect(false)
       slot.failures += 1
       slot.lastError = slot.lastError ?? redact((error as Error).message)
-      slot.retryAt =
-        Date.now() + Math.min(FAILURE_BACKOFF_BASE_MS * 2 ** (slot.failures - 1), FAILURE_BACKOFF_MAX_MS)
-      throw new RedisUnavailableError(
-        `Redis "${config.name}" is unavailable: ${slot.lastError}`,
-        slot.retryAt
-      )
+      slot.retryAt = Date.now() + Math.min(FAILURE_BACKOFF_BASE_MS * 2 ** (slot.failures - 1), FAILURE_BACKOFF_MAX_MS)
+      throw new RedisUnavailableError(`Redis "${config.name}" is unavailable: ${slot.lastError}`, slot.retryAt)
     } finally {
       slot.connecting = undefined
     }
@@ -154,7 +150,9 @@ export class RedisPool {
   async close(): Promise<void> {
     clearInterval(this.idleTimer)
     await Promise.all(
-      [...this.slots.values()].flatMap(({ client }) => (client ? [client.quit().catch(() => client.disconnect(false))] : []))
+      [...this.slots.values()].flatMap(({ client }) =>
+        client ? [client.quit().catch(() => client.disconnect(false))] : []
+      )
     )
     this.slots.clear()
   }

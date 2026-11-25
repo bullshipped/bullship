@@ -58,7 +58,12 @@ export function CommandPalette({ conn, currentQueue }: { conn?: string; currentQ
           { signal: controller.signal }
         )
         for (const queue of res.queues) {
-          next.push({ label: queue.name, detail: queue.health.label, target: queueHref(conn, queue.name), tone: queue.health.tone })
+          next.push({
+            label: queue.name,
+            detail: queue.health.label,
+            target: queueHref(conn, queue.name),
+            tone: queue.health.tone,
+          })
         }
       } catch {
         if (controller.signal.aborted) return // a newer query replaced this one
@@ -102,7 +107,14 @@ export function CommandPalette({ conn, currentQueue }: { conn?: string; currentQ
         />
         <div role="listbox">
           {items.map((item, i) => (
-            <button key={item.target} role="option" aria-selected={i === active} className="palette-item" onMouseEnter={() => setActive(i)} onClick={() => choose(item)}>
+            <button
+              key={item.target}
+              role="option"
+              aria-selected={i === active}
+              className="palette-item"
+              onMouseEnter={() => setActive(i)}
+              onClick={() => choose(item)}
+            >
               {item.tone && <Dot tone={item.tone} />}
               <span className="qname">{item.label}</span>
               <span className="caption">{item.detail}</span>

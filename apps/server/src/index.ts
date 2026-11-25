@@ -20,7 +20,12 @@ const store = new ConnectionStore(config.connections, pool, {
   editable: config.connectionsEditable,
 })
 
-const auth = await createAuth({ enabled: config.auth, dataDir: config.dataDir, secret: config.authSecret, url: config.url })
+const auth = await createAuth({
+  enabled: config.auth,
+  dataDir: config.dataDir,
+  secret: config.authSecret,
+  url: config.url,
+})
 
 const app = new Hono()
 app.on(['GET', 'POST'], '/api/auth/*', (c) => auth.handler(c.req.raw))

@@ -32,12 +32,29 @@ export function minimumRole(method: string, path: string): Role {
 
 const NOBODY: User = { id: 'anonymous', name: 'Admin', email: '', role: 'admin' }
 
-export async function createAuth(opts: { enabled: boolean; dataDir: string; secret?: string; url?: string }): Promise<Auth> {
+export async function createAuth(opts: {
+  enabled: boolean
+  dataDir: string
+  secret?: string
+  url?: string
+}): Promise<Auth> {
   if (!opts.enabled) {
-    return { enabled: false, handler: async () => Response.json({ error: 'Sign-in is off (BULLSHIP_AUTH=false)' }, { status: 404 }), user: async () => NOBODY, setup: () => false }
+    return {
+      enabled: false,
+      handler: async () => Response.json({ error: 'Sign-in is off (BULLSHIP_AUTH=false)' }, { status: 404 }),
+      user: async () => NOBODY,
+      setup: () => false,
+    }
   }
   // Loaded only when sign-in is on, so BULLSHIP_AUTH=false costs no memory.
-  const [{ DatabaseSync }, { betterAuth }, { getMigrations }, { createAccessControl }, { admin }, { adminAc, defaultStatements }] = await Promise.all([
+  const [
+    { DatabaseSync },
+    { betterAuth },
+    { getMigrations },
+    { createAccessControl },
+    { admin },
+    { adminAc, defaultStatements },
+  ] = await Promise.all([
     import('node:sqlite'),
     import('better-auth'),
     import('better-auth/db/migration'),
@@ -83,7 +100,9 @@ export async function createAuth(opts: { enabled: boolean; dataDir: string; secr
       user: {
         create: {
           // The first account is the admin. Sign-up is closed after it (see handler below).
-          before: async (user) => ({ data: { ...user, role: userCount() === 0 ? 'admin' : (user as { role?: string }).role } }),
+          before: async (user) => ({
+            data: { ...user, role: userCount() === 0 ? 'admin' : (user as { role?: string }).role },
+          }),
         },
       },
     },
@@ -116,17 +135,28 @@ export async function createAuth(opts: { enabled: boolean; dataDir: string; secr
       }
       // Keep at least one admin: refuse to demote, ban or delete the last one.
       if (/^\/api\/auth\/admin\/(set-role|ban-user|remove-user)$/.test(path) && request.method === 'POST') {
-        const body = (await request.clone().json().catch(() => ({}))) as { userId?: string; role?: string }
-        const admins = db.prepare("SELECT id FROM user WHERE role = 'admin' AND (banned IS NULL OR banned = 0)").all() as { id: string }[]
+        const body = (await request
+          .clone()
+          .json()
+          .catch(() => ({}))) as { userId?: string; role?: string }
+        const admins = db
+          .prepare("SELECT id FROM user WHERE role = 'admin' AND (banned IS NULL OR banned = 0)")
+          .all() as { id: string }[]
         const demotes = !path.endsWith('set-role') || body.role !== 'admin'
         if (demotes && admins.length === 1 && admins[0].id === body.userId) {
-          return Response.json({ error: 'Bullship needs at least one admin. Make someone else admin first.' }, { status: 400 })
+          return Response.json(
+            { error: 'Bullship needs at least one admin. Make someone else admin first.' },
+            { status: 400 }
+          )
         }
       }
       // A reset password ends that person's sessions, so a session from before the reset
       // (on a lost laptop, say) stops working. Better Auth's endpoint only sets the password.
       if (path === '/api/auth/admin/set-user-password' && request.method === 'POST') {
-        const { userId } = (await request.clone().json().catch(() => ({}))) as { userId?: string }
+        const { userId } = (await request
+          .clone()
+          .json()
+          .catch(() => ({}))) as { userId?: string }
         const res = await auth.handler(request)
         if (res.ok && userId) db.prepare('DELETE FROM session WHERE userId = ?').run(userId)
         return res
@@ -142,7 +172,8 @@ export function requireRole(auth: Auth): MiddlewareHandler<AuthEnv> {
     const user = await auth.user(c.req.raw.headers)
     if (!user) return c.json({ error: 'Sign in to use Bullship' }, 401)
     const min = minimumRole(c.req.method, c.req.path)
-    if (!atLeast(user.role, min)) return c.json({ error: `This needs the ${min} role; you are ${article(user.role)} ${user.role}.` }, 403)
+    if (!atLeast(user.role, min))
+      return c.json({ error: `This needs the ${min} role; you are ${article(user.role)} ${user.role}.` }, 403)
     c.set('user', user)
     await next()
   }

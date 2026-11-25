@@ -45,7 +45,11 @@ export function filterParams(field: FilterField, f: JobFilters): Record<string, 
     case 'name':
       return { fname: f.names.length ? f.names.map(enc).join(',') : undefined }
     case 'time':
-      return { ftf: f.from || f.to ? (f.tf === 'added' ? undefined : f.tf) : undefined, ffrom: f.from || undefined, fto: f.to || undefined }
+      return {
+        ftf: f.from || f.to ? (f.tf === 'added' ? undefined : f.tf) : undefined,
+        ffrom: f.from || undefined,
+        fto: f.to || undefined,
+      }
     case 'priority':
       return { fpmin: f.pmin || undefined, fpmax: f.pmax || undefined }
     case 'attempts':
@@ -60,7 +64,9 @@ export function filterParams(field: FilterField, f: JobFilters): Record<string, 
 }
 
 export const clearAll = (): Record<string, undefined> =>
-  Object.fromEntries(['fname', 'ftf', 'ffrom', 'fto', 'fpmin', 'fpmax', 'fatt', 'fdmin', 'fdata', 'err'].map((k) => [k, undefined]))
+  Object.fromEntries(
+    ['fname', 'ftf', 'ffrom', 'fto', 'fpmin', 'fpmax', 'fatt', 'fdmin', 'fdata', 'err'].map((k) => [k, undefined])
+  )
 
 export function isSet(field: FilterField, f: JobFilters): boolean {
   switch (field) {
@@ -97,14 +103,16 @@ export function clockToMs(text: string, now = Date.now()): number | undefined {
 export const validClock = (text: string) => text === '' || text === 'now' || clockToMs(text) !== undefined
 
 /** 24-hour "HH:MM" for a time. */
-export const hhmm = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+export const hhmm = (ms: number) =>
+  new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
 
 const TIME_FIELD = { added: 'timestamp', started: 'processedOn', finished: 'finishedOn' } as const
 
 /** The filter as the jobs API's query string (leading '&', or '' with no filters). */
 export function filterQuery(f: JobFilters, q: string): string {
   const parts: string[] = []
-  const add = (k: string, v: string | number | undefined) => v !== undefined && v !== '' && parts.push(`${k}=${enc(String(v))}`)
+  const add = (k: string, v: string | number | undefined) =>
+    v !== undefined && v !== '' && parts.push(`${k}=${enc(String(v))}`)
   add('name', q)
   if (f.names.length) add('names', f.names.map(enc).join(','))
   const from = clockToMs(f.from)
@@ -131,7 +139,10 @@ export function filterBody(f: JobFilters, q: string): Record<string, string> {
 const TIME_LABEL: Record<TimeField, string> = { added: 'Added', started: 'Started', finished: 'Finished' }
 
 /** A chip's three parts: field, operator, value. `mono` marks values shown in the mono font. */
-export function chipText(field: FilterField, f: JobFilters): { field: string; op: string; value: string; mono?: boolean } {
+export function chipText(
+  field: FilterField,
+  f: JobFilters
+): { field: string; op: string; value: string; mono?: boolean } {
   switch (field) {
     case 'name':
       return { field: 'Name', op: f.names.length > 1 ? 'is any of' : 'is', value: f.names.join(', '), mono: true }
@@ -148,7 +159,9 @@ export function chipText(field: FilterField, f: JobFilters): { field: string; op
           ? { field: 'Priority', op: 'at least', value: f.pmin }
           : { field: 'Priority', op: 'at most', value: f.pmax }
     case 'attempts':
-      return f.att === 'exhausted' ? { field: 'Attempts', op: 'are', value: 'all used' } : { field: 'Attempts', op: 'include', value: 'a retry' }
+      return f.att === 'exhausted'
+        ? { field: 'Attempts', op: 'are', value: 'all used' }
+        : { field: 'Attempts', op: 'include', value: 'a retry' }
     case 'duration':
       return { field: 'Duration', op: 'at least', value: formatMs(Number(f.dmin)) }
     case 'error':

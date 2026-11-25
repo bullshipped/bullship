@@ -17,7 +17,10 @@ const pool = new RedisPool([])
 const auth = await createAuth({ enabled: true, dataDir })
 const app = new Hono()
 app.on(['GET', 'POST'], '/api/auth/*', (c) => auth.handler(c.req.raw))
-app.route('/api', createApi(pool, new QueueService(pool), new ConnectionStore([], pool, { dataDir, editable: true }), auth))
+app.route(
+  '/api',
+  createApi(pool, new QueueService(pool), new ConnectionStore([], pool, { dataDir, editable: true }), auth)
+)
 
 after(async () => {
   await pool.close()
@@ -31,18 +34,33 @@ async function call(path: string, opts: { cookie?: string; body?: unknown; metho
     headers: { origin: base, 'content-type': 'application/json', ...(opts.cookie ? { cookie: opts.cookie } : {}) },
     body: opts.body ? JSON.stringify(opts.body) : undefined,
   })
-  return { status: res.status, body: (await res.json()) as any, cookie: res.headers.getSetCookie().map((c) => c.split(';')[0]).join('; ') }
+  return {
+    status: res.status,
+    body: (await res.json()) as any,
+    cookie: res.headers
+      .getSetCookie()
+      .map((c) => c.split(';')[0])
+      .join('; '),
+  }
 }
 // Sign-in is rate limited (3 per 10 s), so each account signs in once.
 const sessions = new Map<string, string>()
-const signIn = async (email: string) => sessions.get(email) ?? sessions.set(email, (await call('/auth/sign-in/email', { body: { email, password: 'correct horse' } })).cookie).get(email)!
+const signIn = async (email: string) =>
+  sessions.get(email) ??
+  sessions
+    .set(email, (await call('/auth/sign-in/email', { body: { email, password: 'correct horse' } })).cookie)
+    .get(email)!
 
 test('the first account is the admin, and nobody else can sign themselves up', async () => {
   assert.equal((await call('/me')).body.setup, true)
   assert.equal((await call('/connections')).status, 401)
-  const first = await call('/auth/sign-up/email', { body: { name: 'Ada', email: 'ada@example.com', password: 'correct horse' } })
+  const first = await call('/auth/sign-up/email', {
+    body: { name: 'Ada', email: 'ada@example.com', password: 'correct horse' },
+  })
   assert.equal(first.body.user.role, 'admin')
-  const second = await call('/auth/sign-up/email', { body: { name: 'Eve', email: 'eve@example.com', password: 'correct horse' } })
+  const second = await call('/auth/sign-up/email', {
+    body: { name: 'Eve', email: 'eve@example.com', password: 'correct horse' },
+  })
   assert.equal(second.status, 403)
   sessions.set('ada@example.com', first.cookie)
   const me = await call('/me', { cookie: first.cookie })
@@ -52,7 +70,10 @@ test('the first account is the admin, and nobody else can sign themselves up', a
 test('viewers read, operators also act on queues, only admins change connections', async () => {
   const admin = await signIn('ada@example.com')
   for (const role of ['viewer', 'operator']) {
-    const made = await call('/auth/admin/create-user', { cookie: admin, body: { name: role, email: `${role}@example.com`, password: 'correct horse', role } })
+    const made = await call('/auth/admin/create-user', {
+      cookie: admin,
+      body: { name: role, email: `${role}@example.com`, password: 'correct horse', role },
+    })
     assert.equal(made.status, 200, JSON.stringify(made.body))
   }
   const viewer = await signIn('viewer@example.com')
@@ -70,7 +91,11 @@ test('viewers read, operators also act on queues, only admins change connections
 
   const add = { name: 'Other', url: 'redis://127.0.0.1:1' }
   assert.equal((await call('/connections', { cookie: operator, body: add })).status, 403)
-  assert.equal((await call('/connections', { cookie: admin, body: add })).status, 400, 'admin passes the role check; the Redis does not answer')
+  assert.equal(
+    (await call('/connections', { cookie: admin, body: add })).status,
+    400,
+    'admin passes the role check; the Redis does not answer'
+  )
   assert.equal((await call('/c/none/settings/grouping', { cookie: operator, method: 'PUT', body: {} })).status, 403)
   assert.equal((await call('/auth/admin/list-users', { cookie: operator })).status, 403)
 })
@@ -78,7 +103,10 @@ test('viewers read, operators also act on queues, only admins change connections
 test('the last admin cannot be demoted or deleted', async () => {
   const admin = await signIn('ada@example.com')
   const { id } = (await call('/me', { cookie: admin })).body.user
-  assert.equal((await call('/auth/admin/set-role', { cookie: admin, body: { userId: id, role: 'viewer' } })).status, 400)
+  assert.equal(
+    (await call('/auth/admin/set-role', { cookie: admin, body: { userId: id, role: 'viewer' } })).status,
+    400
+  )
   assert.equal((await call('/auth/admin/remove-user', { cookie: admin, body: { userId: id } })).status, 400)
   assert.equal((await call('/me', { cookie: admin })).body.user.role, 'admin')
 })
@@ -86,16 +114,30 @@ test('the last admin cannot be demoted or deleted', async () => {
 test('people change their own password; an admin reset signs the person out everywhere', async () => {
   const admin = await signIn('ada@example.com')
   const viewer = await signIn('viewer@example.com')
-  const wrong = await call('/auth/change-password', { cookie: viewer, body: { currentPassword: 'not it at all', newPassword: 'battery staple' } })
+  const wrong = await call('/auth/change-password', {
+    cookie: viewer,
+    body: { currentPassword: 'not it at all', newPassword: 'battery staple' },
+  })
   assert.equal(wrong.status, 400)
-  const changed = await call('/auth/change-password', { cookie: viewer, body: { currentPassword: 'correct horse', newPassword: 'battery staple', revokeOtherSessions: true } })
+  const changed = await call('/auth/change-password', {
+    cookie: viewer,
+    body: { currentPassword: 'correct horse', newPassword: 'battery staple', revokeOtherSessions: true },
+  })
   assert.equal(changed.status, 200, JSON.stringify(changed.body))
   const fresh = changed.cookie || viewer
   assert.equal((await call('/me', { cookie: fresh })).body.user.role, 'viewer', 'the changing session stays signed in')
 
   const { id } = (await call('/me', { cookie: fresh })).body.user
-  assert.equal((await call('/auth/admin/set-user-password', { cookie: fresh, body: { userId: id, newPassword: 'x'.repeat(10) } })).status, 403, 'only admins reset')
-  const reset = await call('/auth/admin/set-user-password', { cookie: admin, body: { userId: id, newPassword: 'reset by admin' } })
+  assert.equal(
+    (await call('/auth/admin/set-user-password', { cookie: fresh, body: { userId: id, newPassword: 'x'.repeat(10) } }))
+      .status,
+    403,
+    'only admins reset'
+  )
+  const reset = await call('/auth/admin/set-user-password', {
+    cookie: admin,
+    body: { userId: id, newPassword: 'reset by admin' },
+  })
   assert.equal(reset.status, 200, JSON.stringify(reset.body))
   assert.equal((await call('/me', { cookie: fresh })).body.user, null, 'old sessions end')
   const back = await call('/auth/sign-in/email', { body: { email: 'viewer@example.com', password: 'reset by admin' } })

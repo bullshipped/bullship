@@ -4,9 +4,15 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`/api${path}`, init)
   const body = await res.json().catch(() => ({}))
   // A session that expired or was revoked: the sign-in gate (auth.tsx) asks /me again.
-  if (res.status === 401 && path !== '/me' && !path.startsWith('/auth/')) window.dispatchEvent(new Event('bullship:signed-out'))
+  if (res.status === 401 && path !== '/me' && !path.startsWith('/auth/'))
+    window.dispatchEvent(new Event('bullship:signed-out'))
   // Bullship's routes answer { error }, Better Auth's (/api/auth/*) { message }.
-  if (!res.ok) throw new Error((body as { error?: string; message?: string }).error ?? (body as { message?: string }).message ?? `HTTP ${res.status}`)
+  if (!res.ok)
+    throw new Error(
+      (body as { error?: string; message?: string }).error ??
+        (body as { message?: string }).message ??
+        `HTTP ${res.status}`
+    )
   return body as T
 }
 

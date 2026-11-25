@@ -2,7 +2,13 @@ import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'node:
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Redis } from 'ioredis'
-import { DEFAULT_GROUPING, parseGrouping, type ConnectionInfo, type GroupingSettings, type NewConnection } from '@bullship/shared'
+import {
+  DEFAULT_GROUPING,
+  parseGrouping,
+  type ConnectionInfo,
+  type GroupingSettings,
+  type NewConnection,
+} from '@bullship/shared'
 import type { ConnectionConfig } from './config.ts'
 import { redact, type RedisPool } from './redis-pool.ts'
 
@@ -39,7 +45,11 @@ export class ConnectionStore {
   private readonly key?: Buffer
   readonly editable: boolean
 
-  constructor(env: ConnectionConfig[], pool: RedisPool, opts: { dataDir: string; secretKey?: string; editable: boolean }) {
+  constructor(
+    env: ConnectionConfig[],
+    pool: RedisPool,
+    opts: { dataDir: string; secretKey?: string; editable: boolean }
+  ) {
     this.env = env
     this.pool = pool
     this.dataDir = opts.dataDir
@@ -77,7 +87,9 @@ export class ConnectionStore {
     const config = this.saved.find((c) => c.id === id)
     if (!config) {
       if (this.env.some((c) => c.id === id)) {
-        throw new ConnectionInputError('This connection is set by environment variables; set its grouping with BULLSHIP_REDIS_URL_<NAME>_GROUP_SEP and _GROUP_DEPTH')
+        throw new ConnectionInputError(
+          'This connection is set by environment variables; set its grouping with BULLSHIP_REDIS_URL_<NAME>_GROUP_SEP and _GROUP_DEPTH'
+        )
       }
       throw new ConnectionInputError(`Unknown connection: ${id}`, 404)
     }
@@ -93,19 +105,30 @@ export class ConnectionStore {
     const url = String(input.url ?? '').trim()
     const prefix = String(input.prefix ?? '').trim() || 'bull'
     if (!name || name.length > 40) throw new ConnectionInputError('Give the connection a name of up to 40 characters')
-    const id = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
+    const id = name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '')
     if (!id) throw new ConnectionInputError('The name needs at least one letter or digit')
-    if (this.list().some((c) => c.id === id)) throw new ConnectionInputError(`A connection named "${name}" already exists`, 409)
+    if (this.list().some((c) => c.id === id))
+      throw new ConnectionInputError(`A connection named "${name}" already exists`, 409)
     let parsed: URL
     try {
       parsed = new URL(url)
     } catch {
       throw new ConnectionInputError('Enter a URL like redis://:password@host:6379')
     }
-    if (parsed.protocol !== 'redis:' && parsed.protocol !== 'rediss:') throw new ConnectionInputError('The URL must start with redis:// or rediss://')
+    if (parsed.protocol !== 'redis:' && parsed.protocol !== 'rediss:')
+      throw new ConnectionInputError('The URL must start with redis:// or rediss://')
     if (/\s/.test(prefix) || prefix.length > 64) throw new ConnectionInputError('The prefix cannot contain spaces')
     await ping(url)
-    const config: ConnectionConfig = { id, name, url, prefix, ...(input.grouping !== undefined && { grouping: groupingInput(input.grouping) }) }
+    const config: ConnectionConfig = {
+      id,
+      name,
+      url,
+      prefix,
+      ...(input.grouping !== undefined && { grouping: groupingInput(input.grouping) }),
+    }
     this.saved.push(config)
     this.save()
     this.pool.add(config)
@@ -116,7 +139,8 @@ export class ConnectionStore {
     this.assertEditable()
     const index = this.saved.findIndex((c) => c.id === id)
     if (index === -1) {
-      if (this.env.some((c) => c.id === id)) throw new ConnectionInputError('This connection is set by an environment variable; remove it there', 400)
+      if (this.env.some((c) => c.id === id))
+        throw new ConnectionInputError('This connection is set by an environment variable; remove it there', 400)
       throw new ConnectionInputError(`Unknown connection: ${id}`, 404)
     }
     this.saved.splice(index, 1)
@@ -125,7 +149,11 @@ export class ConnectionStore {
   }
 
   private assertEditable() {
-    if (!this.editable) throw new ConnectionInputError('Connections are locked to environment variables (BULLSHIP_CONNECTIONS_EDITABLE=false)', 403)
+    if (!this.editable)
+      throw new ConnectionInputError(
+        'Connections are locked to environment variables (BULLSHIP_CONNECTIONS_EDITABLE=false)',
+        403
+      )
   }
 
   private load() {
@@ -138,12 +166,20 @@ export class ConnectionStore {
       if (entry.encryptedUrl) {
         url = this.key ? decrypt(entry.encryptedUrl, this.key) : undefined
         if (!url) {
-          console.error(`Saved connection "${entry.name}" is encrypted and BULLSHIP_SECRET_KEY is ${this.key ? 'wrong' : 'not set'}; skipping it.`)
+          console.error(
+            `Saved connection "${entry.name}" is encrypted and BULLSHIP_SECRET_KEY is ${this.key ? 'wrong' : 'not set'}; skipping it.`
+          )
           continue
         }
       } else plain++
       const grouping = savedGrouping(entry)
-      const config: ConnectionConfig = { id: entry.id, name: entry.name, prefix: entry.prefix, url: url!, ...(grouping && { grouping }) }
+      const config: ConnectionConfig = {
+        id: entry.id,
+        name: entry.name,
+        prefix: entry.prefix,
+        url: url!,
+        ...(grouping && { grouping }),
+      }
       this.saved.push(config)
       this.pool.add(config)
     }
@@ -154,7 +190,9 @@ export class ConnectionStore {
 
   private save() {
     const entries: SavedEntry[] = this.saved.map(({ id, name, prefix, url, grouping }) =>
-      this.key ? { id, name, prefix, encryptedUrl: encrypt(url, this.key), grouping } : { id, name, prefix, url, grouping }
+      this.key
+        ? { id, name, prefix, encryptedUrl: encrypt(url, this.key), grouping }
+        : { id, name, prefix, url, grouping }
     )
     mkdirSync(this.dataDir, { recursive: true, mode: 0o700 })
     const tmp = `${this.file}.${process.pid}.tmp`

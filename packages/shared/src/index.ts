@@ -25,11 +25,31 @@ export const JOB_TABS = {
 } as const satisfies Record<string, readonly JobState[]>
 export type JobTab = keyof typeof JOB_TABS
 
-export const JOB_SORTS = ['id', 'name', 'state', 'added', 'started', 'finished', 'duration', 'attempts', 'priority', 'error'] as const
+export const JOB_SORTS = [
+  'id',
+  'name',
+  'state',
+  'added',
+  'started',
+  'finished',
+  'duration',
+  'attempts',
+  'priority',
+  'error',
+] as const
 export type JobSort = (typeof JOB_SORTS)[number]
 export type SortDir = 'asc' | 'desc'
 
-export const QUEUE_SORTS = ['name', 'health', 'waiting', 'active', 'completed', 'failed', 'workers', 'throughput'] as const
+export const QUEUE_SORTS = [
+  'name',
+  'health',
+  'waiting',
+  'active',
+  'completed',
+  'failed',
+  'workers',
+  'throughput',
+] as const
 export type QueueSort = (typeof QUEUE_SORTS)[number]
 export const QUEUE_FILTERS = ['all', 'attention', 'failed', 'paused'] as const
 export type QueueFilter = (typeof QUEUE_FILTERS)[number]
@@ -205,7 +225,12 @@ export interface WorkerTabRow {
   completed: number | null
   failed: number | null
   /** Strip blocks for the last 30 minutes: slot index, completed, failed, and a few of the jobs. */
-  blocks: Array<{ slot: number; completed: number; failed: number; jobs: Array<{ id: string; name: string; failed: boolean }> }>
+  blocks: Array<{
+    slot: number
+    completed: number
+    failed: number
+    jobs: Array<{ id: string; name: string; failed: boolean }>
+  }>
 }
 
 export interface WorkerTabResponse {

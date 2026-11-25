@@ -14,7 +14,7 @@
     "typecheck": "pnpm -r typecheck",
     "lint": "oxlint --type-aware --deny-warnings",
     "format": "oxfmt",
-    "check": "pnpm typecheck && pnpm lint && pnpm test",
+    "check": "oxfmt --check && pnpm typecheck && pnpm lint && pnpm test",
     "test": "pnpm --filter bullship test",
     "seed": "pnpm --filter @bullship/bench seed",
     "bench": "pnpm --filter @bullship/bench bench",

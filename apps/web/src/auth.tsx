@@ -70,7 +70,13 @@ export function UserMenu() {
   if (!auth || !user) return null
   return (
     <div className="user" ref={ref}>
-      <button type="button" className="user-btn" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+      <button
+        type="button"
+        className="user-btn"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen((o) => !o)}
+      >
         <Avatar name={user.name || user.email} />
         <span className="truncate">{user.name || user.email}</span>
       </button>
@@ -91,7 +97,12 @@ export function UserMenu() {
           </button>
         </div>
       )}
-      {changing && <ChangePasswordDialog onClose={() => setChanging(false)} onChanged={() => (setChanging(false), setToast('Password changed. Your other sessions are signed out.'))} />}
+      {changing && (
+        <ChangePasswordDialog
+          onClose={() => setChanging(false)}
+          onChanged={() => (setChanging(false), setToast('Password changed. Your other sessions are signed out.'))}
+        />
+      )}
       {toast && (
         <div className="toast" role="status">
           {toast}
@@ -131,7 +142,11 @@ function ChangePasswordDialog({ onClose, onChanged }: { onClose: () => void; onC
       await api('/auth/change-password', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ currentPassword: form.currentPassword, newPassword: form.newPassword, revokeOtherSessions: true }),
+        body: JSON.stringify({
+          currentPassword: form.currentPassword,
+          newPassword: form.newPassword,
+          revokeOtherSessions: true,
+        }),
       })
       onChanged()
     } catch (err) {
@@ -141,7 +156,14 @@ function ChangePasswordDialog({ onClose, onChanged }: { onClose: () => void; onC
   }
   return createPortal(
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <form className="dialog pw-dialog" role="dialog" aria-modal="true" aria-labelledby="pw-title" onKeyDown={(e) => e.key === 'Escape' && onClose()} onSubmit={(e) => void submit(e)}>
+      <form
+        className="dialog pw-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="pw-title"
+        onKeyDown={(e) => e.key === 'Escape' && onClose()}
+        onSubmit={(e) => void submit(e)}
+      >
         <h2 id="pw-title">Change password</h2>
         <p className="dialog-lede">You stay signed in here. Bullship signs you out everywhere else.</p>
         <label className="field">

@@ -20,7 +20,8 @@ export const DEFAULT_GROUPING: GroupingSettings = { on: true, sep: '.', depth: 1
 export function parseGrouping(input: unknown): GroupingSettings {
   const o = (input ?? {}) as Record<string, unknown>
   if (typeof o.on !== 'boolean') throw new Error('grouping.on must be true or false')
-  if (!(GROUP_SEPS as readonly unknown[]).includes(o.sep)) throw new Error(`grouping.sep must be one of ${GROUP_SEPS.join(' ')}`)
+  if (!(GROUP_SEPS as readonly unknown[]).includes(o.sep))
+    throw new Error(`grouping.sep must be one of ${GROUP_SEPS.join(' ')}`)
   if (o.depth !== 1 && o.depth !== 2) throw new Error('grouping.depth must be 1 or 2')
   return { on: o.on, sep: o.sep as GroupSep, depth: o.depth }
 }
@@ -38,7 +39,10 @@ export function groupKey(name: string, g: Pick<GroupingSettings, 'sep' | 'depth'
  * Assigns every name to a group. Names with no key, and groups that would hold only one queue,
  * go to Other (key null). Returns the group of each name and the named groups' sizes.
  */
-export function assignGroups(names: readonly string[], g: GroupingSettings): { of: Map<string, string | null>; sizes: Map<string, number> } {
+export function assignGroups(
+  names: readonly string[],
+  g: GroupingSettings
+): { of: Map<string, string | null>; sizes: Map<string, number> } {
   const counted = new Map<string, number>()
   const keys = names.map((n) => groupKey(n, g))
   for (const k of keys) if (k !== null) counted.set(k, (counted.get(k) ?? 0) + 1)

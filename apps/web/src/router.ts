@@ -33,12 +33,14 @@ const enc = encodeURIComponent
 
 export function href(path: string[], params?: Record<string, string | number | undefined | null>): string {
   const search = new URLSearchParams()
-  for (const [k, v] of Object.entries(params ?? {})) if (v !== undefined && v !== null && v !== '') search.set(k, String(v))
+  for (const [k, v] of Object.entries(params ?? {}))
+    if (v !== undefined && v !== null && v !== '') search.set(k, String(v))
   const qs = search.toString()
   return `#/${path.map(enc).join('/')}${qs ? `?${qs}` : ''}`
 }
 
-export const homeHref = (conn: string, params?: Record<string, string | number | undefined>) => href(['c', conn], params)
+export const homeHref = (conn: string, params?: Record<string, string | number | undefined>) =>
+  href(['c', conn], params)
 export const queueHref = (conn: string, queue: string, params?: Record<string, string | number | undefined>) =>
   href(['c', conn, 'q', queue], params)
 export const settingsHref = (conn: string, section = 'grouping') => href(['c', conn, 'settings', section])

@@ -11,7 +11,13 @@ const enc = encodeURIComponent
 function Dialog({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   return createPortal(
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="dialog conn-dialog" role="dialog" aria-modal="true" aria-label={title} onKeyDown={(e) => e.key === 'Escape' && onClose()}>
+      <div
+        className="dialog conn-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        onKeyDown={(e) => e.key === 'Escape' && onClose()}
+      >
         <h2>{title}</h2>
         {children}
       </div>
@@ -20,7 +26,13 @@ function Dialog({ title, onClose, children }: { title: string; onClose: () => vo
   )
 }
 
-export function AddConnectionDialog({ onClose, onAdded }: { onClose: () => void; onAdded: (c: ConnectionInfo) => void }) {
+export function AddConnectionDialog({
+  onClose,
+  onAdded,
+}: {
+  onClose: () => void
+  onAdded: (c: ConnectionInfo) => void
+}) {
   return (
     <Dialog title="Add connection" onClose={onClose}>
       <AddConnectionForm onAdded={onAdded} onCancel={onClose} />
@@ -29,7 +41,15 @@ export function AddConnectionDialog({ onClose, onAdded }: { onClose: () => void;
 }
 
 /** The add form, shared by the dialog and the onboarding page. */
-export function AddConnectionForm({ onAdded, onCancel, submitLabel = 'Add connection' }: { onAdded: (c: ConnectionInfo) => void; onCancel?: () => void; submitLabel?: string }) {
+export function AddConnectionForm({
+  onAdded,
+  onCancel,
+  submitLabel = 'Add connection',
+}: {
+  onAdded: (c: ConnectionInfo) => void
+  onCancel?: () => void
+  submitLabel?: string
+}) {
   const [name, setName] = useState('')
   const [url, setUrl] = useState('')
   const [prefix, setPrefix] = useState('')
@@ -65,20 +85,51 @@ export function AddConnectionForm({ onAdded, onCancel, submitLabel = 'Add connec
     >
       <label className="field">
         <span className="caption">Name</span>
-        <input ref={first} value={name} onChange={(e) => setName(e.target.value)} placeholder="Production" maxLength={40} autoComplete="off" />
+        <input
+          ref={first}
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          placeholder="Production"
+          maxLength={40}
+          autoComplete="off"
+        />
       </label>
       <label className="field">
         <span className="caption">Redis URL</span>
-        <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="redis://:password@host:6379" autoComplete="off" spellCheck={false} className="mono" />
+        <input
+          value={url}
+          onChange={(e) => setUrl(e.target.value)}
+          placeholder="redis://:password@host:6379"
+          autoComplete="off"
+          spellCheck={false}
+          className="mono"
+        />
       </label>
       <label className="field">
         <span className="caption">Key prefix</span>
-        <input value={prefix} onChange={(e) => setPrefix(e.target.value)} placeholder="bull" autoComplete="off" spellCheck={false} className="mono" />
+        <input
+          value={prefix}
+          onChange={(e) => setPrefix(e.target.value)}
+          placeholder="bull"
+          autoComplete="off"
+          spellCheck={false}
+          className="mono"
+        />
       </label>
-      <p className="caption">Bullship checks that the Redis answers before saving. The URL stays on the server; only its host is shown.</p>
-      {error && <div className="error" role="alert">{error}</div>}
+      <p className="caption">
+        Bullship checks that the Redis answers before saving. The URL stays on the server; only its host is shown.
+      </p>
+      {error && (
+        <div className="error" role="alert">
+          {error}
+        </div>
+      )}
       <div className="dialog-actions">
-        {onCancel && <button type="button" onClick={onCancel}>Cancel</button>}
+        {onCancel && (
+          <button type="button" onClick={onCancel}>
+            Cancel
+          </button>
+        )}
         <button type="submit" className="primary" disabled={busy || !name.trim() || !url.trim()}>
           {busy ? 'Checking…' : submitLabel}
         </button>
@@ -119,34 +170,52 @@ export function ManageConnectionsDialog({
   }
   return (
     <>
-    <Dialog title="Connections" onClose={onClose}>
-      <ul className="conn-rows">
-        {connections.map((c) => (
-          <li key={c.id}>
-            <Dot tone={c.lastError ? 'idle' : 'success'} />
-            <span className="conn-text">
-              <span className="truncate">{c.name}</span>
-              <span className="caption truncate mono">
-                {c.host} · {c.prefix}
+      <Dialog title="Connections" onClose={onClose}>
+        <ul className="conn-rows">
+          {connections.map((c) => (
+            <li key={c.id}>
+              <Dot tone={c.lastError ? 'idle' : 'success'} />
+              <span className="conn-text">
+                <span className="truncate">{c.name}</span>
+                <span className="caption truncate mono">
+                  {c.host} · {c.prefix}
+                </span>
               </span>
-            </span>
-            {c.source === 'env' ? (
-              <span className="caption" title="Set by an environment variable; change it there">from environment</span>
-            ) : (
-              <button type="button" className="sm" disabled={!editable} onClick={() => remove(c)}>Remove</button>
-            )}
-          </li>
-        ))}
-        {connections.length === 0 && <li className="caption">No connections yet.</li>}
-      </ul>
-      {!editable && <p className="caption">Connections are locked to environment variables (BULLSHIP_CONNECTIONS_EDITABLE=false).</p>}
-      {error && <div className="error" role="alert">{error}</div>}
-      <div className="dialog-actions">
-        <button type="button" onClick={onClose}>Close</button>
-        {editable && <button type="button" className="primary" onClick={onAdd}>Add connection…</button>}
-      </div>
-    </Dialog>
-    {confirmEl}
+              {c.source === 'env' ? (
+                <span className="caption" title="Set by an environment variable; change it there">
+                  from environment
+                </span>
+              ) : (
+                <button type="button" className="sm" disabled={!editable} onClick={() => remove(c)}>
+                  Remove
+                </button>
+              )}
+            </li>
+          ))}
+          {connections.length === 0 && <li className="caption">No connections yet.</li>}
+        </ul>
+        {!editable && (
+          <p className="caption">
+            Connections are locked to environment variables (BULLSHIP_CONNECTIONS_EDITABLE=false).
+          </p>
+        )}
+        {error && (
+          <div className="error" role="alert">
+            {error}
+          </div>
+        )}
+        <div className="dialog-actions">
+          <button type="button" onClick={onClose}>
+            Close
+          </button>
+          {editable && (
+            <button type="button" className="primary" onClick={onAdd}>
+              Add connection…
+            </button>
+          )}
+        </div>
+      </Dialog>
+      {confirmEl}
     </>
   )
 }

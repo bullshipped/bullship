@@ -27,7 +27,10 @@ after(async () => {
 test('a Redis that does not answer is not saved, and the error says why', async () => {
   const { store } = open()
   await assert.rejects(store.add({ name: 'Down', url: 'redis://127.0.0.1:1' }), /ECONNREFUSED/)
-  assert.deepEqual(store.list().map((c) => c.id), ['staging'])
+  assert.deepEqual(
+    store.list().map((c) => c.id),
+    ['staging']
+  )
 })
 
 test('saved connections survive a restart, encrypted and readable only by the owner', async () => {
@@ -47,11 +50,17 @@ test('saved connections survive a restart, encrypted and readable only by the ow
 
   // Grouping is part of the saved connection; env connections can't change theirs here.
   restarted.store.setGrouping('prod-eu', { on: true, sep: ':', depth: 2 })
-  assert.throws(() => restarted.store.setGrouping('staging', { on: false, sep: '.', depth: 1 }), /environment variables/)
+  assert.throws(
+    () => restarted.store.setGrouping('staging', { on: false, sep: '.', depth: 1 }),
+    /environment variables/
+  )
   assert.deepEqual(open({ secretKey: 'k1' }).store.grouping('prod-eu'), { on: true, sep: ':', depth: 2 })
 
   const wrongKey = open({ secretKey: 'k2' })
-  assert.deepEqual(wrongKey.store.list().map((c) => c.id), ['staging'])
+  assert.deepEqual(
+    wrongKey.store.list().map((c) => c.id),
+    ['staging']
+  )
 })
 
 test('saved connections can be removed; environment ones cannot, and the lock blocks both', async () => {
@@ -63,5 +72,10 @@ test('saved connections can be removed; environment ones cannot, and the lock bl
   await assert.rejects(store.remove('staging'), /environment variable/)
   await store.remove('prod-eu')
   assert.equal(pool.connection('prod-eu'), undefined)
-  assert.deepEqual(open({ secretKey: 'k1' }).store.list().map((c) => c.id), ['staging'])
+  assert.deepEqual(
+    open({ secretKey: 'k1' })
+      .store.list()
+      .map((c) => c.id),
+    ['staging']
+  )
 })

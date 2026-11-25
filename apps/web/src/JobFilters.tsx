@@ -1,6 +1,17 @@
 // The Jobs tab's Filter popover (a field list, then one editor per field) and the chips that
 // show applied filters. See jobFilters.ts for the URL model.
-import { Braces, Calendar, ChevronLeft, RotateCcw, Search, SignalMedium, Tag, Timer, TriangleAlert, X } from 'lucide-react'
+import {
+  Braces,
+  Calendar,
+  ChevronLeft,
+  RotateCcw,
+  Search,
+  SignalMedium,
+  Tag,
+  Timer,
+  TriangleAlert,
+  X,
+} from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { JobTab, QueueErrorsResponse } from '@bullship/shared'
 import { formatAgo, formatCount, usePolled } from './api.ts'
@@ -28,7 +39,10 @@ const FIELD_INFO: Record<FilterField, { label: string; icon: ReactNode }> = {
   error: { label: 'Error', icon: <TriangleAlert size={14} aria-hidden="true" /> },
   data: { label: 'Data contains', icon: <Braces size={14} aria-hidden="true" /> },
 }
-const EDITOR_TITLE: Record<FilterField, string> = { ...Object.fromEntries(FIELDS.map((f) => [f, FIELD_INFO[f].label])), time: 'Time' } as Record<FilterField, string>
+const EDITOR_TITLE: Record<FilterField, string> = {
+  ...Object.fromEntries(FIELDS.map((f) => [f, FIELD_INFO[f].label])),
+  time: 'Time',
+} as Record<FilterField, string>
 
 /**
  * The popover under the Filter button. `field` opens straight into that field's editor (from a
@@ -76,12 +90,20 @@ export function FilterPopover(props: {
   const apply = () => {
     if (!field || !valid) return
     // Picking an error group shows the Failed tab, where those jobs are.
-    props.onApply({ ...filterParams(field, draft), ...(field === 'error' && draft.err && props.tab !== 'failed' ? { tab: 'failed' } : {}) })
+    props.onApply({
+      ...filterParams(field, draft),
+      ...(field === 'error' && draft.err && props.tab !== 'failed' ? { tab: 'failed' } : {}),
+    })
     props.onClose()
   }
 
   return (
-    <div ref={ref} className={field ? 'popover fp editing' : 'popover fp'} role="dialog" aria-label={field ? `Filter by ${EDITOR_TITLE[field]}` : 'Filter jobs'}>
+    <div
+      ref={ref}
+      className={field ? 'popover fp editing' : 'popover fp'}
+      role="dialog"
+      aria-label={field ? `Filter by ${EDITOR_TITLE[field]}` : 'Filter jobs'}
+    >
       {!field ? (
         <>
           <label className="fp-search">
@@ -148,7 +170,19 @@ export function FilterPopover(props: {
   )
 }
 
-function Editor({ field, draft, set, base, tab }: { field: FilterField; draft: JobFilters; set: (p: Partial<JobFilters>) => void; base: string; tab: JobTab }) {
+function Editor({
+  field,
+  draft,
+  set,
+  base,
+  tab,
+}: {
+  field: FilterField
+  draft: JobFilters
+  set: (p: Partial<JobFilters>) => void
+  base: string
+  tab: JobTab
+}) {
   switch (field) {
     case 'name':
       return <NameEditor draft={draft} set={set} base={base} tab={tab} />
@@ -166,11 +200,23 @@ function Editor({ field, draft, set, base, tab }: { field: FilterField; draft: J
           <div className="fp-row">
             <label className="fp-field">
               <span className="caption">From</span>
-              <input className="mono" placeholder="13:00" value={draft.from} aria-invalid={!validClock(draft.from)} onChange={(e) => set({ from: e.target.value })} />
+              <input
+                className="mono"
+                placeholder="13:00"
+                value={draft.from}
+                aria-invalid={!validClock(draft.from)}
+                onChange={(e) => set({ from: e.target.value })}
+              />
             </label>
             <label className="fp-field">
               <span className="caption">To</span>
-              <input className="mono" placeholder="now" value={draft.to} aria-invalid={!validClock(draft.to)} onChange={(e) => set({ to: e.target.value })} />
+              <input
+                className="mono"
+                placeholder="now"
+                value={draft.to}
+                aria-invalid={!validClock(draft.to)}
+                onChange={(e) => set({ to: e.target.value })}
+              />
             </label>
           </div>
           <div className="fp-presets">
@@ -230,7 +276,13 @@ function Editor({ field, draft, set, base, tab }: { field: FilterField; draft: J
           </label>
           <div className="fp-presets">
             {[1, 5, 30].map((s) => (
-              <button key={s} type="button" className="sm" aria-pressed={draft.dmin === String(s * 1000)} onClick={() => set({ dmin: String(s * 1000) })}>
+              <button
+                key={s}
+                type="button"
+                className="sm"
+                aria-pressed={draft.dmin === String(s * 1000)}
+                onClick={() => set({ dmin: String(s * 1000) })}
+              >
                 ≥ {s} s
               </button>
             ))}
@@ -242,17 +294,34 @@ function Editor({ field, draft, set, base, tab }: { field: FilterField; draft: J
     case 'data':
       return (
         <div className="fp-grid">
-          <input className="mono" placeholder='"user-42@"' aria-label="Text in the job data" value={draft.data} onChange={(e) => set({ data: e.target.value })} />
+          <input
+            className="mono"
+            placeholder='"user-42@"'
+            aria-label="Text in the job data"
+            value={draft.data}
+            onChange={(e) => set({ data: e.target.value })}
+          />
           <p className="caption">Reads each job's payload, so it is slower than the other filters.</p>
         </div>
       )
   }
 }
 
-function NameEditor({ draft, set, base, tab }: { draft: JobFilters; set: (p: Partial<JobFilters>) => void; base: string; tab: JobTab }) {
+function NameEditor({
+  draft,
+  set,
+  base,
+  tab,
+}: {
+  draft: JobFilters
+  set: (p: Partial<JobFilters>) => void
+  base: string
+  tab: JobTab
+}) {
   const { data, error } = usePolled<Array<{ name: string; count: number }>>(`${base}/job-names?tab=${tab}`)
   const names = [...(data ?? []).map((n) => n.name), ...draft.names.filter((n) => !data?.some((d) => d.name === n))]
-  const toggle = (n: string) => set({ names: draft.names.includes(n) ? draft.names.filter((x) => x !== n) : [...draft.names, n] })
+  const toggle = (n: string) =>
+    set({ names: draft.names.includes(n) ? draft.names.filter((x) => x !== n) : [...draft.names, n] })
   if (error) return <p className="caption danger-text">{error}</p>
   if (!data) return <p className="caption">Reading job names…</p>
   return (
@@ -278,12 +347,19 @@ function ErrorEditor({ draft, set, base }: { draft: JobFilters; set: (p: Partial
     <div className="fp-radios" role="radiogroup" aria-label="Error">
       {data.groups.map((g) => (
         <label key={g.signature}>
-          <input type="radio" name="err" checked={draft.err === g.signature} onChange={() => set({ err: g.signature })} />
+          <input
+            type="radio"
+            name="err"
+            checked={draft.err === g.signature}
+            onChange={() => set({ err: g.signature })}
+          />
           <span className="mono fp-err">{g.signature}</span>
           <span className="fp-count">{formatCount(g.count)}</span>
         </label>
       ))}
-      <p className="caption">Groups the newest {formatCount(data.sampled)} failed jobs by message. Shows the Failed tab.</p>
+      <p className="caption">
+        Groups the newest {formatCount(data.sampled)} failed jobs by message. Shows the Failed tab.
+      </p>
     </div>
   )
 }
@@ -308,11 +384,21 @@ export function FilterChips(props: {
         const c = chipText(f, props.filters)
         return (
           <span key={f} className="fchip">
-            <button type="button" className="chip-main" onClick={() => props.onEdit(f)} title={`Edit the ${c.field.toLowerCase()} filter`}>
+            <button
+              type="button"
+              className="chip-main"
+              onClick={() => props.onEdit(f)}
+              title={`Edit the ${c.field.toLowerCase()} filter`}
+            >
               <span className="fchip-field">{c.field}</span> <span className="fchip-op">{c.op}</span>{' '}
               <span className={c.mono ? 'fchip-value mono' : 'fchip-value'}>{c.value}</span>
             </button>
-            <button type="button" className="chip-x" aria-label={`Remove the ${c.field.toLowerCase()} filter`} onClick={() => props.onApply(filterParams(f, { ...props.filters, ...EMPTY[f] }))}>
+            <button
+              type="button"
+              className="chip-x"
+              aria-label={`Remove the ${c.field.toLowerCase()} filter`}
+              onClick={() => props.onApply(filterParams(f, { ...props.filters, ...EMPTY[f] }))}
+            >
               <X size={13} aria-hidden="true" />
             </button>
             {f === 'error' && group && fields.length === 1 && props.matched !== undefined && (
@@ -320,7 +406,9 @@ export function FilterChips(props: {
                 {formatCount(props.matched)} of {formatCount(props.failed)} failed jobs
                 {/* The groups read only the newest failed jobs; "first" is only known when they read them all. */}
                 {errors && errors.sampled >= props.failed && group.firstAt ? ` · first ${hhmm(group.firstAt)}` : ''}
-                {group.lastAt ? `${errors && errors.sampled >= props.failed && group.firstAt ? ',' : ' ·'} last ${formatAgo(group.lastAt)}` : ''}
+                {group.lastAt
+                  ? `${errors && errors.sampled >= props.failed && group.firstAt ? ',' : ' ·'} last ${formatAgo(group.lastAt)}`
+                  : ''}
               </span>
             )}
           </span>

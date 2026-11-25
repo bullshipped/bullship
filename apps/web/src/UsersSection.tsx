@@ -23,11 +23,18 @@ const ROLE_HELP: Record<Role, string> = {
   admin: 'Also manages connections, settings and people',
 }
 const label = (r: Role) => r.charAt(0).toUpperCase() + r.slice(1)
-const post = (path: string, body: unknown) => api(`/auth/admin/${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+const post = (path: string, body: unknown) =>
+  api(`/auth/admin/${path}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  })
 
 export function UsersSection() {
   const { user: me } = useMe()
-  const { data, reload } = usePolled<{ users: AdminUser[]; total: number }>('/auth/admin/list-users?limit=200&sortBy=createdAt&sortDirection=asc')
+  const { data, reload } = usePolled<{ users: AdminUser[]; total: number }>(
+    '/auth/admin/list-users?limit=200&sortBy=createdAt&sortDirection=asc'
+  )
   const [error, setError] = useState<string>()
   const [adding, setAdding] = useState(false)
   const [resetting, setResetting] = useState<AdminUser>()
@@ -52,7 +59,12 @@ export function UsersSection() {
     }
   }
   const remove = async (u: AdminUser) => {
-    const ok = await ask({ title: `Remove ${u.name || u.email}?`, body: <p>They are signed out everywhere and can no longer sign in.</p>, confirmLabel: 'Remove', danger: true })
+    const ok = await ask({
+      title: `Remove ${u.name || u.email}?`,
+      body: <p>They are signed out everywhere and can no longer sign in.</p>,
+      confirmLabel: 'Remove',
+      danger: true,
+    })
     if (ok) await run(() => post('remove-user', { userId: u.id }), `Removed ${u.name || u.email}.`)
   }
   const admins = data?.users.filter((u) => u.role === 'admin').length ?? 0
@@ -63,7 +75,9 @@ export function UsersSection() {
         <div className="users-head">
           <div>
             <h2 id="users-title">Users</h2>
-            <p className="settings-lede">Everyone who can sign in to this Bullship. A role applies to every connection.</p>
+            <p className="settings-lede">
+              Everyone who can sign in to this Bullship. A role applies to every connection.
+            </p>
           </div>
           <button type="button" onClick={() => setAdding(true)}>
             <Plus size={14} aria-hidden="true" />
@@ -103,7 +117,12 @@ export function UsersSection() {
                     value={u.role}
                     disabled={lastAdmin}
                     title={lastAdmin ? 'Bullship needs at least one admin' : ROLE_HELP[u.role]}
-                    onChange={(e) => void run(() => post('set-role', { userId: u.id, role: e.target.value }), `${u.name || u.email} is now ${e.target.value === 'admin' || e.target.value === 'operator' ? 'an' : 'a'} ${e.target.value}.`)}
+                    onChange={(e) =>
+                      void run(
+                        () => post('set-role', { userId: u.id, role: e.target.value }),
+                        `${u.name || u.email} is now ${e.target.value === 'admin' || e.target.value === 'operator' ? 'an' : 'a'} ${e.target.value}.`
+                      )
+                    }
                   >
                     {ROLES.map((r) => (
                       <option key={r} value={r}>
@@ -126,7 +145,9 @@ export function UsersSection() {
                     type="button"
                     className="ghost sm danger-ghost"
                     disabled={self || lastAdmin}
-                    title={self ? 'You cannot remove yourself' : lastAdmin ? 'Bullship needs at least one admin' : undefined}
+                    title={
+                      self ? 'You cannot remove yourself' : lastAdmin ? 'Bullship needs at least one admin' : undefined
+                    }
                     onClick={() => void remove(u)}
                   >
                     Remove
@@ -145,12 +166,22 @@ export function UsersSection() {
           ))}
         </div>
       </div>
-      {adding && <AddPersonDialog onClose={() => setAdding(false)} onAdd={(body) => run(() => post('create-user', body), `Added ${body.name}. Give them their password.`)} />}
+      {adding && (
+        <AddPersonDialog
+          onClose={() => setAdding(false)}
+          onAdd={(body) => run(() => post('create-user', body), `Added ${body.name}. Give them their password.`)}
+        />
+      )}
       {resetting && (
         <ResetPasswordDialog
           user={resetting}
           onClose={() => setResetting(undefined)}
-          onReset={(newPassword) => run(() => post('set-user-password', { userId: resetting.id, newPassword }), `Password reset for ${resetting.name || resetting.email}. Give them the new one.`)}
+          onReset={(newPassword) =>
+            run(
+              () => post('set-user-password', { userId: resetting.id, newPassword }),
+              `Password reset for ${resetting.name || resetting.email}. Give them the new one.`
+            )
+          }
         />
       )}
       {dialog}
@@ -163,7 +194,13 @@ export function UsersSection() {
   )
 }
 
-function AddPersonDialog({ onClose, onAdd }: { onClose: () => void; onAdd: (body: Record<string, string>) => Promise<boolean> }) {
+function AddPersonDialog({
+  onClose,
+  onAdd,
+}: {
+  onClose: () => void
+  onAdd: (body: Record<string, string>) => Promise<boolean>
+}) {
   const [busy, setBusy] = useState(false)
   const first = useRef<HTMLInputElement>(null)
   useEffect(() => first.current?.focus(), [])
@@ -176,7 +213,14 @@ function AddPersonDialog({ onClose, onAdd }: { onClose: () => void; onAdd: (body
   }
   return createPortal(
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <form className="dialog add-person" role="dialog" aria-modal="true" aria-labelledby="add-person-title" onKeyDown={(e) => e.key === 'Escape' && onClose()} onSubmit={(e) => void submit(e)}>
+      <form
+        className="dialog add-person"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="add-person-title"
+        onKeyDown={(e) => e.key === 'Escape' && onClose()}
+        onSubmit={(e) => void submit(e)}
+      >
         <h2 id="add-person-title">
           <UserPlus size={16} aria-hidden="true" style={{ verticalAlign: '-2px', marginRight: 8 }} />
           Add a person
@@ -222,7 +266,15 @@ function AddPersonDialog({ onClose, onAdd }: { onClose: () => void; onAdd: (body
 }
 
 /** An admin sets a new password for someone; the server signs them out everywhere. */
-function ResetPasswordDialog({ user, onClose, onReset }: { user: AdminUser; onClose: () => void; onReset: (password: string) => Promise<boolean> }) {
+function ResetPasswordDialog({
+  user,
+  onClose,
+  onReset,
+}: {
+  user: AdminUser
+  onClose: () => void
+  onReset: (password: string) => Promise<boolean>
+}) {
   const [busy, setBusy] = useState(false)
   const submit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
@@ -234,12 +286,22 @@ function ResetPasswordDialog({ user, onClose, onReset }: { user: AdminUser; onCl
   const who = user.name || user.email
   return createPortal(
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <form className="dialog pw-dialog" role="dialog" aria-modal="true" aria-labelledby="reset-title" onKeyDown={(e) => e.key === 'Escape' && onClose()} onSubmit={(e) => void submit(e)}>
+      <form
+        className="dialog pw-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="reset-title"
+        onKeyDown={(e) => e.key === 'Escape' && onClose()}
+        onSubmit={(e) => void submit(e)}
+      >
         <h2 id="reset-title">
           <KeyRound size={16} aria-hidden="true" style={{ verticalAlign: '-2px', marginRight: 8 }} />
           Reset password for {who}
         </h2>
-        <p className="dialog-lede">{who} is signed out everywhere and signs in with this password. Bullship sends no email, so tell them yourself.</p>
+        <p className="dialog-lede">
+          {who} is signed out everywhere and signs in with this password. Bullship sends no email, so tell them
+          yourself.
+        </p>
         <label className="field">
           <span className="field-label">New password</span>
           <PasswordInput name="newPassword" autoComplete="new-password" minLength={8} autoFocus />

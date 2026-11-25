@@ -1,6 +1,13 @@
 import { Hono } from 'hono'
 import type { Context } from 'hono'
-import type { ConnectionsResponse, ErrorStateEntry, HealthResponse, JobState, JobTab, NewConnection } from '@bullship/shared'
+import type {
+  ConnectionsResponse,
+  ErrorStateEntry,
+  HealthResponse,
+  JobState,
+  JobTab,
+  NewConnection,
+} from '@bullship/shared'
 import { atLeast, ERROR_WINDOWS, JOB_SORTS, JOB_STATES, JOB_TABS, QUEUE_FILTERS, QUEUE_SORTS } from '@bullship/shared'
 import { me, requireRole, type Auth, type AuthEnv } from './auth.ts'
 import { ConnectionInputError, type ConnectionStore } from './connections.ts'
@@ -110,16 +117,35 @@ export function createApi(pool: RedisPool, service: QueueService, store: Connect
     const data = c.req.query('data')
     if (name || data) {
       return c.json(
-        await service.searchJobs(c.req.param('conn')!, c.req.param('queue'), state, { name, data }, num(c, 'cursor', 0), num(c, 'pageSize', 25))
+        await service.searchJobs(
+          c.req.param('conn')!,
+          c.req.param('queue'),
+          state,
+          { name, data },
+          num(c, 'cursor', 0),
+          num(c, 'pageSize', 25)
+        )
       )
     }
     return c.json(
-      await service.listJobs(c.req.param('conn')!, c.req.param('queue'), state, num(c, 'start', 0), num(c, 'pageSize', 25))
+      await service.listJobs(
+        c.req.param('conn')!,
+        c.req.param('queue'),
+        state,
+        num(c, 'start', 0),
+        num(c, 'pageSize', 25)
+      )
     )
   })
 
   q.get('/:queue/job-names', async (c) =>
-    c.json(await service.jobNames(c.req.param('conn')!, c.req.param('queue'), oneOf(c.req.query('tab'), Object.keys(JOB_TABS) as JobTab[], 'tab') ?? 'all'))
+    c.json(
+      await service.jobNames(
+        c.req.param('conn')!,
+        c.req.param('queue'),
+        oneOf(c.req.query('tab'), Object.keys(JOB_TABS) as JobTab[], 'tab') ?? 'all'
+      )
+    )
   )
 
   q.get('/:queue/jobs/:id', async (c) =>
@@ -128,7 +154,13 @@ export function createApi(pool: RedisPool, service: QueueService, store: Connect
 
   q.get('/:queue/jobs/:id/logs', async (c) =>
     c.json(
-      await service.jobLogs(c.req.param('conn')!, c.req.param('queue'), c.req.param('id'), num(c, 'start', 0), num(c, 'pageSize', 100))
+      await service.jobLogs(
+        c.req.param('conn')!,
+        c.req.param('queue'),
+        c.req.param('id'),
+        num(c, 'start', 0),
+        num(c, 'pageSize', 100)
+      )
     )
   )
 
@@ -141,7 +173,14 @@ export function createApi(pool: RedisPool, service: QueueService, store: Connect
   q.get('/:queue/workers', async (c) => c.json(await service.workerTab(c.req.param('conn')!, c.req.param('queue'))))
 
   q.get('/:queue/error-groups', async (c) =>
-    c.json(await service.errorTab(c.req.param('conn')!, c.req.param('queue'), oneOf(c.req.query('window'), ERROR_WINDOWS, 'window') ?? '24h', num(c, 'tz', 0)))
+    c.json(
+      await service.errorTab(
+        c.req.param('conn')!,
+        c.req.param('queue'),
+        oneOf(c.req.query('window'), ERROR_WINDOWS, 'window') ?? '24h',
+        num(c, 'tz', 0)
+      )
+    )
   )
 
   q.post('/:queue/error-groups/state', async (c) => {
@@ -162,11 +201,17 @@ export function createApi(pool: RedisPool, service: QueueService, store: Connect
 
   q.get('/:queue/schedulers', async (c) => c.json(await service.schedulers(c.req.param('conn')!, c.req.param('queue'))))
 
-  q.post('/:queue/schedulers/:id/run', async (c) => c.json({ jobId: await service.runScheduler(c.req.param('conn')!, c.req.param('queue'), c.req.param('id')) }))
+  q.post('/:queue/schedulers/:id/run', async (c) =>
+    c.json({ jobId: await service.runScheduler(c.req.param('conn')!, c.req.param('queue'), c.req.param('id')) })
+  )
 
-  q.delete('/:queue/schedulers/:id', async (c) => c.json({ removed: await service.removeScheduler(c.req.param('conn')!, c.req.param('queue'), c.req.param('id')) }))
+  q.delete('/:queue/schedulers/:id', async (c) =>
+    c.json({ removed: await service.removeScheduler(c.req.param('conn')!, c.req.param('queue'), c.req.param('id')) })
+  )
 
-  q.get('/:queue/settings', async (c) => c.json(await service.queueSettings(c.req.param('conn')!, c.req.param('queue'))))
+  q.get('/:queue/settings', async (c) =>
+    c.json(await service.queueSettings(c.req.param('conn')!, c.req.param('queue')))
+  )
 
   // Writes
 
@@ -178,8 +223,14 @@ export function createApi(pool: RedisPool, service: QueueService, store: Connect
     const value = body.value === null || body.value === undefined || body.value === '' ? 0 : Number(body.value)
     const duration = Number(body.duration)
     if (!Number.isInteger(value) || value < 0) throw new BadRequest('The limit must be a whole number of jobs')
-    if (kind === 'rate' && value && !(Number.isInteger(duration) && duration > 0)) throw new BadRequest('Give the rate limit window in ms as duration')
-    await service.setLimit(c.req.param('conn')!, c.req.param('queue'), { kind, value, duration, by: c.get('user').name || c.get('user').email })
+    if (kind === 'rate' && value && !(Number.isInteger(duration) && duration > 0))
+      throw new BadRequest('Give the rate limit window in ms as duration')
+    await service.setLimit(c.req.param('conn')!, c.req.param('queue'), {
+      kind,
+      value,
+      duration,
+      by: c.get('user').name || c.get('user').email,
+    })
     return c.json(await service.queueSettings(c.req.param('conn')!, c.req.param('queue')))
   })
 
@@ -189,7 +240,6 @@ export function createApi(pool: RedisPool, service: QueueService, store: Connect
     await service.obliterate(c.req.param('conn')!, c.req.param('queue'))
     return c.json({ ok: true })
   })
-
 
   q.post('/:queue/pause', async (c) => {
     await service.mutate(c.req.param('conn')!, c.req.param('queue'), (queue) => queue.pause())
@@ -220,7 +270,11 @@ export function createApi(pool: RedisPool, service: QueueService, store: Connect
    */
   q.post('/:queue/jobs-bulk/:action{retry|promote|remove}', async (c) => {
     const action = c.req.param('action')
-    const body = (await c.req.json().catch(() => ({}))) as { ids?: unknown; tab?: string; filter?: Record<string, string> }
+    const body = (await c.req.json().catch(() => ({}))) as {
+      ids?: unknown
+      tab?: string
+      filter?: Record<string, string>
+    }
     let ids: string[]
     if (Array.isArray(body.ids)) ids = body.ids.map(String).slice(0, LIMITS.maxBulk)
     else {

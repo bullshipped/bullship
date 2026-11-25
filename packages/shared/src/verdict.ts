@@ -29,7 +29,9 @@ const of = (word: VerdictWord): QueueVerdict => ({ word, ...V[word] })
  * (nothing finished, waiting or active); healthy. Without worker metrics, failed jobs kept in
  * Redis count as degraded, as healthOf does.
  */
-export function verdictOf(q: Pick<QueueSummary, 'isPaused' | 'counts' | 'workers' | 'recent' | 'health'>): QueueVerdict {
+export function verdictOf(
+  q: Pick<QueueSummary, 'isPaused' | 'counts' | 'workers' | 'recent' | 'health'>
+): QueueVerdict {
   const waiting = q.counts.waiting + q.counts.prioritized
   if (q.isPaused) return of('Paused')
   if (q.workers === 0 && waiting > 0) return of('Stalled')

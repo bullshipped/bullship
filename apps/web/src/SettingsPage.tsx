@@ -12,12 +12,31 @@ const enc = encodeURIComponent
 const SECTIONS = [{ id: 'grouping', label: 'Queue grouping' }]
 const CHIPS = 14
 
-export function SettingsPage({ conn, connName, section, locked }: { conn: string; connName: string; section: string; locked?: string }) {
+export function SettingsPage({
+  conn,
+  connName,
+  section,
+  locked,
+}: {
+  conn: string
+  connName: string
+  section: string
+  locked?: string
+}) {
   const { auth, user } = useMe()
   const sections = auth && user?.role === 'admin' ? [...SECTIONS, { id: 'users', label: 'Users' }] : SECTIONS
   const current = sections.find((s) => s.id === section) ?? sections[0]
   return (
-    <Frame crumbs={[<a key="c" href={homeHref(conn)}>{connName}</a>, <span key="s" className="here">Settings</span>]}>
+    <Frame
+      crumbs={[
+        <a key="c" href={homeHref(conn)}>
+          {connName}
+        </a>,
+        <span key="s" className="here">
+          Settings
+        </span>,
+      ]}
+    >
       <div className="page settings">
         <h1>Settings</h1>
         <div className="settings-grid">
@@ -93,25 +112,45 @@ function GroupingSection({ conn, connName, locked }: { conn: string; connName: s
         <h2 id="grouping-title">Queue grouping</h2>
         <p className="settings-lede">
           The Queues page groups queues by the start of their name, so <span className="mono">billing.acme</span> and{' '}
-          <span className="mono">billing.globex</span> sit under <span className="mono">billing</span>. This applies to the <b>{connName}</b> connection.
+          <span className="mono">billing.globex</span> sit under <span className="mono">billing</span>. This applies to
+          the <b>{connName}</b> connection.
         </p>
         <div className="setting">
           <div>
-            <div className="setting-label" id="grp-on">Group queues</div>
+            <div className="setting-label" id="grp-on">
+              Group queues
+            </div>
             <div className="setting-help">Off shows one flat list.</div>
           </div>
-          <button type="button" role="switch" className="switch" aria-checked={g?.on ?? false} aria-labelledby="grp-on" disabled={!g || !!locked} onClick={() => set({ on: !g!.on })}>
+          <button
+            type="button"
+            role="switch"
+            className="switch"
+            aria-checked={g?.on ?? false}
+            aria-labelledby="grp-on"
+            disabled={!g || !!locked}
+            onClick={() => set({ on: !g!.on })}
+          >
             <span />
           </button>
         </div>
         <div className={g && !g.on ? 'setting off' : 'setting'}>
           <div>
-            <div className="setting-label" id="grp-sep">Split names at</div>
+            <div className="setting-label" id="grp-sep">
+              Split names at
+            </div>
             <div className="setting-help">The character between the group and the rest of the name.</div>
           </div>
           <div className="seg mono" role="group" aria-labelledby="grp-sep">
             {GROUP_SEPS.map((sep) => (
-              <button key={sep} type="button" aria-pressed={g?.sep === sep} aria-label={SEP_NAME[sep]} disabled={!g?.on || !!locked} onClick={() => set({ sep })}>
+              <button
+                key={sep}
+                type="button"
+                aria-pressed={g?.sep === sep}
+                aria-label={SEP_NAME[sep]}
+                disabled={!g?.on || !!locked}
+                onClick={() => set({ sep })}
+              >
                 {sep}
               </button>
             ))}
@@ -119,16 +158,29 @@ function GroupingSection({ conn, connName, locked }: { conn: string; connName: s
         </div>
         <div className={g && !g.on ? 'setting off' : 'setting'}>
           <div>
-            <div className="setting-label" id="grp-depth">Group by</div>
+            <div className="setting-label" id="grp-depth">
+              Group by
+            </div>
             <div className="setting-help">
-              Two parts turns <span className="mono">eu.billing.acme</span> into <span className="mono">eu.billing</span>.
+              Two parts turns <span className="mono">eu.billing.acme</span> into{' '}
+              <span className="mono">eu.billing</span>.
             </div>
           </div>
           <div className="seg" role="group" aria-labelledby="grp-depth">
-            <button type="button" aria-pressed={g?.depth === 1} disabled={!g?.on || !!locked} onClick={() => set({ depth: 1 })}>
+            <button
+              type="button"
+              aria-pressed={g?.depth === 1}
+              disabled={!g?.on || !!locked}
+              onClick={() => set({ depth: 1 })}
+            >
               First part
             </button>
-            <button type="button" aria-pressed={g?.depth === 2} disabled={!g?.on || !!locked} onClick={() => set({ depth: 2 })}>
+            <button
+              type="button"
+              aria-pressed={g?.depth === 2}
+              disabled={!g?.on || !!locked}
+              onClick={() => set({ depth: 2 })}
+            >
               First two parts
             </button>
           </div>
@@ -137,7 +189,11 @@ function GroupingSection({ conn, connName, locked }: { conn: string; connName: s
       </div>
       <footer className="settings-foot">
         <span className="caption">
-          {error ? <span className="danger-text">{error}</span> : (locked ?? 'Queues that don\u2019t contain the separator, and groups of one, go in Other.')}
+          {error ? (
+            <span className="danger-text">{error}</span>
+          ) : (
+            (locked ?? 'Queues that don\u2019t contain the separator, and groups of one, go in Other.')
+          )}
         </span>
         {!locked && (
           <button type="button" className="primary" disabled={!changed || busy} onClick={save}>
@@ -173,7 +229,9 @@ function Preview({ g, names }: { g: GroupingSettings; names: string[] }) {
   const groups = [...sizes].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
   const grouped = groups.reduce((n, [, c]) => n + c, 0)
   const other = names.length - grouped
-  const example = names.find((n) => groupKey(n, g) !== null && sizes.has(groupKey(n, g)!)) ?? (g.depth === 2 ? 'eu.billing.acme' : 'billing.acme').replaceAll('.', g.sep)
+  const example =
+    names.find((n) => groupKey(n, g) !== null && sizes.has(groupKey(n, g)!)) ??
+    (g.depth === 2 ? 'eu.billing.acme' : 'billing.acme').replaceAll('.', g.sep)
   const exampleKey = groupKey(example, g)
   return (
     <div className="preview">

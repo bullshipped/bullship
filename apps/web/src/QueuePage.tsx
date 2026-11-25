@@ -17,18 +17,39 @@ import { useDenied } from './auth.tsx'
 
 const enc = encodeURIComponent
 const VIEWS = ['jobs', 'errors', 'workers', 'schedulers', 'settings'] as const
-const VIEW_LABEL: Record<(typeof VIEWS)[number], string> = { jobs: 'Jobs', errors: 'Errors', workers: 'Workers', schedulers: 'Schedulers', settings: 'Settings' }
+const VIEW_LABEL: Record<(typeof VIEWS)[number], string> = {
+  jobs: 'Jobs',
+  errors: 'Errors',
+  workers: 'Workers',
+  schedulers: 'Schedulers',
+  settings: 'Settings',
+}
 type View = (typeof VIEWS)[number]
 
-export function QueuePage({ conn, connName, queue, params }: { conn: string; connName: string; queue: string; params: URLSearchParams }) {
-  const view: View = (VIEWS as readonly string[]).includes(params.get('view') ?? '') ? (params.get('view') as View) : 'jobs'
+export function QueuePage({
+  conn,
+  connName,
+  queue,
+  params,
+}: {
+  conn: string
+  connName: string
+  queue: string
+  params: URLSearchParams
+}) {
+  const view: View = (VIEWS as readonly string[]).includes(params.get('view') ?? '')
+    ? (params.get('view') as View)
+    : 'jobs'
   const set = (changes: Record<string, string | number | undefined | null>, replace = true) =>
     go(queueHref(conn, queue, withParams(params, changes)), replace)
 
   const base = `/c/${enc(conn)}/queues/${enc(queue)}`
   const { data: detail, error, reload } = usePolled<QueueDetail>(base, 3_000)
   // The Errors tab count: open error types in the last 24 hours.
-  const { data: errorTab } = usePolled<ErrorTabResponse>(`${base}/error-groups?window=24h&tz=${new Date().getTimezoneOffset()}`, 15_000)
+  const { data: errorTab } = usePolled<ErrorTabResponse>(
+    `${base}/error-groups?window=24h&tz=${new Date().getTimezoneOffset()}`,
+    15_000
+  )
   const openErrors = errorTab?.groups.filter((g) => g.status === 'open').length
   const [pins, togglePin] = usePins(conn)
   const pinned = pins.includes(queue)
@@ -50,7 +71,11 @@ export function QueuePage({ conn, connName, queue, params }: { conn: string; con
   const retryFailed = async () => {
     const ok = await ask({
       title: `Retry ${formatCount(failedCount)} failed jobs?`,
-      body: <p>Moves every failed job in <code>{queue}</code> back to waiting.</p>,
+      body: (
+        <p>
+          Moves every failed job in <code>{queue}</code> back to waiting.
+        </p>
+      ),
       confirmLabel: `Retry ${formatCount(failedCount)} jobs`,
     })
     if (!ok) return
@@ -93,7 +118,16 @@ export function QueuePage({ conn, connName, queue, params }: { conn: string; con
   )
 
   return (
-    <Frame crumbs={[<a key="c" href={homeHref(conn, { sel: queue })}>{connName}</a>, <code key="q" className="here">{queue}</code>]}>
+    <Frame
+      crumbs={[
+        <a key="c" href={homeHref(conn, { sel: queue })}>
+          {connName}
+        </a>,
+        <code key="q" className="here">
+          {queue}
+        </code>,
+      ]}
+    >
       <div className="page queue">
         {confirmDialog}
         {detail ? (
@@ -113,10 +147,22 @@ export function QueuePage({ conn, connName, queue, params }: { conn: string; con
 
         <nav className="sections" role="tablist" aria-label="Queue sections">
           {VIEWS.map((v) => {
-            const count = v === 'workers' ? detail?.workerList.length : v === 'errors' ? openErrors : v === 'schedulers' ? detail?.schedulerCount : undefined
+            const count =
+              v === 'workers'
+                ? detail?.workerList.length
+                : v === 'errors'
+                  ? openErrors
+                  : v === 'schedulers'
+                    ? detail?.schedulerCount
+                    : undefined
             const red = v === 'errors' && !!openErrors && detail && verdictOf(detail).word === 'Failing'
             return (
-              <a key={v} role="tab" aria-selected={v === view} href={queueHref(conn, queue, v === 'jobs' ? {} : { view: v })}>
+              <a
+                key={v}
+                role="tab"
+                aria-selected={v === view}
+                href={queueHref(conn, queue, v === 'jobs' ? {} : { view: v })}
+              >
                 {VIEW_LABEL[v]}
                 {count !== undefined && <span className={red ? 'badge danger' : 'badge'}>{formatCount(count)}</span>}
               </a>
@@ -125,7 +171,17 @@ export function QueuePage({ conn, connName, queue, params }: { conn: string; con
         </nav>
 
         {view === 'jobs' ? (
-          <JobsTab conn={conn} queue={queue} base={base} params={params} detail={detail} set={set} reloadDetail={reload} ask={ask} setNote={setNote} />
+          <JobsTab
+            conn={conn}
+            queue={queue}
+            base={base}
+            params={params}
+            detail={detail}
+            set={set}
+            reloadDetail={reload}
+            ask={ask}
+            setNote={setNote}
+          />
         ) : view === 'errors' ? (
           <ErrorsTab conn={conn} queue={queue} base={base} params={params} set={set} ask={ask} setNote={setNote} />
         ) : view === 'workers' ? (

@@ -16,7 +16,7 @@
   "scripts": {
     "dev": "REDIS_URL=${REDIS_URL:-redis://localhost:6379} node --watch src/index.ts",
     "build": "rolldown -c && node build-ui.ts",
-    "start": "node dist/server.js",
+    "start": "node --max-semi-space-size=1 dist/server.js",
     "typecheck": "tsc --noEmit",
     "test": "node --test test/*.test.ts"
   },

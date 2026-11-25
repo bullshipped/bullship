@@ -59,8 +59,9 @@ REDIS_URL=redis://localhost:6379 pnpm start               # http://localhost:320
 ```
 
 `pnpm build` leaves a self-contained server in `apps/server/dist`: copy that directory anywhere
-with Node and run `node server.js`. It is also the `bullship` npm package, so once published,
-`npx bullship` runs it with nothing else installed.
+with Node and run `node --max-semi-space-size=1 server.js` (the flag keeps peak memory down).
+It is also the `bullship` npm package, so once published, `npx bullship` runs it with nothing
+else installed.
 
 ### Settings
 
@@ -135,17 +136,17 @@ DURABULL_DIR=/path/to/durabull pnpm bench 300 20000 10
 
 | Measure | Durabull | Bullship |
 | --- | ---: | ---: |
-| Idle RSS after start (MB) | 404 | 75 |
-| Queue list: peak RSS (MB) | 979 | 113 |
-| Queue list: median page time (ms) | 136 | 1 |
+| Idle RSS after start (MB) | 402 | 71 |
+| Queue list: peak RSS (MB) | 965 | 91 |
+| Queue list: median page time (ms) | 151 | 1 |
 | Redis connections held | 302 | 1 |
 | Failed jobs page: response size (KB) | 1032 | 27 |
-| Failed jobs page: median time (ms) | 18 | 3 |
-| Failed jobs page: peak RSS (MB) | 909 | 113 |
-| Full search: time (ms) | 827 | 78 |
-| Full search: peak RSS (MB) | 1374 | 117 |
-| 5 concurrent searches: peak RSS (MB) | 1744 | 122 |
-| RSS after load, 5 s idle (MB) | 439 | 122 |
+| Failed jobs page: median time (ms) | 17 | 3 |
+| Failed jobs page: peak RSS (MB) | 990 | 95 |
+| Full search: time (ms) | 870 | 108 |
+| Full search: peak RSS (MB) | 1274 | 95 |
+| 5 concurrent searches: peak RSS (MB) | 2187 | 101 |
+| RSS after load, 5 s idle (MB) | 442 | 101 |
 
 Measured on Linux x64, 4 vCPU, Node 26, Bun 1.4.4, Redis 8.0, with Bullship running as it
 ships (the bundled `apps/server/dist/server.js`). Durabull's idle number includes

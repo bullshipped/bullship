@@ -172,7 +172,7 @@ const bullship: Server = {
   name: 'Bullship',
   base: 'http://127.0.0.1:3302/api',
   async start() {
-    const child = spawn(process.execPath, ['dist/server.js'], {
+    const child = spawn(process.execPath, ['--max-semi-space-size=1', 'dist/server.js'], {
       cwd: join(import.meta.dirname, '../apps/server'),
       stdio: ['ignore', 'ignore', 'inherit'],
       env: { ...process.env, PORT: '3302', REDIS_URL, NODE_ENV: 'production' },

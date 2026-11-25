@@ -8,6 +8,7 @@ import { after, test } from 'node:test'
 import { Hono } from 'hono'
 import { AlertService } from '../src/alerts.ts'
 import { createApi } from '../src/app.ts'
+import { ConnectionMonitor } from '../src/connection-health.ts'
 import { createAuth } from '../src/auth.ts'
 import { ConnectionStore } from '../src/connections.ts'
 import { QueueService } from '../src/queues.ts'
@@ -20,7 +21,17 @@ const service = new QueueService(pool)
 const alerts = await AlertService.open(pool, service, { dataDir })
 const app = new Hono()
 app.on(['GET', 'POST'], '/api/auth/*', (c) => auth.handler(c.req.raw))
-app.route('/api', createApi(pool, service, new ConnectionStore([], pool, { dataDir, editable: true }), auth, alerts))
+app.route(
+  '/api',
+  createApi(
+    pool,
+    service,
+    new ConnectionStore([], pool, { dataDir, editable: true }),
+    auth,
+    alerts,
+    new ConnectionMonitor(pool, service)
+  )
+)
 
 after(async () => {
   await pool.close()

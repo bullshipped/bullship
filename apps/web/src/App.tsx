@@ -18,7 +18,8 @@ import type { ConnectionInfo, ConnectionsResponse, QueueListResponse, QueueSumma
 import { formatCount, usePolled } from './api.ts'
 import { useDenied, UserMenu } from './auth.tsx'
 import { CommandPalette } from './CommandPalette.tsx'
-import { AddConnectionDialog, AddConnectionForm, ManageConnectionsDialog } from './ConnectionDialogs.tsx'
+import { AddConnectionForm } from './ConnectionDialogs.tsx'
+import { ConnectionsPage } from './ConnectionsPage.tsx'
 import { verdictOf } from '@bullship/shared'
 import { Dot, openPalette } from './components.tsx'
 import { HomePage } from './HomePage.tsx'
@@ -30,6 +31,7 @@ import { SchedulersPage } from './SchedulersPage.tsx'
 import { usePins } from './pins.ts'
 import {
   alertsHref,
+  connectionsHref,
   flowsHref,
   homeHref,
   queueHref,
@@ -52,7 +54,6 @@ export function App() {
   const conn = (known ? route.conn : undefined) ?? connections?.[0]?.id
   const current = connections?.find((c) => c.id === conn)
   const notAdmin = useDenied('admin')
-  const [dialog, setDialog] = useState<'add' | 'manage'>()
   const editable = connectionList?.editable ?? false
 
   // A fresh instance opens on onboarding, without the sidebar, until it has a connection.
@@ -71,14 +72,7 @@ export function App() {
 
   return (
     <div className="shell">
-      <Sidebar
-        conn={conn}
-        current={current}
-        connections={connections ?? []}
-        route={route}
-        editable={editable}
-        openDialog={setDialog}
-      />
+      <Sidebar conn={conn} current={current} connections={connections ?? []} route={route} editable={editable} />
       <main>
         {error && <div className="error">{error}</div>}
         {!conn ? null : route.view === 'job' ? (
@@ -105,6 +99,8 @@ export function App() {
                     : undefined
             }
           />
+        ) : route.view === 'connections' ? (
+          <ConnectionsPage conn={conn} connName={current?.name ?? conn} params={route.params} />
         ) : route.view === 'alerts' ? (
           <AlertsPage conn={conn} connName={current?.name ?? conn} params={route.params} />
         ) : route.view === 'flows' ? (
@@ -123,28 +119,6 @@ export function App() {
           <HomePage conn={conn} connName={current?.name ?? conn} host={current?.host} params={route.params} />
         )}
       </main>
-      {dialog === 'add' && (
-        <AddConnectionDialog
-          onClose={() => setDialog(undefined)}
-          onAdded={(c) => {
-            setDialog(undefined)
-            reload()
-            location.hash = homeHref(c.id)
-          }}
-        />
-      )}
-      {dialog === 'manage' && (
-        <ManageConnectionsDialog
-          connections={connections ?? []}
-          editable={editable}
-          onClose={() => setDialog(undefined)}
-          onAdd={() => setDialog('add')}
-          onRemoved={(id) => {
-            reload()
-            if (id === conn) location.hash = '#/'
-          }}
-        />
-      )}
       <CommandPalette
         conn={conn}
         currentQueue={
@@ -153,7 +127,8 @@ export function App() {
             : route.view === 'settings' ||
                 route.view === 'schedulers' ||
                 route.view === 'flows' ||
-                route.view === 'alerts'
+                route.view === 'alerts' ||
+                route.view === 'connections'
               ? undefined
               : route.queue
         }
@@ -206,14 +181,12 @@ function Sidebar({
   connections,
   route,
   editable,
-  openDialog,
 }: {
   conn?: string
   current?: ConnectionInfo
   connections: ConnectionInfo[]
   route: Route
   editable: boolean
-  openDialog: (d: 'add' | 'manage') => void
 }) {
   const base = conn ? `/c/${enc(conn)}/queues?list=flat&sort=health&dir=asc` : null
   // Up to 20 queues, worst first: all of them when that is every queue. The server caches the list.
@@ -256,13 +229,7 @@ function Sidebar({
         <span className="logo-sep" aria-hidden="true">
           /
         </span>
-        <ConnectionSwitcher
-          conn={conn}
-          current={current}
-          connections={connections}
-          editable={editable}
-          openDialog={openDialog}
-        />
+        <ConnectionSwitcher conn={conn} current={current} connections={connections} editable={editable} />
         <button
           type="button"
           className="icon-btn tip"
@@ -362,13 +329,11 @@ function ConnectionSwitcher({
   current,
   connections,
   editable,
-  openDialog,
 }: {
   conn?: string
   current?: ConnectionInfo
   connections: ConnectionInfo[]
   editable: boolean
-  openDialog: (d: 'add' | 'manage') => void
 }) {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
@@ -426,7 +391,7 @@ function ConnectionSwitcher({
             title={editable ? undefined : LOCKED_HINT}
             onClick={() => {
               setOpen(false)
-              openDialog('add')
+              if (conn) location.hash = connectionsHref(conn, { add: 1 })
             }}
           >
             <Plus size={14} aria-hidden="true" />
@@ -437,7 +402,7 @@ function ConnectionSwitcher({
             role="menuitem"
             onClick={() => {
               setOpen(false)
-              openDialog('manage')
+              if (conn) location.hash = connectionsHref(conn)
             }}
           >
             <Database size={14} aria-hidden="true" />

@@ -106,7 +106,7 @@ export class RedisPool {
       retryStrategy: (times) => Math.min(500 * 2 ** times, 30_000),
     })
     client.on('error', (error) => {
-      slot.lastError = redact(error.message)
+      slot.lastError = errorText(error)
     })
     try {
       await client.connect()
@@ -121,7 +121,7 @@ export class RedisPool {
     } catch (error) {
       client.disconnect(false)
       slot.failures += 1
-      slot.lastError = slot.lastError ?? redact((error as Error).message)
+      slot.lastError = slot.lastError ?? errorText(error)
       slot.retryAt = Date.now() + Math.min(FAILURE_BACKOFF_BASE_MS * 2 ** (slot.failures - 1), FAILURE_BACKOFF_MAX_MS)
       throw new RedisUnavailableError(`Redis "${config.name}" is unavailable: ${slot.lastError}`, slot.retryAt)
     } finally {
@@ -156,6 +156,13 @@ export class RedisPool {
     )
     this.slots.clear()
   }
+}
+
+/** An error's text. A refused connection to a name with several addresses is an AggregateError with
+ * no message of its own, so the last attempt's message (or the code) stands in. */
+export function errorText(error: unknown): string {
+  const e = error as { message?: string; code?: string; errors?: Array<{ message?: string }> }
+  return redact(e?.message || e?.errors?.at(-1)?.message || e?.code || String(error))
 }
 
 export function redact(message: string): string {

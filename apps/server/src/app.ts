@@ -14,8 +14,9 @@ import type {
 } from '@bullship/shared'
 import { atLeast, ERROR_WINDOWS, JOB_SORTS, JOB_STATES, JOB_TABS, QUEUE_FILTERS, QUEUE_SORTS } from '@bullship/shared'
 import type { AlertService } from './alerts.ts'
+import { testConnection, type ConnectionMonitor } from './connection-health.ts'
 import { me, requireRole, type Auth, type AuthEnv } from './auth.ts'
-import { ConnectionInputError, type ConnectionStore } from './connections.ts'
+import { ConnectionInputError, connectionPrefix, connectionUrl, type ConnectionStore } from './connections.ts'
 import { LIMITS, NotFoundError, type JobFilter, type QueueService } from './queues.ts'
 import { RedisUnavailableError, type RedisPool } from './redis-pool.ts'
 
@@ -26,7 +27,8 @@ export function createApi(
   service: QueueService,
   store: ConnectionStore,
   auth: Auth,
-  alerts: AlertService
+  alerts: AlertService,
+  monitor: ConnectionMonitor
 ) {
   const api = new Hono<AuthEnv>()
 
@@ -63,21 +65,53 @@ export function createApi(
       connections: store.list().map((conn) => store.info(conn)),
       // The dialogs show add and remove only when this is true, so only admins see them.
       editable: store.editable && atLeast(c.get('user').role, 'admin'),
+      encrypted: store.encrypted,
     })
   )
 
+  /** Every connection's health: status, round trip, INFO facts and queues found. Credentials never leave. */
+  api.get('/connections/info', async (c) =>
+    c.json(await Promise.all(store.list().map((conn) => monitor.health(conn.id))))
+  )
+  /** ?fresh=1 PINGs and reads INFO now instead of using the last 10-second check. */
+  api.get('/connections/:id/info', async (c) => {
+    const id = c.req.param('id')
+    if (!store.list().some((conn) => conn.id === id)) throw new NotFoundError(`Unknown connection: ${id}`)
+    return c.json(await monitor.health(id, c.req.query('fresh') === '1'))
+  })
+
+  /** Tests a URL and prefix before saving, on a client of its own: body { url, prefix }, or { id, prefix } for a saved one. */
+  api.post('/connections/test', async (c) => {
+    const input = await body<{ url?: string; id?: string; prefix?: string }>(c)
+    const conn = input.id ? store.list().find((x) => x.id === input.id) : undefined
+    if (input.id && !conn) throw new NotFoundError(`Unknown connection: ${input.id}`)
+    // A saved connection's URL never reaches the browser; its masked form means "the saved one".
+    const url = conn && (!input.url || input.url === store.info(conn).masked) ? conn.url : connectionUrl(input.url)
+    return c.json(await testConnection(url, connectionPrefix(input.prefix)))
+  })
+
   /** Saves a connection after checking that its Redis answers. */
   api.post('/connections', async (c) => {
-    const body = await c.req.json<NewConnection>().catch(() => {
-      throw new BadRequest('Expected a JSON body')
-    })
-    return c.json(store.info(await store.add(body)), 201)
+    const input = await body<NewConnection>(c)
+    const user = c.get('user')
+    const added = await store.add(input, user.id === 'anonymous' ? undefined : user.name || user.email)
+    void monitor.check(added.id)
+    return c.json(store.info(added), 201)
+  })
+
+  api.put('/connections/:id', async (c) => {
+    const id = c.req.param('id')
+    const updated = await store.update(id, await body<Partial<NewConnection>>(c))
+    service.forgetQueues(id)
+    void monitor.check(id)
+    return c.json(store.info(updated))
   })
 
   api.delete('/connections/:id', async (c) => {
     const id = c.req.param('id')
     await store.remove(id)
     service.forgetQueues(id)
+    monitor.forget(id)
     return c.json({ ok: true })
   })
 

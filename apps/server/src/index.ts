@@ -5,6 +5,7 @@ import { serveStatic } from '@hono/node-server/serve-static'
 import { Hono, type Context } from 'hono'
 import { AlertService } from './alerts.ts'
 import { createApi } from './app.ts'
+import { ConnectionMonitor } from './connection-health.ts'
 import { createAuth } from './auth.ts'
 import { loadConfig } from './config.ts'
 import { ConnectionStore } from './connections.ts'
@@ -34,10 +35,12 @@ const alerts = await AlertService.open(pool, service, {
   url: config.url,
 })
 alerts.start()
+const monitor = new ConnectionMonitor(pool, service)
+monitor.start(() => store.list().map((c) => c.id))
 
 const app = new Hono()
 app.on(['GET', 'POST'], '/api/auth/*', (c) => auth.handler(c.req.raw))
-app.route('/api', createApi(pool, service, store, auth, alerts))
+app.route('/api', createApi(pool, service, store, auth, alerts, monitor))
 
 // The built UI: next to the bundled server in dist/public, or apps/web/dist when running from
 // source. Files stream from disk (the OS page cache keeps them hot), precompressed when the
@@ -66,6 +69,7 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, () => {
     server.close()
     alerts.stop()
+    monitor.stop()
     void pool.close().finally(() => process.exit(0))
   })
 }

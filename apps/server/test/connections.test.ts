@@ -5,6 +5,7 @@ import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
+import { connectionProblems } from '@bullship/shared'
 import { ConnectionStore } from '../src/connections.ts'
 import { RedisPool } from '../src/redis-pool.ts'
 
@@ -43,7 +44,11 @@ test('saved connections survive a restart, encrypted and readable only by the ow
 
   const restarted = open({ secretKey: 'k1' })
   const prod = restarted.store.list().find((c) => c.id === 'prod-eu')
-  assert.deepEqual(prod, { id: 'prod-eu', name: 'Prod EU', url, prefix: 'jobs' })
+  assert.deepEqual(
+    { ...prod, addedAt: undefined },
+    { id: 'prod-eu', name: 'Prod EU', url, prefix: 'jobs', addedAt: undefined }
+  )
+  assert.ok(prod!.addedAt! > 0, 'when it was added is saved too')
   assert.equal(await (await restarted.pool.get('prod-eu')).ping(), 'PONG')
   assert.equal(restarted.store.info(prod!).source, 'saved')
   assert.equal(restarted.store.info(prod!).host, `${new URL(url).hostname}:${new URL(url).port || 6379}`)
@@ -78,4 +83,29 @@ test('saved connections can be removed; environment ones cannot, and the lock bl
       .map((c) => c.id),
     ['staging']
   )
+})
+
+test('editing keeps the saved password when the masked URL comes back, and info never carries it', async () => {
+  const { store } = open()
+  const withPassword = url.replace(/^(rediss?:\/\/)/, '$1:not-a-real-password@')
+  // Redis without requirepass accepts AUTH-less clients only, so test the masking on a saved entry directly.
+  const added = await store.add({ name: 'Masked', url })
+  Object.assign(added, { url: withPassword })
+  const info = store.info(added)
+  assert.equal(info.masked.includes('not-a-real-password'), false)
+  assert.equal(JSON.stringify(info).includes('not-a-real-password'), false)
+  const renamed = await store.update(added.id, { name: 'Masked 2', url: info.masked, prefix: 'jobs' })
+  assert.equal(renamed.id, added.id)
+  assert.equal(renamed.name, 'Masked 2')
+  assert.equal(renamed.prefix, 'jobs')
+  assert.equal(renamed.url, withPassword)
+  await store.remove(added.id)
+})
+
+test('BullMQ warns about any eviction policy but noeviction, and Redis before 6.2', () => {
+  assert.deepEqual(connectionProblems({ version: '6.2.0', policy: 'noeviction' }), [])
+  assert.deepEqual(connectionProblems({ version: '6.0.16', policy: 'noeviction' }), ['version'])
+  assert.deepEqual(connectionProblems({ version: '7.2.4', policy: 'allkeys-lru' }), ['eviction'])
+  // Managed hosts that hide INFO fields are not flagged for what they hide.
+  assert.deepEqual(connectionProblems({}), [])
 })

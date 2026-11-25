@@ -429,6 +429,25 @@ export class QueueService {
     return counts
   }
 
+  /** For the Connections page: queues found, how many need attention, and workers across them. */
+  async connectionStats(
+    connectionId: string
+  ): Promise<{ queues: number; attention: number; workers: { total: number; queues: number } | null }> {
+    const { names } = await this.discover(connectionId)
+    const all = await this.counts.run(connectionId, () => this.overview(connectionId, names))
+    const counts = await this.workerCounts(connectionId)
+    let workers: { total: number; queues: number } | null = null
+    if (counts) {
+      workers = { total: 0, queues: 0 }
+      for (const name of names) {
+        const n = counts.get(name) ?? 0
+        workers.total += n
+        if (n) workers.queues++
+      }
+    }
+    return { queues: names.length, attention: overallOf(all).attention, workers }
+  }
+
   /**
    * Groups the newest failed jobs by the first line of their reason, inside Redis.
    * Only the signatures, counts and one job id per group reach this process.

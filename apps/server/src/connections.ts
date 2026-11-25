@@ -10,7 +10,7 @@ import {
   type NewConnection,
 } from '@bullship/shared'
 import type { ConnectionConfig } from './config.ts'
-import { redact, type RedisPool } from './redis-pool.ts'
+import { errorText, type RedisPool } from './redis-pool.ts'
 
 export class ConnectionInputError extends Error {
   readonly status: 400 | 403 | 404 | 409
@@ -28,6 +28,8 @@ interface SavedEntry {
   url?: string
   encryptedUrl?: string
   grouping?: GroupingSettings
+  addedBy?: string
+  addedAt?: number
 }
 
 /**
@@ -60,6 +62,11 @@ export class ConnectionStore {
     this.load()
   }
 
+  /** True when saved URLs are encrypted (BULLSHIP_SECRET_KEY is set). */
+  get encrypted(): boolean {
+    return !!this.key
+  }
+
   list(): ConnectionConfig[] {
     return [...this.env, ...this.saved]
   }
@@ -70,7 +77,12 @@ export class ConnectionStore {
       name: c.name,
       prefix: c.prefix,
       host: hostOf(c.url),
+      address: addressOf(c.url),
+      masked: maskUrl(c.url),
       source: this.env.includes(c) ? 'env' : 'saved',
+      ...(c.envVar && { envVar: c.envVar }),
+      ...(c.addedBy && { addedBy: c.addedBy }),
+      ...(c.addedAt && { addedAt: c.addedAt }),
       grouping: this.grouping(c.id),
       ...this.pool.status(c.id),
     }
@@ -99,12 +111,9 @@ export class ConnectionStore {
   }
 
   /** Checks that the Redis answers, then saves the connection. */
-  async add(input: NewConnection): Promise<ConnectionConfig> {
+  async add(input: NewConnection, by?: string): Promise<ConnectionConfig> {
     this.assertEditable()
-    const name = String(input.name ?? '').trim()
-    const url = String(input.url ?? '').trim()
-    const prefix = String(input.prefix ?? '').trim() || 'bull'
-    if (!name || name.length > 40) throw new ConnectionInputError('Give the connection a name of up to 40 characters')
+    const name = connectionName(input.name)
     const id = name
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-')
@@ -112,15 +121,8 @@ export class ConnectionStore {
     if (!id) throw new ConnectionInputError('The name needs at least one letter or digit')
     if (this.list().some((c) => c.id === id))
       throw new ConnectionInputError(`A connection named "${name}" already exists`, 409)
-    let parsed: URL
-    try {
-      parsed = new URL(url)
-    } catch {
-      throw new ConnectionInputError('Enter a URL like redis://:password@host:6379')
-    }
-    if (parsed.protocol !== 'redis:' && parsed.protocol !== 'rediss:')
-      throw new ConnectionInputError('The URL must start with redis:// or rediss://')
-    if (/\s/.test(prefix) || prefix.length > 64) throw new ConnectionInputError('The prefix cannot contain spaces')
+    const url = connectionUrl(input.url)
+    const prefix = connectionPrefix(input.prefix)
     await ping(url)
     const config: ConnectionConfig = {
       id,
@@ -128,9 +130,40 @@ export class ConnectionStore {
       url,
       prefix,
       ...(input.grouping !== undefined && { grouping: groupingInput(input.grouping) }),
+      ...(by && { addedBy: by }),
+      addedAt: Date.now(),
     }
     this.saved.push(config)
     this.save()
+    this.pool.add(config)
+    return config
+  }
+
+  /**
+   * Changes a saved connection's name, URL, prefix or grouping. Its id, and so its links, stay. A
+   * missing or unchanged (masked) URL keeps the saved one. A new URL or prefix is checked first.
+   */
+  async update(id: string, input: Partial<NewConnection>): Promise<ConnectionConfig> {
+    this.assertEditable()
+    const config = this.saved.find((c) => c.id === id)
+    if (!config) {
+      if (this.env.some((c) => c.id === id))
+        throw new ConnectionInputError('This connection is set by an environment variable; change it there')
+      throw new ConnectionInputError(`Unknown connection: ${id}`, 404)
+    }
+    const name = input.name === undefined ? config.name : connectionName(input.name)
+    if (this.list().some((c) => c.id !== id && c.name.toLowerCase() === name.toLowerCase()))
+      throw new ConnectionInputError(`A connection named "${name}" already exists`, 409)
+    const changedUrl = input.url !== undefined && input.url.trim() !== '' && input.url.trim() !== maskUrl(config.url)
+    const url = changedUrl ? connectionUrl(input.url!) : config.url
+    const prefix = input.prefix === undefined ? config.prefix : connectionPrefix(input.prefix)
+    if (changedUrl) await ping(url)
+    const grouping = input.grouping !== undefined ? groupingInput(input.grouping) : config.grouping
+    const reconnect = url !== config.url
+    Object.assign(config, { name, url, prefix, ...(grouping && { grouping }) })
+    this.save()
+    // The pool keeps one client per connection: a new URL needs a new client.
+    if (reconnect) await this.pool.remove(id)
     this.pool.add(config)
     return config
   }
@@ -179,6 +212,8 @@ export class ConnectionStore {
         prefix: entry.prefix,
         url: url!,
         ...(grouping && { grouping }),
+        ...(entry.addedBy && { addedBy: entry.addedBy }),
+        ...(entry.addedAt && { addedAt: entry.addedAt }),
       }
       this.saved.push(config)
       this.pool.add(config)
@@ -189,16 +224,41 @@ export class ConnectionStore {
   }
 
   private save() {
-    const entries: SavedEntry[] = this.saved.map(({ id, name, prefix, url, grouping }) =>
+    const entries: SavedEntry[] = this.saved.map(({ id, name, prefix, url, grouping, addedBy, addedAt }) =>
       this.key
-        ? { id, name, prefix, encryptedUrl: encrypt(url, this.key), grouping }
-        : { id, name, prefix, url, grouping }
+        ? { id, name, prefix, encryptedUrl: encrypt(url, this.key), grouping, addedBy, addedAt }
+        : { id, name, prefix, url, grouping, addedBy, addedAt }
     )
     mkdirSync(this.dataDir, { recursive: true, mode: 0o700 })
     const tmp = `${this.file}.${process.pid}.tmp`
     writeFileSync(tmp, `${JSON.stringify({ version: 1, connections: entries }, null, 2)}\n`, { mode: 0o600 })
     renameSync(tmp, this.file)
   }
+}
+
+function connectionName(input: string | undefined): string {
+  const name = String(input ?? '').trim()
+  if (!name || name.length > 40) throw new ConnectionInputError('Give the connection a name of up to 40 characters')
+  return name
+}
+
+export function connectionUrl(input: string | undefined): string {
+  const url = String(input ?? '').trim()
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    throw new ConnectionInputError('Enter a URL like redis://:password@host:6379')
+  }
+  if (parsed.protocol !== 'redis:' && parsed.protocol !== 'rediss:')
+    throw new ConnectionInputError('The URL must start with redis:// or rediss://')
+  return url
+}
+
+export function connectionPrefix(input: string | undefined): string {
+  const prefix = String(input ?? '').trim() || 'bull'
+  if (/\s/.test(prefix) || prefix.length > 64) throw new ConnectionInputError('The prefix cannot contain spaces')
+  return prefix
 }
 
 function groupingInput(input: unknown): GroupingSettings {
@@ -230,6 +290,27 @@ export function hostOf(url: string) {
   }
 }
 
+/** scheme://host:port of a Redis URL, without credentials. */
+export function addressOf(url: string) {
+  try {
+    const u = new URL(url)
+    return `${u.protocol}//${u.hostname}:${u.port || 6379}`
+  } catch {
+    return ''
+  }
+}
+
+/** The URL with its username and password replaced by dots, and nothing after the port but the db. */
+export function maskUrl(url: string) {
+  try {
+    const u = new URL(url)
+    const auth = u.username || u.password ? '••••••••@' : ''
+    return `${u.protocol}//${auth}${u.hostname}:${u.port || 6379}${u.pathname.length > 1 ? u.pathname : ''}`
+  } catch {
+    return ''
+  }
+}
+
 async function ping(url: string) {
   const client = new Redis(url, {
     lazyConnect: true,
@@ -241,12 +322,12 @@ async function ping(url: string) {
   // The error event carries the cause (wrong password, refused, DNS); the rejection often
   // only says the connection closed.
   let cause: string | undefined
-  client.on('error', (error) => (cause ??= error.message))
+  client.on('error', (error) => (cause ??= errorText(error)))
   try {
     await client.connect()
     await client.ping()
   } catch (error) {
-    throw new ConnectionInputError(`Could not reach Redis: ${redact(cause ?? (error as Error).message)}`)
+    throw new ConnectionInputError(`Could not reach Redis: ${cause ?? errorText(error)}`)
   } finally {
     client.disconnect(false)
   }

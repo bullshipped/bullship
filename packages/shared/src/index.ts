@@ -60,8 +60,16 @@ export interface ConnectionInfo {
   prefix: string
   /** host:port of the Redis server, without credentials. */
   host: string
+  /** scheme://host:port, without credentials. */
+  address: string
+  /** The URL with its username and password replaced by dots, for the edit form. */
+  masked: string
   /** "env" connections come from environment variables and cannot be removed in the app. */
   source: 'env' | 'saved'
+  /** The environment variable an env connection comes from. */
+  envVar?: string
+  addedBy?: string
+  addedAt?: number
   /** How the Queues page groups this connection's queues. Env connections set it with BULLSHIP_…_GROUP_SEP/_GROUP_DEPTH. */
   grouping: GroupingSettings
   state: string
@@ -72,10 +80,13 @@ export interface ConnectionsResponse {
   connections: ConnectionInfo[]
   /** False when BULLSHIP_CONNECTIONS_EDITABLE=false locks connections to the environment. */
   editable: boolean
+  /** True when BULLSHIP_SECRET_KEY is set, so saved URLs are encrypted. */
+  encrypted: boolean
 }
 
 export interface NewConnection {
   name: string
+  /** Optional when editing: unchanged keeps the saved URL. */
   url: string
   prefix?: string
   grouping?: GroupingSettings
@@ -558,4 +569,63 @@ export interface FlowDetail {
   flow: FlowSummary
   nodes: FlowNode[]
   truncated: boolean
+}
+
+/** What INFO says about a Redis server. Managed hosts can block parts of INFO, so every field is optional. */
+export interface RedisFacts {
+  version?: string
+  mode?: string
+  uptimeSeconds?: number
+  usedMemory?: number
+  /** 0: no maxmemory. */
+  maxMemory?: number
+  policy?: string
+  clients?: number
+  opsPerSec?: number
+}
+
+export type ConnectionStatus = 'connected' | 'attention' | 'unreachable' | 'checking'
+export type ConnectionProblem = 'eviction' | 'version'
+
+/** What BullMQ itself warns about (redis-connection.js): an eviction policy other than noeviction, and Redis before 6.2. */
+export function connectionProblems(f: RedisFacts): ConnectionProblem[] {
+  const out: ConnectionProblem[] = []
+  if (f.policy && f.policy !== 'noeviction') out.push('eviction')
+  if (f.version) {
+    const [major, minor] = f.version.split('.').map(Number)
+    if (major < 6 || (major === 6 && minor < 2)) out.push('version')
+  }
+  return out
+}
+
+/** One connection's health: a PING every 10 s and INFO, plus what Bullship found under its prefix. */
+export interface ConnectionHealth {
+  id: string
+  status: ConnectionStatus
+  problems: ConnectionProblem[]
+  rttMs?: number
+  lastError?: string
+  /** When a PING last answered. */
+  lastSeen?: number
+  checkedAt?: number
+  facts: RedisFacts
+  /** Queues found now, or when it was last reachable. */
+  queues?: number
+  attention?: number
+  /** Null when the server refuses CLIENT LIST. */
+  workers?: { total: number; queues: number } | null
+}
+
+/** A connection tested before it is saved. */
+export interface ConnectionTest {
+  ok: boolean
+  error?: string
+  rttMs?: number
+  facts: RedisFacts
+  problems: ConnectionProblem[]
+  queues: number
+  names: string[]
+  truncated: boolean
+  prefix: string
+  testedAt: number
 }

@@ -9,6 +9,11 @@ export interface ConnectionConfig {
   prefix: string
   /** How the Queues page groups this connection's queues; the default when unset. */
   grouping?: GroupingSettings
+  /** The environment variable an env connection comes from. */
+  envVar?: string
+  /** Who added a saved connection, and when. */
+  addedBy?: string
+  addedAt?: number
 }
 
 export interface Config {
@@ -53,6 +58,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       url: value,
       prefix: env[`${key}_PREFIX`] || 'bull',
       grouping: envGrouping(env, key),
+      envVar: key,
     })
   }
   if (connections.length === 0 && env.REDIS_URL) {
@@ -62,6 +68,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       url: env.REDIS_URL,
       prefix: env.BULLSHIP_PREFIX || 'bull',
       grouping: envGrouping(env, 'BULLSHIP'),
+      envVar: 'REDIS_URL',
     })
   }
   connections.sort((a, b) => a.name.localeCompare(b.name))

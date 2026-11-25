@@ -199,6 +199,46 @@ describe('job filters', () => {
   })
 })
 
+describe('errors tab', () => {
+  test('one row per error type; a resolved type that fails again reopens as regressed; muted types leave Open', async () => {
+    const queue = 'errtab'
+    const now = Date.now()
+    const reasons = [
+      'SMTPError: 421 for a@b.co after 30000 ms',
+      'SMTPError: 421 for c@d.co after 45000 ms',
+      'SMTPError: 421 for a@b.co after 30000 ms',
+      "TypeError: Cannot read properties of undefined (reading 'plan')",
+      "TypeError: Cannot read properties of undefined (reading 'email')",
+      'NotFound: order 3f2a9c1e-77aa-4b1c-9d2e-0123456789ab missing',
+    ]
+    for (const [i, reason] of reasons.entries()) await failedJob(queue, String(i + 1), { failedReason: reason, finishedOn: String(now - 60_000 * (10 - i)) }, now - 60_000 * (10 - i))
+    const rows = async () => Object.fromEntries((await service.errorTab('t', queue, '24h')).groups.map((g) => [g.fp, g]))
+
+    let g = await rows()
+    assert.deepEqual(Object.keys(g).sort(), [
+      'NotFound: order <id> missing',
+      'SMTPError: 421 for <email> after <n> ms',
+      "TypeError: Cannot read properties of undefined (reading '<key>')",
+    ].sort())
+    // Short codes such as 421 stay: they tell error types apart.
+    const smtp = 'SMTPError: 421 for <email> after <n> ms'
+    assert.deepEqual([g[smtp].count, g[smtp].distinct], [3, 2])
+
+    await service.setErrorState('t', queue, { fp: smtp, action: 'resolve', by: 'sam' })
+    assert.equal((await rows())[smtp].status, 'resolved')
+    await failedJob(queue, '7', { failedReason: 'SMTPError: 421 for e@f.co after 1000 ms', finishedOn: String(Date.now() + 1000) }, Date.now() + 1000)
+    g = await rows()
+    assert.equal(g[smtp].status, 'open')
+    assert.equal(g[smtp].regressed?.by, 'sam')
+
+    const te = "TypeError: Cannot read properties of undefined (reading '<key>')"
+    await service.setErrorState('t', queue, { fp: te, action: 'mute', mode: '1h' })
+    assert.equal((await rows())[te].status, 'muted')
+    await service.setErrorState('t', queue, { fp: te, action: 'unmute' })
+    assert.equal((await rows())[te].status, 'open')
+  })
+})
+
 describe('job attempts', () => {
   test('stack traces align with the newest failed attempts when older ones were dropped', async () => {
     await failedJob(

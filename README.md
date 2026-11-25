@@ -160,6 +160,10 @@ tabs are shown in queue order and say so. Job filters (name, time, priority, att
 error, payload text) match inside Redis over the tab's newest 5,000 jobs and say how many they
 read, so neither ever loads a whole queue into the server. The "N new jobs" count is a bounded
 Redis script too: it reads at most 1,000 of each state's newest jobs and stops at the first old one.
+The Errors tab groups the newest 10,000 failed jobs by error type inside Redis, so emails, ids and
+long numbers don't split a group, and it returns only the groups, never the jobs. Resolving or
+muting an error type is the one thing Bullship stores in your Redis: a small hash per queue,
+`bullship:errors:<prefix>:<queue>`, shared by everyone using that connection.
 
 ## Layout
 

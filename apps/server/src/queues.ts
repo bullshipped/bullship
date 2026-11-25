@@ -15,6 +15,11 @@ import type {
   JobSummary,
   QueueDetail,
   QueueErrorsResponse,
+  ErrorStateEntry,
+  ErrorTabGroup,
+  ErrorTabResponse,
+  ErrorWindow,
+  MuteMode,
   QueueHealth,
   QueueListResponse,
   QueueSort,
@@ -28,7 +33,7 @@ import { JOB_STATES, JOB_TABS } from '@bullship/shared'
 import { SharedResults } from './cache.ts'
 import type { RedisPool } from './redis-pool.ts'
 import { DEFAULT_GROUPING, QUEUE_FILTER_MATCH, assignGroups, groupQueues, verdictOf, type GroupingSettings } from '@bullship/shared'
-import { ERROR_GROUPS, FILTER_JOBS, FRESH_JOBS, JOB_NAMES, JOB_DETAIL, JOB_RUNS, QUEUE_BACKLOG, JOB_SUMMARIES, QUEUE_METRICS, SORT_JOBS } from './scripts.ts'
+import { ERROR_GROUPS, ERROR_TAB, FILTER_JOBS, FRESH_JOBS, JOB_NAMES, JOB_DETAIL, JOB_RUNS, QUEUE_BACKLOG, JOB_SUMMARIES, QUEUE_METRICS, SORT_JOBS } from './scripts.ts'
 
 /** Hard limits that keep every request's memory bounded regardless of Redis size. */
 export const LIMITS = {
@@ -51,6 +56,8 @@ export const LIMITS = {
   filterScan: 5_000,
   /** Newest jobs per state read to count new arrivals for the "N new jobs" pill. */
   freshScan: 1_000,
+  /** Newest failed jobs the Errors tab groups (it reads each job's reason, finish time and name). */
+  errorTabSample: 10_000,
 }
 
 const LIST_STATES = new Set<JobState>(['waiting', 'active', 'paused'])
@@ -76,6 +83,7 @@ type ScriptClient = Redis & {
   bsSort(prefix: string, ...args: Array<string | number>): Promise<string[] | number[]>
   bsFresh(prefix: string, ...args: Array<string | number>): Promise<number>
   bsNames(prefix: string, ...args: Array<string | number>): Promise<Array<string | number>>
+  bsErrorTab(failedKey: string, prefix: string, ...args: Array<string | number>): Promise<[number, number, string]>
   bsRuns(eventsKey: string, jobId: string, start: string, end: string, maxScan: number): Promise<number[]>
 }
 
@@ -90,6 +98,7 @@ function scripts(client: Redis): ScriptClient {
     client.defineCommand('bsSort', { numberOfKeys: 1, lua: SORT_JOBS })
     client.defineCommand('bsFresh', { numberOfKeys: 1, lua: FRESH_JOBS })
     client.defineCommand('bsNames', { numberOfKeys: 1, lua: JOB_NAMES })
+    client.defineCommand('bsErrorTab', { numberOfKeys: 2, lua: ERROR_TAB })
     client.defineCommand('bsRuns', { numberOfKeys: 1, lua: JOB_RUNS })
     client.defineCommand('bsBacklog', { numberOfKeys: 1, lua: QUEUE_BACKLOG })
     withScripts.add(client)
@@ -356,6 +365,128 @@ export class QueueService {
     }
     groups.sort((a, b) => b.count - a.count)
     return { groups: groups.slice(0, 10), sampled: Number(row[0]) }
+  }
+
+  /** Bullship's own hash of resolve and mute state for a queue's error fingerprints. */
+  private errorStateKey(connectionId: string, queue: string) {
+    return `bullship:errors:${this.prefix(connectionId)}:${queue}`
+  }
+
+  /**
+   * The Errors tab: failed jobs grouped by fingerprint in Redis (ERROR_TAB), with per-slot counts
+   * for the window, merged with the shared resolve and mute state. Timed mutes that ran out, and
+   * "until it gets worse" mutes whose last hour is over 10x their usual rate, are cleared here.
+   * `tzOffset` is the browser's getTimezoneOffset(), so day and 6 h slots line up with its clock.
+   */
+  async errorTab(connectionId: string, queue: string, window: ErrorWindow, tzOffset = 0): Promise<ErrorTabResponse> {
+    const redis = await this.pool.get(connectionId)
+    const base = this.queueKey(connectionId, queue)
+    const stateKey = this.errorStateKey(connectionId, queue)
+    const now = Date.now()
+    const { slotMs, slots } = ERROR_SLOTS[window]
+    const off = tzOffset * 60_000
+    const slotStart = Math.floor((now - off) / slotMs) * slotMs + off - (slots - 1) * slotMs
+    const [rawState, failed] = await Promise.all([redis.hgetall(stateKey), redis.zcard(`${base}failed`)])
+    const entries = new Map<string, ErrorStateEntry>()
+    for (const [fp, json] of Object.entries(rawState)) {
+      try {
+        entries.set(fp, JSON.parse(json))
+      } catch {}
+    }
+    const resolvedAt = Object.fromEntries([...entries].filter(([, e]) => e.state === 'resolved').map(([fp, e]) => [fp, e.at]))
+    const [sampled, oldest, json] = await scripts(redis).bsErrorTab(
+      `${base}failed`,
+      base,
+      LIMITS.errorTabSample,
+      window === 'all' ? 0 : slotStart,
+      slotStart,
+      slotMs,
+      slots,
+      now,
+      JSON.stringify(Object.keys(resolvedAt).length ? resolvedAt : { '': 0 })
+    )
+    const parsed = JSON.parse(json) as unknown
+    const raw = (Array.isArray(parsed) ? parsed : []) as Array<Record<string, any>>
+    const arr = <T,>(v: unknown) => (Array.isArray(v) ? (v as T[]) : [])
+    // A group is new when it first failed in the last 24 h and the read reached further back than that.
+    const reachedDayAgo = Number(sampled) < LIMITS.errorTabSample || Number(oldest) < now - 86_400_000
+    const expired: string[] = []
+    const groups: ErrorTabGroup[] = []
+    for (const g of raw) {
+      if (!g.count) continue
+      let entry = entries.get(g.fp)
+      if (entry?.state === 'muted') {
+        const worse = entry.mode === 'worse' && g.hour > 10 * Math.max(entry.baseline ?? 0, 1 / 24)
+        if ((entry.until && entry.until <= now) || worse) {
+          expired.push(g.fp)
+          entry = undefined
+        }
+      }
+      const back = entry?.state === 'resolved' && g.back > entry.at ? g.back : 0
+      groups.push({
+        fp: g.fp,
+        count: g.count,
+        firstAt: g.first,
+        lastAt: g.last,
+        latest: { id: String(g.latest), at: g.latestAt, name: g.latestName, attemptsMade: g.latestAtm, maxAttempts: g.latestMax },
+        buckets: arr<number>(g.buckets),
+        names: arr<[string, number]>(g.names).map(([name, count]) => ({ name, count })),
+        messages: arr<[string, number]>(g.msgs).map(([text, count]) => ({ text, count })),
+        distinct: g.distinct,
+        day: g.day,
+        status: !entry || back ? 'open' : entry.state,
+        // Not new when it goes back to the oldest failure Redis still keeps: it may be older than that.
+        isNew: !back && reachedDayAgo && g.first > now - 86_400_000 && g.first > Number(oldest),
+        // Spiking: the last hour is over 3x the hourly average of the last day, and at least 5.
+        spiking: g.hour >= 5 && g.hour * 24 > 3 * g.day,
+        regressed: back ? { resolvedAt: entry!.at, by: entry!.by, backAt: back } : undefined,
+        entry,
+      })
+    }
+    if (expired.length) await redis.hdel(stateKey, ...expired)
+    return { window, now, slotStart, slotMs, slots, groups, sampled: Number(sampled), failed }
+  }
+
+  /** Resolves, mutes, reopens or unmutes an error fingerprint; `restore` puts back an earlier entry (Undo). */
+  async setErrorState(
+    connectionId: string,
+    queue: string,
+    body: { fp: string; action: 'resolve' | 'reopen' | 'mute' | 'unmute' | 'restore'; mode?: MuteMode; baseline?: number; by?: string; restore?: ErrorStateEntry | null }
+  ): Promise<ErrorStateEntry | null> {
+    const redis = await this.pool.get(connectionId)
+    const key = this.errorStateKey(connectionId, queue)
+    const now = Date.now()
+    let entry: ErrorStateEntry | null
+    switch (body.action) {
+      case 'resolve':
+        entry = { state: 'resolved', at: now, by: body.by }
+        break
+      case 'mute': {
+        const mode = body.mode ?? 'forever'
+        entry = {
+          state: 'muted',
+          at: now,
+          by: body.by,
+          mode,
+          until: mode === '1h' ? now + 3_600_000 : mode === '24h' ? now + 86_400_000 : undefined,
+          baseline: mode === 'worse' ? Math.max(0, Number(body.baseline) || 0) : undefined,
+        }
+        break
+      }
+      case 'restore': {
+        // Undo puts back exactly what the client read, after checking its shape.
+        const r = body.restore
+        entry = r && (r.state === 'muted' || r.state === 'resolved') && Number.isFinite(r.at)
+          ? { state: r.state, at: r.at, by: r.by, mode: r.mode, until: r.until, baseline: r.baseline }
+          : null
+        break
+      }
+      default:
+        entry = null
+    }
+    if (entry) await redis.hset(key, body.fp, JSON.stringify(entry))
+    else await redis.hdel(key, body.fp)
+    return entry
   }
 
   async workers(connectionId: string, queue: string): Promise<WorkerInfo[]> {
@@ -875,6 +1006,14 @@ const SORT_FIELD: Record<JobSort, string> = {
 }
 
 const QUEUE_FILTER = QUEUE_FILTER_MATCH
+
+/** Bar chart slots per Errors tab window; the newest slot runs to now. */
+const ERROR_SLOTS: Record<ErrorWindow, { slotMs: number; slots: number }> = {
+  '1h': { slotMs: 2 * 60_000, slots: 30 },
+  '24h': { slotMs: 3_600_000, slots: 24 },
+  '7d': { slotMs: 6 * 3_600_000, slots: 28 },
+  all: { slotMs: 86_400_000, slots: 30 },
+}
 
 /** The time a job enters each tab, for the "N new jobs" pill; Delayed and Completed have no pill. */
 const FRESH_FIELD: Partial<Record<JobTab, 'timestamp' | 'processedOn' | 'finishedOn'>> = {

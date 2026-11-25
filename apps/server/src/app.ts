@@ -1,7 +1,7 @@
 import { Hono } from 'hono'
 import type { Context } from 'hono'
-import type { ConnectionsResponse, HealthResponse, JobState, JobTab, NewConnection } from '@bullship/shared'
-import { JOB_SORTS, JOB_STATES, JOB_TABS, QUEUE_FILTERS, QUEUE_SORTS } from '@bullship/shared'
+import type { ConnectionsResponse, ErrorStateEntry, HealthResponse, JobState, JobTab, NewConnection } from '@bullship/shared'
+import { ERROR_WINDOWS, JOB_SORTS, JOB_STATES, JOB_TABS, QUEUE_FILTERS, QUEUE_SORTS } from '@bullship/shared'
 import { ConnectionInputError, type ConnectionStore } from './connections.ts'
 import { LIMITS, NotFoundError, type JobFilter, type QueueService } from './queues.ts'
 import { RedisUnavailableError, type RedisPool } from './redis-pool.ts'
@@ -126,6 +126,26 @@ export function createApi(pool: RedisPool, service: QueueService, store: Connect
     const minutes = Number(c.req.query('minutes'))
     const since = minutes > 0 ? Date.now() - Math.min(minutes, 1440) * 60_000 : undefined
     return c.json(await service.errorGroups(c.req.param('conn')!, c.req.param('queue'), since))
+  })
+
+  q.get('/:queue/error-groups', async (c) =>
+    c.json(await service.errorTab(c.req.param('conn')!, c.req.param('queue'), oneOf(c.req.query('window'), ERROR_WINDOWS, 'window') ?? '24h', num(c, 'tz', 0)))
+  )
+
+  q.post('/:queue/error-groups/state', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>
+    if (typeof body.fp !== 'string' || !body.fp) throw new BadRequest('Give the error fingerprint as fp')
+    const action = oneOf(body.action as string, ['resolve', 'reopen', 'mute', 'unmute', 'restore'] as const, 'action')
+    if (!action) throw new BadRequest('Give an action')
+    const mode = oneOf(body.mode as string | undefined, ['1h', '24h', 'worse', 'forever'] as const, 'mode')
+    const entry = await service.setErrorState(c.req.param('conn')!, c.req.param('queue'), {
+      fp: body.fp,
+      action,
+      mode,
+      baseline: Number(body.baseline) || 0,
+      restore: (body.restore as ErrorStateEntry | null) ?? null,
+    })
+    return c.json({ ok: true, entry })
   })
 
   q.get('/:queue/schedulers', async (c) => c.json(await service.schedulers(c.req.param('conn')!, c.req.param('queue'))))

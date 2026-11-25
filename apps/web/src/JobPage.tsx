@@ -18,7 +18,7 @@ const TONE: Record<JobAttempt['outcome'], 'danger' | 'success' | 'info' | undefi
   pending: undefined,
 }
 
-function pretty(field: TextField): string {
+export function pretty(field: TextField): string {
   if (field.truncated) return field.value
   try {
     return JSON.stringify(JSON.parse(field.value), null, 2)
@@ -30,7 +30,7 @@ function pretty(field: TextField): string {
 const JSON_TOKEN = /("(?:\\.|[^"\\])*")(\s*:)?|(-?\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b|\btrue\b|\bfalse\b|\bnull\b)/g
 
 /** Colors keys, strings and numbers in pretty-printed JSON. Anything else is left plain. */
-function Json({ text }: { text: string }) {
+export function Json({ text }: { text: string }) {
   const out: ReactNode[] = []
   let last = 0
   for (const m of text.matchAll(JSON_TOKEN)) {

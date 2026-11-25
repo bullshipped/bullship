@@ -247,13 +247,24 @@ return {enabled, out[1][1], out[2][1], out[1][2], out[2][2], out[1][3], out[2][3
 `
 
 
-/** Lua: an error's first line with ids, emails and long numbers replaced, so similar errors group. */
+/**
+ * Lua: an error's fingerprint, its first line with the parts that vary swapped out, so one
+ * problem is one group: emails become <email>, UUIDs and hex ids <id>, the property in
+ * "reading 'x'" <key>, and numbers of 4+ digits <n>. Short numbers stay, so SMTP 421 and 550
+ * (or HTTP 502 and 504) remain different errors.
+ */
 const SIGNATURE_LUA = `
+local function hexid(token)
+  if string.find(token, '%d') and string.find(token, '%a') then return '<id>' end
+  return token
+end
 local function signature(reason)
   local line = string.match(reason or '', '[^\\n]*') or ''
   line = string.sub(line, 1, 300)
   line = string.gsub(line, '[%w%._%%+%-]+@[%w%.%-]+%.%a+', '<email>')
-  line = string.gsub(line, '%x%x%x%x%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%x%x%x%x%x%x%x%x', '<uuid>')
+  line = string.gsub(line, '%x%x%x%x%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%x%x%x%x%x%x%x%x', '<id>')
+  line = string.gsub(line, '%f[%w]%x%x%x%x%x%x%x%x+%f[%W]', hexid)
+  line = string.gsub(line, "reading '[^']*'", "reading '<key>'")
   line = string.gsub(line, '%d%d%d%d+', '<n>')
   line = string.sub(line, 1, 160)
   if line == '' then line = '(no reason)' end
@@ -487,4 +498,77 @@ end
 local out = {}
 for _, name in ipairs(order) do out[#out + 1] = name; out[#out + 1] = counts[name] end
 return out
+`
+
+/**
+ * The queue page's Errors tab: groups the newest ARGV[1] failed jobs by fingerprint, in Redis.
+ * KEYS[1] failed zset, KEYS[2] queue key prefix. ARGV: sample, window start (ms, 0 = all), slot
+ * Window: ARGV[2] count from (ms, 0 = every job), ARGV[3] first slot start, ARGV[4] slot size,
+ * ARGV[5] slot count, ARGV[6] now; ARGV[7] resolve times (JSON fingerprint → ms).
+ * Each group carries its first and last failure over the whole sample, plus, for the window,
+ * its count, per-slot counts, job names, and up to 200 distinct messages. At most 200 groups.
+ * Returns {sampled, oldest finish time, JSON array of groups}.
+ */
+export const ERROR_TAB = `${SIGNATURE_LUA}
+local sample, from, start, slot, slots, now = tonumber(ARGV[1]), tonumber(ARGV[2]), tonumber(ARGV[3]), tonumber(ARGV[4]), tonumber(ARGV[5]), tonumber(ARGV[6])
+local resolved = cjson.decode(ARGV[7])
+local ids = redis.call('ZREVRANGE', KEYS[1], 0, sample - 1, 'WITHSCORES')
+local groups, order = {}, {}
+local oldest = 0
+for i = 1, #ids, 2 do
+  local id = ids[i]
+  local f = redis.call('HMGET', KEYS[2] .. id, 'failedReason', 'finishedOn', 'name', 'atm', 'opts')
+  local at = tonumber(f[2] or '') or tonumber(ids[i + 1]) or 0
+  oldest = at
+  local fp = signature(f[1])
+  local g = groups[fp]
+  if not g and #order < 200 then
+    local buckets = {}
+    for b = 1, slots do buckets[b] = 0 end
+    g = {fp = fp, count = 0, first = at, last = at, latest = id, latestAt = at, latestName = f[3] or '',
+      latestAtm = tonumber(f[4] or '') or 0, latestMax = tonumber(string.match(f[5] or '', '"attempts"%s*:%s*(%d+)') or '') or 1,
+      buckets = buckets, names = {}, msgs = {}, msgOrder = {}, distinct = 0, hour = 0, day = 0, back = 0}
+    groups[fp] = g
+    order[#order + 1] = fp
+  end
+  if g then
+    if at < g.first then g.first = at end
+    if at > now - 3600000 then g.hour = g.hour + 1 end
+    if at > now - 86400000 then g.day = g.day + 1 end
+    local r = resolved[fp]
+    if r and at > r and (g.back == 0 or at < g.back) then g.back = at end
+    if at >= from then
+      g.count = g.count + 1
+      local b = math.floor((at - start) / slot) + 1
+      if b < 1 then b = 1 elseif b > slots then b = slots end
+      g.buckets[b] = g.buckets[b] + 1
+      local name = f[3] or ''
+      g.names[name] = (g.names[name] or 0) + 1
+      local msg = string.sub(string.match(f[1] or '', '[^\\n]*') or '', 1, 300)
+      if g.msgs[msg] then
+        g.msgs[msg] = g.msgs[msg] + 1
+      elseif g.distinct < 200 then
+        g.distinct = g.distinct + 1
+        g.msgs[msg] = 1
+        g.msgOrder[#g.msgOrder + 1] = msg
+      end
+    end
+  end
+end
+local out = {}
+for _, fp in ipairs(order) do
+  local g = groups[fp]
+  local msgs = {}
+  for _, m in ipairs(g.msgOrder) do msgs[#msgs + 1] = {m, g.msgs[m]} end
+  table.sort(msgs, function(a, b) return a[2] > b[2] end)
+  for k = #msgs, 101, -1 do msgs[k] = nil end
+  local names = {}
+  for n, c in pairs(g.names) do names[#names + 1] = {n, c} end
+  table.sort(names, function(a, b) return a[2] > b[2] end)
+  g.msgs = msgs
+  g.msgOrder = nil
+  g.names = names
+  out[#out + 1] = g
+end
+return {#ids / 2, oldest, cjson.encode(out)}
 `

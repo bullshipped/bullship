@@ -7,8 +7,18 @@ import { Redis } from 'ioredis'
 const url = process.env.REDIS_URL || 'redis://localhost:6379'
 const conn = () => new Redis(url, { maxRetriesPerRequest: null })
 
+const BOUNCES = ['m.chen@acme.com', 'sales@vandelay.io', 'r.kim@pied.pi', 'jane@wayne.ent', 'ap@stark.io', 'h.ito@tyrell.jp', 'team@aperture.dev']
+const EMAIL_ERRORS = [
+  (i: number) => `SMTPError: 421 4.7.0 Too many concurrent connections (user-${i}@example.com)`,
+  (i: number) => `SMTPError: 550 5.1.1 Recipient address rejected (${BOUNCES[i % BOUNCES.length]})`,
+  (i: number) => `TypeError: Cannot read properties of undefined (reading '${i % 2 ? 'locale' : 'firstName'}')`,
+  () => 'SMTPError: 454 4.7.0 Temporary authentication failure',
+]
+
 const plans = [
-  { name: 'email.send', failRate: 0.6, perMin: 40, err: (i: number) => `SMTPError: 421 4.7.0 Too many concurrent connections (user-${i}@example.com)` },
+  // Several error types, so the Errors tab has rows to group: most are 421s, some are bounces to
+  // different addresses (one group, many messages), a few are a code bug and an auth hiccup.
+  { name: 'email.send', failRate: 0.6, perMin: 40, err: (i: number) => EMAIL_ERRORS[i % 20 < 14 ? 0 : i % 20 < 18 ? 1 : i % 20 < 19 ? 2 : 3](i) },
   { name: 'webhooks.deliver', failRate: 0.05, perMin: 30, err: (i: number) => `TimeoutError: Target did not respond within 10000 ms (hook ${i}12345)` },
   { name: 'billing.charge', failRate: 0, perMin: 10, err: () => '' },
   { name: 'media.transcode', failRate: 0, perMin: 8, err: () => '', noWorker: true },

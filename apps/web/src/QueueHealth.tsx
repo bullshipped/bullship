@@ -33,7 +33,7 @@ export function verdict(q: QueueDetail, errors: QueueErrorsResponse | undefined)
   const withError = top ? (
     <>
       {' '}
-      {errors!.groups.length > 1 ? 'mostly with' : 'with'} <Mono>{top.signature.replace(/<(email|uuid|n)>/g, '…')}</Mono>
+      {errors!.groups.length > 1 ? 'mostly with' : 'with'} <Mono>{top.signature.replace(/<(email|uuid|n|id|key)>/g, '…')}</Mono>
     </>
   ) : null
 

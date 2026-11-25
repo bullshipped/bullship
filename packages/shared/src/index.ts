@@ -122,6 +122,60 @@ export interface ErrorGroup {
   lastAt?: number
 }
 
+/** The Errors tab's time windows. "all" is every failed job still in Redis. */
+export const ERROR_WINDOWS = ['1h', '24h', '7d', 'all'] as const
+export type ErrorWindow = (typeof ERROR_WINDOWS)[number]
+export type MuteMode = '1h' | '24h' | 'worse' | 'forever'
+
+/** Resolve or mute state for one error fingerprint, shared by everyone using the connection. */
+export interface ErrorStateEntry {
+  state: 'muted' | 'resolved'
+  at: number
+  by?: string
+  mode?: MuteMode
+  /** When a timed mute ends. */
+  until?: number
+  /** Failures per hour over the 24 h before muting, for "until it gets worse". */
+  baseline?: number
+}
+
+export interface ErrorTabGroup {
+  /** The fingerprint: the first line with emails, ids, numbers and "reading '<key>'" swapped out. */
+  fp: string
+  /** Failures in the window. */
+  count: number
+  /** First and last failure among the failed jobs read (not only the window). */
+  firstAt: number
+  lastAt: number
+  latest: { id: string; at: number; name: string; attemptsMade: number; maxAttempts: number }
+  /** Failures per slot, oldest first (see ErrorTabResponse.slotStart). */
+  buckets: number[]
+  names: Array<{ name: string; count: number }>
+  /** Distinct raw first lines in the window, most common first (at most 100). */
+  messages: Array<{ text: string; count: number }>
+  /** How many distinct raw messages (counted up to 200). */
+  distinct: number
+  /** Failures in the last 24 h, for "until it gets worse" mutes. */
+  day: number
+  status: 'open' | 'muted' | 'resolved'
+  isNew: boolean
+  spiking: boolean
+  regressed?: { resolvedAt: number; by?: string; backAt: number }
+  entry?: ErrorStateEntry
+}
+
+export interface ErrorTabResponse {
+  window: ErrorWindow
+  now: number
+  slotStart: number
+  slotMs: number
+  slots: number
+  groups: ErrorTabGroup[]
+  /** Failed jobs read, newest first; less than the failed count when capped. */
+  sampled: number
+  failed: number
+}
+
 export interface QueueErrorsResponse {
   groups: ErrorGroup[]
   /** How many of the newest failed jobs were read to build the groups. */

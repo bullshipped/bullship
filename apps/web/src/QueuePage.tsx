@@ -1,10 +1,12 @@
-// One queue: the health overview, then section tabs (?view=jobs|workers). Errors, Schedulers
-// and Settings tabs come once they are designed; until then job schedulers stay under Jobs.
+// One queue: the health overview, then section tabs (?view=jobs|errors|workers). Schedulers and
+// Settings tabs come once they are designed; until then job schedulers stay under Jobs.
 import { Pause, Pin, Play, RotateCcw } from 'lucide-react'
 import { useState } from 'react'
-import type { QueueDetail } from '@bullship/shared'
+import type { ErrorTabResponse, QueueDetail } from '@bullship/shared'
+import { verdictOf } from '@bullship/shared'
 import { formatCount, post, usePolled } from './api.ts'
 import { Action, Frame, useConfirm } from './components.tsx'
+import { ErrorsTab } from './ErrorsTab.tsx'
 import { JobsTab } from './JobsTab.tsx'
 import { usePins } from './pins.ts'
 import { QueueHealth } from './QueueHealth.tsx'
@@ -12,7 +14,8 @@ import { SchedulersSection, WorkersSection } from './sections.tsx'
 import { go, homeHref, queueHref, withParams } from './router.ts'
 
 const enc = encodeURIComponent
-const VIEWS = ['jobs', 'workers'] as const
+const VIEWS = ['jobs', 'errors', 'workers'] as const
+const VIEW_LABEL: Record<(typeof VIEWS)[number], string> = { jobs: 'Jobs', errors: 'Errors', workers: 'Workers' }
 type View = (typeof VIEWS)[number]
 
 export function QueuePage({ conn, connName, queue, params }: { conn: string; connName: string; queue: string; params: URLSearchParams }) {
@@ -22,6 +25,9 @@ export function QueuePage({ conn, connName, queue, params }: { conn: string; con
 
   const base = `/c/${enc(conn)}/queues/${enc(queue)}`
   const { data: detail, error, reload } = usePolled<QueueDetail>(base, 3_000)
+  // The Errors tab count: open error types in the last 24 hours.
+  const { data: errorTab } = usePolled<ErrorTabResponse>(`${base}/error-groups?window=24h&tz=${new Date().getTimezoneOffset()}`, 15_000)
+  const openErrors = errorTab?.groups.filter((g) => g.status === 'open').length
   const [pins, togglePin] = usePins(conn)
   const pinned = pins.includes(queue)
   const [confirmDialog, ask] = useConfirm()
@@ -104,11 +110,12 @@ export function QueuePage({ conn, connName, queue, params }: { conn: string; con
 
         <nav className="sections" role="tablist" aria-label="Queue sections">
           {VIEWS.map((v) => {
-            const count = v === 'workers' ? detail?.workerList.length : undefined
+            const count = v === 'workers' ? detail?.workerList.length : v === 'errors' ? openErrors : undefined
+            const red = v === 'errors' && !!openErrors && detail && verdictOf(detail).word === 'Failing'
             return (
               <a key={v} role="tab" aria-selected={v === view} href={queueHref(conn, queue, v === 'jobs' ? {} : { view: v })}>
-                {v === 'jobs' ? 'Jobs' : 'Workers'}
-                {count !== undefined && <span className="badge">{formatCount(count)}</span>}
+                {VIEW_LABEL[v]}
+                {count !== undefined && <span className={red ? 'badge danger' : 'badge'}>{formatCount(count)}</span>}
               </a>
             )
           })}
@@ -119,6 +126,8 @@ export function QueuePage({ conn, connName, queue, params }: { conn: string; con
             <JobsTab conn={conn} queue={queue} base={base} params={params} detail={detail} set={set} reloadDetail={reload} ask={ask} setNote={setNote} />
             {detail && detail.schedulerCount > 0 && <SchedulersSection path={`${base}/schedulers`} />}
           </>
+        ) : view === 'errors' ? (
+          <ErrorsTab conn={conn} queue={queue} base={base} params={params} set={set} ask={ask} setNote={setNote} />
         ) : detail && detail.workerList.length > 0 ? (
           <WorkersSection workers={detail.workerList} />
         ) : (

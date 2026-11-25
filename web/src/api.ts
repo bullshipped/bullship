@@ -1,0 +1,82 @@
+import { useEffect, useRef, useState } from 'react'
+
+export async function api<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`/api${path}`, init)
+  const body = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error((body as { error?: string }).error ?? `HTTP ${res.status}`)
+  return body as T
+}
+
+export const post = <T = unknown>(path: string) => api<T>(path, { method: 'POST' })
+
+/**
+ * Fetches `path` and refetches every `intervalMs` while the tab is visible. Requests are
+ * aborted on unmount or when `path` changes, and a poll never starts while one is in flight,
+ * so a slow Redis cannot stack up requests in the browser or the server.
+ */
+export function usePolled<T>(path: string | null, intervalMs = 0) {
+  const [data, setData] = useState<T | undefined>()
+  const [error, setError] = useState<string | undefined>()
+  const [tick, setTick] = useState(0)
+  const pathRef = useRef(path)
+  pathRef.current = path
+
+  useEffect(() => {
+    if (!path) return
+    const controller = new AbortController()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let stopped = false
+
+    const load = async () => {
+      if (document.visibilityState === 'visible') {
+        try {
+          const res = await api<T>(path, { signal: controller.signal })
+          if (!stopped) {
+            setData(res)
+            setError(undefined)
+          }
+        } catch (e) {
+          if (!stopped && !controller.signal.aborted) setError((e as Error).message)
+        }
+      }
+      if (!stopped && intervalMs > 0) timer = setTimeout(load, intervalMs)
+    }
+    load()
+    return () => {
+      stopped = true
+      controller.abort()
+      clearTimeout(timer)
+    }
+  }, [path, intervalMs, tick])
+
+  return { data, error, reload: () => setTick((t) => t + 1) }
+}
+
+export function formatTime(ms?: number): string {
+  if (!ms) return '—'
+  return new Date(ms).toLocaleString()
+}
+
+export function formatAgo(ms?: number): string {
+  if (!ms) return '—'
+  const s = Math.round((Date.now() - ms) / 1000)
+  if (s < 0) return `in ${formatDuration(-s)}`
+  return `${formatDuration(s)} ago`
+}
+
+function formatDuration(s: number): string {
+  if (s < 60) return `${s}s`
+  if (s < 3600) return `${Math.floor(s / 60)}m`
+  if (s < 86400) return `${Math.floor(s / 3600)}h`
+  return `${Math.floor(s / 86400)}d`
+}
+
+export function formatBytes(n: number): string {
+  if (n < 1024) return `${n} B`
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
+  return `${(n / 1024 / 1024).toFixed(1)} MB`
+}
+
+export function formatCount(n: number): string {
+  return n.toLocaleString()
+}

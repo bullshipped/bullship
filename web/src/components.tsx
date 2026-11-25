@@ -1,0 +1,281 @@
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { ChevronRight, Search } from 'lucide-react'
+import { createPortal } from 'react-dom'
+import type { HealthTone, QueueHealth } from '../../src/shared/types.ts'
+
+/** A colored dot plus its label, for status lines. Color is never the only signal. */
+export function Status({ health }: { health: QueueHealth }) {
+  return (
+    <span className="status" data-tone={health.tone}>
+      <span className="dot" />
+      {health.label}
+    </span>
+  )
+}
+
+/** The queue table's Status column: a tinted pill with the health label. */
+export function Pill({ health }: { health: QueueHealth }) {
+  return (
+    <span className="pill" data-tone={health.tone} title={health.label}>
+      {health.label}
+    </span>
+  )
+}
+
+export function Dot({ tone }: { tone?: HealthTone | 'info' | 'idle' }) {
+  return <span className="dot" data-tone={tone ?? 'idle'} aria-hidden="true" />
+}
+
+type Series = { completed: number[]; failed: number[] }
+
+/**
+ * Per-minute bars for 30 minutes: completed bars with failures stacked on top in red.
+ * `fill` stretches it to its container's width. Says so when worker metrics are off.
+ */
+export function Sparkline({ spark, width = 120, height = 22, fill = false }: { spark?: Series; width?: number; height?: number; fill?: boolean }) {
+  if (!spark) return <span className="caption" title="No finished jobs recorded with BullMQ worker metrics">no data</span>
+  const n = spark.completed.length
+  const max = Math.max(1, ...spark.completed.map((c, i) => c + spark.failed[i]))
+  const w = width / n
+  return (
+    <svg className="spark" width={fill ? '100%' : width} height={height} viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" role="img"
+      aria-label={`Last 30 min: ${sum(spark.completed)} completed, ${sum(spark.failed)} failed`}>
+      {spark.completed.map((c, i) => {
+        const hc = (c / max) * height
+        const hf = (spark.failed[i] / max) * height
+        return (
+          <g key={i}>
+            {c > 0 && <rect className="ok" x={i * w} y={height - hc} width={w - 1} height={Math.max(1, hc)} />}
+            {spark.failed[i] > 0 && <rect className="bad" x={i * w} y={height - hc - hf} width={w - 1} height={Math.max(1, hf)} />}
+          </g>
+        )
+      })}
+    </svg>
+  )
+}
+
+/**
+ * Stepped area chart of jobs per minute, one point per minute, oldest first. The blue series is
+ * every finished job (completed plus failed); the red series is failed, drawn on top.
+ */
+export function StepChart({ series, height = 120 }: { series: Series; height?: number }) {
+  const W = 1000
+  const total = series.completed.map((c, i) => c + series.failed[i])
+  const n = total.length
+  const max = Math.max(1, ...total) * 1.1
+  const x = (i: number) => (i * W) / n
+  const y = (v: number) => height - (v / max) * height
+  const step = (vs: number[]) => `M0 ${y(vs[0])}` + vs.slice(1).map((v, i) => ` H${x(i + 1)} V${y(v)}`).join('') + ` H${W}`
+  const area = (vs: number[]) => `${step(vs)} V${height} H0 Z`
+  const [hover, setHover] = useState<number | null>(null)
+  return (
+    <div className="step-chart" onMouseLeave={() => setHover(null)}
+      onMouseMove={(e) => {
+        const r = e.currentTarget.getBoundingClientRect()
+        setHover(Math.min(n - 1, Math.max(0, Math.floor(((e.clientX - r.left) / r.width) * n))))
+      }}>
+      <svg width="100%" height={height} viewBox={`0 0 ${W} ${height}`} preserveAspectRatio="none" role="img"
+        aria-label={`Jobs per minute, last ${n} min: ${sum(series.completed)} completed, ${sum(series.failed)} failed`}>
+        {[0.25, 0.5, 0.75].map((f) => (
+          <line key={f} className="grid" x1={0} x2={W} y1={height * f} y2={height * f} vectorEffect="non-scaling-stroke" />
+        ))}
+        <path className="completed-area" d={area(total)} />
+        <path className="completed-line" d={step(total)} vectorEffect="non-scaling-stroke" />
+        <path className="failed-area" d={area(series.failed)} />
+        <path className="failed-line" d={step(series.failed)} vectorEffect="non-scaling-stroke" />
+        {hover !== null && <line className="cursor" x1={x(hover + 0.5)} x2={x(hover + 0.5)} y1={0} y2={height} vectorEffect="non-scaling-stroke" />}
+      </svg>
+      {hover !== null && (
+        <span className="readout" style={{ left: `${((hover + 0.5) / n) * 100}%` }}>
+          {n - hover - 1 === 0 ? 'This minute' : `${n - hover - 1} min ago`}: {series.completed[hover]} completed, {series.failed[hover]} failed
+        </span>
+      )}
+    </div>
+  )
+}
+
+const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0)
+
+export function Skeleton({ width = '100%' }: { width?: string | number }) {
+  return <span className="skeleton" style={{ width }} />
+}
+
+/**
+ * A button that stays visible when it cannot be used and says why, instead of disappearing.
+ */
+export function Action(props: {
+  children: ReactNode
+  onClick: () => void
+  disabledReason?: string | false | null
+  variant?: 'primary' | 'danger'
+  busy?: boolean
+  /** Show the reason only as a tooltip, when the surrounding UI already explains it once. */
+  quiet?: boolean
+}) {
+  const reason = props.disabledReason || undefined
+  return (
+    <span className="action">
+      <button className={props.variant} disabled={!!reason || props.busy} onClick={props.onClick} title={reason}>
+        {props.children}
+      </button>
+      {reason && !props.quiet && <span className="caption">{reason}</span>}
+    </span>
+  )
+}
+
+export function Pager({ page, pages, setPage }: { page: number; pages: number; setPage: (n: number) => void }) {
+  return (
+    <div className="pager">
+      <button disabled={page <= 1} onClick={() => setPage(page - 1)}>
+        Previous
+      </button>
+      <span className="caption">
+        Page {page} of {pages}
+      </span>
+      <button disabled={page >= pages} onClick={() => setPage(page + 1)}>
+        Next
+      </button>
+    </div>
+  )
+}
+
+interface ConfirmOptions {
+  title: string
+  body: ReactNode
+  confirmLabel: string
+  /** When set, the user must type this exact text (the queue name) to confirm. */
+  typeToConfirm?: string
+  danger?: boolean
+}
+
+/**
+ * Returns a dialog element to render and an `ask` function that resolves true when confirmed.
+ * Destructive actions pass typeToConfirm so they need the queue name typed out.
+ */
+export function useConfirm(): [ReactNode, (opts: ConfirmOptions) => Promise<boolean>] {
+  const [opts, setOpts] = useState<ConfirmOptions | null>(null)
+  const [typed, setTyped] = useState('')
+  const resolver = useRef<((ok: boolean) => void) | null>(null)
+  const inputRef = useRef<HTMLInputElement>(null)
+  const confirmRef = useRef<HTMLButtonElement>(null)
+
+  const ask = useCallback((o: ConfirmOptions) => {
+    setTyped('')
+    setOpts(o)
+    return new Promise<boolean>((resolve) => {
+      resolver.current = resolve
+    })
+  }, [])
+  const close = (ok: boolean) => {
+    resolver.current?.(ok)
+    resolver.current = null
+    setOpts(null)
+  }
+  useEffect(() => {
+    if (opts) (opts.typeToConfirm ? inputRef.current : confirmRef.current)?.focus()
+  }, [opts])
+
+  const ready = !opts?.typeToConfirm || typed === opts.typeToConfirm
+  // Portaled to <body> so the dim overlay covers the sticky top bar and inspector too.
+  const element = opts && createPortal(
+    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && close(false)}>
+      <form
+        className="dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-label={opts.title}
+        onKeyDown={(e) => e.key === 'Escape' && close(false)}
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (ready) close(true)
+        }}
+      >
+        <h2>{opts.title}</h2>
+        <div className="dialog-body">{opts.body}</div>
+        {opts.typeToConfirm && (
+          <label className="field">
+            <span className="caption">
+              Type <code>{opts.typeToConfirm}</code> to confirm
+            </span>
+            <input ref={inputRef} value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" spellCheck={false} />
+          </label>
+        )}
+        <div className="dialog-actions">
+          <button type="button" onClick={() => close(false)}>
+            Cancel
+          </button>
+          <button ref={confirmRef} type="submit" className={opts.danger ? 'danger solid' : 'primary'} disabled={!ready}>
+            {opts.confirmLabel}
+          </button>
+        </div>
+      </form>
+    </div>,
+    document.body
+  )
+  return [element, ask]
+}
+
+/**
+ * A column header that sorts. Clicking the active column flips the direction; clicking
+ * another column starts in that column's natural direction (`firstDir`).
+ */
+export function SortHeader<K extends string>(props: {
+  label: ReactNode
+  column: K
+  sort: K | null
+  dir: 'asc' | 'desc'
+  firstDir?: 'asc' | 'desc'
+  onSort: (column: K, dir: 'asc' | 'desc') => void
+  numeric?: boolean
+  title?: string
+}) {
+  const active = props.sort === props.column
+  const next = active ? (props.dir === 'asc' ? 'desc' : 'asc') : (props.firstDir ?? 'desc')
+  return (
+    <span className={`sorth${props.numeric ? ' num' : ''}`} aria-sort={active ? (props.dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+      <button type="button" title={props.title} onClick={() => props.onSort(props.column, next)}>
+        {props.label}
+        <span className="arrow" aria-hidden="true">
+          {active ? (props.dir === 'asc' ? '↑' : '↓') : ''}
+        </span>
+      </button>
+    </span>
+  )
+}
+
+/** Opens the ⌘K palette from a button; CommandPalette listens for this event. */
+export const openPalette = () => window.dispatchEvent(new Event('bullship:palette'))
+
+/**
+ * A page beside the sidebar: the top bar (breadcrumb and search) over the content, with an
+ * optional inspector column that runs the full height on the right.
+ */
+export function Frame({ crumbs, children, aside }: { crumbs: ReactNode[]; children: ReactNode; aside?: ReactNode }) {
+  return (
+    <div className={aside ? 'layout with-aside' : 'layout'}>
+      <div className="layout-main">
+        <header className="topbar">
+          <nav className="crumbs" aria-label="Breadcrumb">
+            {crumbs.map((c, i) => (
+              <span key={i} className="crumb">
+                {i > 0 && <ChevronRight size={14} aria-hidden="true" className="sep" />}
+                {c}
+              </span>
+            ))}
+          </nav>
+          <button type="button" className="search" onClick={openPalette}>
+            <Search size={14} aria-hidden="true" />
+            <span>Search queues and jobs</span>
+            <kbd>⌘K</kbd>
+          </button>
+        </header>
+        {children}
+      </div>
+      {aside && (
+        <aside className="inspector" aria-label="Inspector">
+          {aside}
+        </aside>
+      )}
+    </div>
+  )
+}

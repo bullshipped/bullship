@@ -1,0 +1,230 @@
+// Integration tests against a real Redis (REDIS_URL, default redis://localhost:6379).
+// Each run uses its own key prefix and deletes its keys afterwards.
+import assert from 'node:assert/strict'
+import { after, before, describe, test } from 'node:test'
+import { Queue, Worker } from 'bullmq'
+import { Redis } from 'ioredis'
+import { LIMITS, QueueService, healthOf } from '../src/server/queues.ts'
+import { RedisPool } from '../src/server/redis-pool.ts'
+
+const url = process.env.REDIS_URL || 'redis://localhost:6379'
+const prefix = `bstest${process.pid}`
+const redis = new Redis(url, { maxRetriesPerRequest: null })
+const pool = new RedisPool([{ id: 't', name: 'Test', url, prefix }])
+const service = new QueueService(pool)
+
+/** Writes a failed job hash the way BullMQ stores it. */
+async function failedJob(queue: string, id: string, fields: Record<string, string>, finishedOn: number) {
+  const base = `${prefix}:${queue}:`
+  await redis.hset(`${base}meta`, 'opts.maxLenEvents', '10000')
+  await redis.hset(`${base}${id}`, { name: 'job', data: '{}', opts: '{}', timestamp: String(finishedOn), atm: '1', ...fields })
+  await redis.zadd(`${base}failed`, finishedOn, id)
+}
+
+before(async () => {
+  await redis.ping()
+})
+
+after(async () => {
+  let cursor = '0'
+  do {
+    const [next, keys] = await redis.scan(cursor, 'MATCH', `${prefix}:*`, 'COUNT', 1000)
+    cursor = next
+    if (keys.length) await redis.del(...keys)
+  } while (cursor !== '0')
+  await pool.close()
+  await redis.quit()
+})
+
+describe('30-minute metrics window', () => {
+  test('counts the current minute from count - prevCount and earlier minutes from the data list', async () => {
+    const queue = 'metrics'
+    const minute = 60_000
+    const now = Math.floor(Date.now() / minute) * minute + 30_000
+    const base = `${prefix}:${queue}:`
+    await redis.hset(`${base}meta`, 'opts.maxLenEvents', '10000')
+    // Last write two minutes ago. Head of the data list is the minute before that write.
+    await redis.hset(`${base}metrics:completed`, 'count', '107', 'prevTS', String(now - 2 * minute), 'prevCount', '100')
+    // Minutes now-3, now-4, ..., one value each; 40 values, so some fall outside 30 minutes.
+    await redis.rpush(`${base}metrics:completed:data`, ...Array.from({ length: 40 }, (_, i) => String(i + 1)))
+
+    const res = await service.listQueues('t', { page: 1, pageSize: 100, search: queue })
+    const q = res.queues.find((x) => x.name === queue)!
+    const series = q.spark!.completed
+    assert.equal(series.length, 30)
+    // Oldest first: index 29 is now, 28 is now-1 (no data yet), 27 is now-2 (current at prevTS).
+    assert.equal(series[29], 0)
+    assert.equal(series[28], 0)
+    assert.equal(series[27], 7)
+    assert.equal(series[26], 1) // now-3 = list head
+    assert.equal(series[0], 27) // now-29 = 27th list value
+    // Window sum: 7 + (1..27).
+    assert.equal(q.recent!.completed, 7 + (27 * 28) / 2)
+    // No failed metrics key: zeros, not an empty series.
+    assert.deepEqual(q.spark!.failed, Array(30).fill(0))
+  })
+})
+
+describe('job search', () => {
+  test('Load more pages through every match exactly once', async () => {
+    const queue = 'search'
+    const total = 1_300
+    const t0 = Date.now()
+    for (let i = 0; i < total; i++) {
+      await failedJob(queue, String(i), { name: i % 7 === 0 ? 'charge-card' : 'send-email', data: JSON.stringify({ user: `u${i}` }) }, t0 + i)
+    }
+    const expected = Array.from({ length: total }, (_, i) => i)
+      .filter((i) => i % 7 === 0)
+      .reverse()
+      .map(String)
+
+    const seen: string[] = []
+    let cursor: number | null = 0
+    let requests = 0
+    while (cursor !== null) {
+      const res = await service.searchJobs('t', queue, 'failed', { name: 'CHARGE' }, cursor, 25)
+      seen.push(...res.jobs.map((j) => j.id))
+      cursor = res.nextCursor
+      assert.ok(++requests < 50)
+    }
+    assert.deepEqual(seen, expected)
+  })
+
+  test('data search matches text inside the payload', async () => {
+    const res = await service.searchJobs('t', 'search', 'failed', { data: '"u1000"' }, 0, 25)
+    assert.deepEqual(res.jobs.map((j) => j.id), ['1000'])
+  })
+})
+
+describe('payload handling', () => {
+  test('job lists report payload size without sending the payload', async () => {
+    const data = JSON.stringify({ pad: 'x'.repeat(50_000) })
+    await failedJob('payload', '1', { data, failedReason: 'r'.repeat(5_000) }, Date.now())
+    const res = await service.listJobs('t', 'payload', 'failed', 0, 10)
+    assert.equal(res.jobs.length, 1)
+    assert.equal(res.jobs[0].dataBytes, Buffer.byteLength(data))
+    assert.equal(res.jobs[0].failedReason!.length, LIMITS.maxReasonChars)
+    assert.ok(Buffer.byteLength(JSON.stringify(res)) < 2_000)
+  })
+
+  test('job detail truncates fields larger than the cap and reports the full size', async () => {
+    const big = 'y'.repeat(LIMITS.maxFieldBytes + 10)
+    await failedJob('payload', '2', { data: big }, Date.now())
+    const detail = await service.jobDetail('t', 'payload', '2')
+    assert.equal(detail.state, 'failed')
+    assert.equal(detail.data.bytes, big.length)
+    assert.equal(detail.data.value.length, LIMITS.maxFieldBytes)
+    assert.equal(detail.data.truncated, true)
+  })
+})
+
+describe('queue page jobs', () => {
+  test('sorting by finished keeps unfinished jobs last in both directions, and large tabs fall back', async () => {
+    const queue = 'sorted'
+    const base = `${prefix}:${queue}:`
+    const t = 1_700_000_000_000
+    await failedJob(queue, 'a', { processedOn: String(t), finishedOn: String(t + 300) }, t + 300)
+    await failedJob(queue, 'b', { processedOn: String(t), finishedOn: String(t + 100) }, t + 100)
+    await redis.hset(`${base}c`, { name: 'job', data: '{}', opts: '{}', timestamp: String(t) })
+    await redis.lpush(`${base}wait`, 'c')
+    await redis.hset(`${base}d`, { name: 'job', data: '{}', opts: '{}', timestamp: String(t), processedOn: String(t) })
+    await redis.lpush(`${base}active`, 'd')
+
+    const ids = async (dir: 'asc' | 'desc', sort: 'finished' | 'duration' = 'finished') =>
+      (await service.jobs('t', queue, { tab: 'all', sort, dir, start: 0, pageSize: 10 })).jobs.map((j) => `${j.id}:${j.state}`)
+    assert.deepEqual((await ids('asc')).slice(0, 2), ['b:failed', 'a:failed'])
+    assert.deepEqual((await ids('desc')).slice(0, 2), ['a:failed', 'b:failed'])
+    assert.deepEqual((await ids('desc')).slice(2).sort(), ['c:waiting', 'd:active'])
+    assert.deepEqual((await ids('asc', 'duration')).slice(0, 2), ['b:failed', 'a:failed'])
+
+    const cap = LIMITS.maxSortJobs
+    LIMITS.maxSortJobs = 3
+    try {
+      const res = await service.jobs('t', queue, { tab: 'all', sort: 'finished', dir: 'asc', start: 0, pageSize: 10 })
+      assert.equal(res.sort, null)
+      assert.match(res.sortNote ?? '', /queue order/)
+      assert.equal(res.jobs.length, 4)
+    } finally {
+      LIMITS.maxSortJobs = cap
+    }
+  })
+})
+
+describe('job attempts', () => {
+  test('stack traces align with the newest failed attempts when older ones were dropped', async () => {
+    await failedJob(
+      'attempts',
+      '7',
+      {
+        atm: '3',
+        opts: '{"attempts":3,"backoff":{"type":"exponential","delay":2000}}',
+        failedReason: 'third',
+        stacktrace: JSON.stringify(['Error: second\n    at a', 'Error: third\n    at b']),
+        parentKey: `${prefix}:users.onboard:9921`,
+      },
+      Date.now()
+    )
+    const detail = await service.jobDetail('t', 'attempts', '7')
+    assert.deepEqual(
+      detail.attempts.map((a) => [a.n, a.outcome, a.trace?.value.split('\n')[0], a.reason?.value]),
+      [
+        [1, 'failed', undefined, undefined],
+        [2, 'failed', 'Error: second', undefined],
+        [3, 'failed', 'Error: third', 'third'],
+      ]
+    )
+    assert.equal(detail.maxAttempts, 3)
+    assert.equal(detail.backoff, 'exponential backoff, 2 s base')
+    assert.deepEqual(detail.parent, { queue: 'users.onboard', id: '9921' })
+  })
+})
+
+describe('workers and writes', () => {
+  test('counts connected BullMQ workers per queue, ignoring Queue clients', async () => {
+    const name = 'with-worker'
+    const queue = new Queue(name, { connection: { url }, prefix })
+    await queue.waitUntilReady()
+    const worker = new Worker(name, async () => {}, { connection: { url }, prefix, name: 'w-a' })
+    await worker.waitUntilReady()
+    try {
+      service.forgetQueues('t')
+      await new Promise((r) => setTimeout(r, 5_100)) // CLIENT LIST results are shared for 5 s
+      const res = await service.listQueues('t', { page: 1, pageSize: 100, search: name })
+      assert.equal(res.queues.find((q) => q.name === name)?.workers, 1)
+    } finally {
+      await worker.close()
+      await queue.close()
+    }
+  })
+
+  test('writes use the shared client without closing it', async () => {
+    await failedJob('writes', '1', { failedReason: 'boom' }, Date.now())
+    const client = await pool.get('t')
+    await service.mutate('t', 'writes', async (q) => {
+      const job = await q.getJob('1')
+      await job!.retry('failed')
+    })
+    assert.equal(client.status, 'ready')
+    assert.equal(await pool.get('t'), client)
+    assert.equal(pool.openClients(), 1)
+    assert.equal(await redis.zscore(`${prefix}:writes:failed`, '1'), null)
+  })
+})
+
+describe('health', () => {
+  const counts = { waiting: 0, active: 0, delayed: 0, prioritized: 0, 'waiting-children': 0, paused: 0, completed: 0, failed: 0 }
+  const q = (over: object) => ({ name: 'q', isPaused: false, counts, workers: 1, recent: { completed: 100, failed: 0 }, ...over })
+
+  test('waiting jobs with no workers is the worst state, unless paused or workers are unknown', () => {
+    assert.equal(healthOf(q({ workers: 0, counts: { ...counts, waiting: 3 } })).tone, 'danger')
+    assert.equal(healthOf(q({ workers: 0, isPaused: true, counts: { ...counts, waiting: 3 } })).tone, 'paused')
+    assert.equal(healthOf(q({ workers: null, counts: { ...counts, waiting: 3 } })).tone, 'success')
+  })
+
+  test('a spike is 50+ failures, or 10+ that are over 20% of finished jobs', () => {
+    assert.equal(healthOf(q({ recent: { completed: 10_000, failed: 50 } })).tone, 'danger')
+    assert.equal(healthOf(q({ recent: { completed: 30, failed: 10 } })).tone, 'danger')
+    assert.equal(healthOf(q({ recent: { completed: 40, failed: 10 } })).tone, 'warning')
+    assert.equal(healthOf(q({ recent: { completed: 0, failed: 9 } })).tone, 'warning')
+  })
+})

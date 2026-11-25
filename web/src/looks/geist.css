@@ -1,0 +1,68 @@
+/*
+ * Geist look (ssardorf picked it on 2026-11-25): Vercel-style white and black, Geist Sans and
+ * Mono, tinted status pills, a stat strip and a stepped throughput chart.
+ *
+ * A look defines these variables and nothing else that components depend on:
+ *   --bg --panel --sidebar --fg --muted --faint --border --hover --sel --code
+ *   --red --amber --green --blue --bar --area --line --sans --mono --shadow
+ *   --pill-* (tinted pill backgrounds and text)
+ * Light is the default and follows the system; html[data-theme] forces light or dark.
+ * Red, amber, green and blue are the same in both themes. Color means status only.
+ */
+@font-face {
+  font-family: 'Geist';
+  src: url('../../../node_modules/geist/dist/fonts/geist-sans/Geist-Variable.woff2') format('woff2');
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Geist Mono';
+  src: url('../../../node_modules/geist/dist/fonts/geist-mono/GeistMono-Variable.woff2') format('woff2');
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: light dark;
+  --sans: 'Geist', system-ui, sans-serif;
+  --mono: 'Geist Mono', ui-monospace, monospace;
+
+  --bg: light-dark(#ffffff, #0a0a0a);
+  --panel: light-dark(#ffffff, #0a0a0a);
+  --sidebar: light-dark(#fafafa, #000000); /* sidebar, table header row */
+  --fg: light-dark(#171717, #ededed);
+  --muted: light-dark(#666666, #a1a1a1); /* secondary text */
+  --faint: light-dark(#8f8f8f, #707070); /* below 4.5:1: zero counts, library frames, decoration only */
+  --border: light-dark(#ebebeb, #242424);
+  --hover: light-dark(#f5f5f5, #1a1a1a);
+  --sel: light-dark(#f2f2f2, #1f1f1f); /* selected row, active nav, active tab */
+  --code: light-dark(#fafafa, #111111);
+
+  --red: #e5484d;
+  --amber: #f5a623;
+  --green: #29a383;
+  --blue: #0070f3;
+
+  --bar: light-dark(#d9e8fd, #12305a);  /* sparkline completed bars */
+  --area: light-dark(#e9f2fe, #0d2547); /* throughput chart */
+  --line: #3b8cf5;
+
+  /* Menus, dialogs and ⌘K only. */
+  --shadow: 0 0 0 1px rgb(0 0 0 / 0.08), 0 4px 8px -4px rgb(0 0 0 / 0.04), 0 16px 24px -8px rgb(0 0 0 / 0.06);
+
+  --pill-danger-bg: color-mix(in oklab, var(--red) 12%, transparent);
+  --pill-danger-fg: var(--red);
+  --pill-warning-bg: color-mix(in oklab, var(--amber) 16%, transparent);
+  --pill-warning-fg: color-mix(in oklab, var(--amber) 70%, var(--fg));
+  --pill-success-bg: color-mix(in oklab, var(--green) 12%, transparent);
+  --pill-success-fg: var(--green);
+  --pill-idle-bg: var(--sel);
+  --pill-idle-fg: var(--muted);
+}
+:root[data-theme='light'] { color-scheme: light; }
+:root[data-theme='dark'] { color-scheme: dark; }
+/* light-dark() covers colors; the shadow needs the theme spelled out. */
+:root[data-theme='dark'] { --shadow: 0 0 0 1px var(--border), 0 12px 32px -8px rgb(0 0 0 / 0.6); }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) { --shadow: 0 0 0 1px var(--border), 0 12px 32px -8px rgb(0 0 0 / 0.6); }
+}

@@ -1,0 +1,39 @@
+{
+  "name": "bullship",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A memory-bounded dashboard for BullMQ",
+  "type": "module",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "dev": "node scripts/dev.ts",
+    "build": "vite build",
+    "start": "node src/server/index.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/*.test.ts",
+    "seed": "node bench/seed.ts",
+    "bench": "node bench/compare.ts",
+    "workload": "node bench/workload.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "geist": "^1.9.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.8"
+  },
+  "dependencies": {
+    "@hono/node-server": "^2.1.11",
+    "bullmq": "^6.7.10",
+    "hono": "^4.13.21",
+    "ioredis": "^6.1.0",
+    "lucide-react": "^1.79.0"
+  }
+}

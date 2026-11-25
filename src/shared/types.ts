@@ -1,0 +1,215 @@
+// Response shapes shared by the API and the web UI.
+
+export const JOB_STATES = [
+  'waiting',
+  'active',
+  'delayed',
+  'prioritized',
+  'waiting-children',
+  'paused',
+  'completed',
+  'failed',
+] as const
+export type JobState = (typeof JOB_STATES)[number]
+
+export type JobCounts = Record<JobState, number>
+
+/** Tabs on the queue page; each covers one or more BullMQ states. */
+export const JOB_TABS = {
+  all: ['waiting', 'prioritized', 'paused', 'waiting-children', 'active', 'delayed', 'completed', 'failed'],
+  waiting: ['waiting', 'prioritized', 'paused', 'waiting-children'],
+  active: ['active'],
+  delayed: ['delayed'],
+  completed: ['completed'],
+  failed: ['failed'],
+} as const satisfies Record<string, readonly JobState[]>
+export type JobTab = keyof typeof JOB_TABS
+
+export const JOB_SORTS = ['id', 'name', 'state', 'added', 'finished', 'duration', 'attempts', 'priority'] as const
+export type JobSort = (typeof JOB_SORTS)[number]
+export type SortDir = 'asc' | 'desc'
+
+export const QUEUE_SORTS = ['name', 'health', 'waiting', 'active', 'completed', 'failed', 'workers', 'throughput'] as const
+export type QueueSort = (typeof QUEUE_SORTS)[number]
+
+export interface ConnectionInfo {
+  id: string
+  name: string
+  prefix: string
+  /** host:port of the Redis server, without credentials. */
+  host: string
+  state: string
+  lastError?: string
+}
+
+export type HealthTone = 'danger' | 'warning' | 'paused' | 'success'
+
+export interface QueueHealth {
+  tone: HealthTone
+  label: string
+}
+
+export interface QueueSummary {
+  name: string
+  isPaused: boolean
+  counts: JobCounts
+  /** Connected workers, or null when the server cannot run CLIENT LIST. */
+  workers: number | null
+  /** Completed and failed jobs in the last 30 minutes, from BullMQ worker metrics. */
+  recent: { completed: number; failed: number } | null
+  /** Completed and failed jobs in the last 24 hours, from BullMQ worker metrics. */
+  day: { completed: number; failed: number } | null
+  health: QueueHealth
+  /** Per-minute completed and failed counts for the last 30 minutes, oldest first. Page rows only. */
+  spark?: { completed: number[]; failed: number[] }
+}
+
+export interface QueueListResponse {
+  queues: QueueSummary[]
+  total: number
+  totals: JobCounts
+  page: number
+  pageSize: number
+  /** True when discovery stopped at the queue cap; the list is partial. */
+  truncated: boolean
+  generatedAt: number
+  /** Connection-wide figures over every queue (not only this page), for the stat strip. */
+  overall: {
+    /** Workers summed over queues, or null when CLIENT LIST is refused. */
+    workers: number | null
+    /** Queues with waiting jobs and no workers. */
+    queuesWithoutWorkers: number
+    /** Per-minute completed and failed jobs over all queues, last 30 minutes, oldest first; null without metrics. */
+    throughput: { completed: number[]; failed: number[] } | null
+    attention: number
+  }
+}
+
+export interface ErrorGroup {
+  /** First line of the failed reason with ids, emails and long numbers replaced. */
+  signature: string
+  count: number
+  latestJobId: string
+}
+
+export interface QueueErrorsResponse {
+  groups: ErrorGroup[]
+  /** How many of the newest failed jobs were read to build the groups. */
+  sampled: number
+}
+
+export interface WorkerInfo {
+  name: string
+  addr: string
+  age: number
+  idle: number
+}
+
+export interface QueueDetail extends QueueSummary {
+  workerList: WorkerInfo[]
+  schedulerCount: number
+}
+
+export interface JobSummary {
+  id: string
+  name: string
+  state: JobState
+  timestamp: number
+  processedOn?: number
+  finishedOn?: number
+  attemptsMade: number
+  maxAttempts?: number
+  delay: number
+  priority: number
+  progress?: string
+  failedReason?: string
+  /** Size of the job's data in bytes; the data itself is only loaded on the detail page. */
+  dataBytes: number
+}
+
+export interface JobListResponse {
+  jobs: JobSummary[]
+  /** Jobs matching the tab and filter. */
+  total: number
+  start: number
+  pageSize: number
+  /** The order actually applied. */
+  sort: { by: JobSort; dir: SortDir } | null
+  /** Set when the requested sort could not be applied, saying why. */
+  sortNote?: string
+  /** Present when the filter scans the tab in chunks: continue with ?cursor=nextCursor. */
+  nextCursor?: number | null
+  scanned?: number
+}
+
+export interface JobSearchResponse {
+  jobs: JobSummary[]
+  /** Offset to continue scanning from, or null when the state has been fully scanned. */
+  nextCursor: number | null
+  scanned: number
+  total: number
+}
+
+export interface TextField {
+  value: string
+  /** Full size in bytes; larger than value.length when the field was truncated. */
+  bytes: number
+  truncated: boolean
+}
+
+export interface JobAttempt {
+  n: number
+  outcome: 'failed' | 'completed' | 'active' | 'pending'
+  /** failedReason; BullMQ keeps it only for the latest failure. */
+  reason?: TextField
+  /** The stack trace BullMQ stored for this attempt, if it kept one (see stackTraceLimit). */
+  trace?: TextField
+  /** BullMQ records times only for the latest attempt. */
+  startedAt?: number
+  finishedAt?: number
+}
+
+export interface JobDetail {
+  id: string
+  name: string
+  state: JobState | 'unknown'
+  timestamp: number
+  processedOn?: number
+  finishedOn?: number
+  attemptsMade: number
+  maxAttempts?: number
+  /** For example "exponential backoff, 2 s base". */
+  backoff?: string
+  delay: number
+  priority: number
+  progress?: string
+  data: TextField
+  opts: TextField
+  returnvalue?: TextField
+  attempts: JobAttempt[]
+  parent?: { queue: string; id: string }
+  logCount: number
+}
+
+export interface JobLogsResponse {
+  logs: string[]
+  total: number
+  start: number
+}
+
+export interface SchedulerInfo {
+  key: string
+  name: string
+  pattern?: string
+  every?: number
+  tz?: string
+  next?: number
+  iterationCount?: number
+}
+
+export interface HealthResponse {
+  ok: true
+  process: { rssBytes: number; heapUsedBytes: number; uptimeSeconds: number }
+  redisClients: number
+  caches: Record<string, number>
+}

@@ -1,0 +1,153 @@
+import { Redis } from 'ioredis'
+import type { ConnectionConfig } from './config.ts'
+
+export class RedisUnavailableError extends Error {
+  readonly retryAt: number
+  constructor(message: string, retryAt: number) {
+    super(message)
+    this.name = 'RedisUnavailableError'
+    this.retryAt = retryAt
+  }
+}
+
+const IDLE_CLOSE_MS = 10 * 60_000
+const FAILURE_BACKOFF_BASE_MS = 2_000
+const FAILURE_BACKOFF_MAX_MS = 60_000
+
+interface Slot {
+  client?: Redis
+  connecting?: Promise<Redis>
+  lastUsedAt: number
+  failures: number
+  retryAt: number
+  lastError?: string
+}
+
+/**
+ * Exactly one Redis client per configured connection, shared by every queue and request.
+ *
+ * Durabull opens one BullMQ Queue (and so one ioredis client) per queue and keeps it until the
+ * process dies; with hundreds of queues that is hundreds of sockets, each with its own buffers
+ * and offline command queue. Here:
+ * - the client count is fixed at one per connection;
+ * - the offline queue is disabled, so commands sent while Redis is down fail immediately
+ *   instead of piling up in memory;
+ * - a failed first connect tears the client down and backs off, so a dead host costs one
+ *   socket attempt per backoff window;
+ * - clients idle for 10 minutes are closed and reopened on demand.
+ */
+export class RedisPool {
+  private readonly slots = new Map<string, Slot>()
+  private readonly connections: Map<string, ConnectionConfig>
+  private readonly idleTimer: NodeJS.Timeout
+
+  constructor(connections: ConnectionConfig[]) {
+    this.connections = new Map(connections.map((c) => [c.id, c]))
+    this.idleTimer = setInterval(() => this.closeIdle(), 60_000)
+    this.idleTimer.unref()
+  }
+
+  connection(id: string): ConnectionConfig | undefined {
+    return this.connections.get(id)
+  }
+
+  status(id: string): { state: string; lastError?: string; retryAt?: number } {
+    const slot = this.slots.get(id)
+    if (!slot) return { state: 'idle' }
+    if (slot.client) return { state: slot.client.status, lastError: slot.lastError }
+    if (slot.connecting) return { state: 'connecting' }
+    return { state: 'down', lastError: slot.lastError, retryAt: slot.retryAt }
+  }
+
+  get(id: string): Promise<Redis> {
+    const config = this.connections.get(id)
+    if (!config) return Promise.reject(new Error(`Unknown connection: ${id}`))
+    let slot = this.slots.get(id)
+    if (!slot) {
+      slot = { lastUsedAt: Date.now(), failures: 0, retryAt: 0 }
+      this.slots.set(id, slot)
+    }
+    slot.lastUsedAt = Date.now()
+    if (slot.client && slot.client.status !== 'end') return Promise.resolve(slot.client)
+    if (slot.connecting) return slot.connecting
+    if (Date.now() < slot.retryAt) {
+      return Promise.reject(
+        new RedisUnavailableError(
+          `Redis "${config.name}" is unavailable: ${slot.lastError ?? 'connect failed'}`,
+          slot.retryAt
+        )
+      )
+    }
+    slot.connecting = this.open(config, slot)
+    return slot.connecting
+  }
+
+  private async open(config: ConnectionConfig, slot: Slot): Promise<Redis> {
+    const client = new Redis(config.url, {
+      lazyConnect: true,
+      connectionName: 'bullship',
+      enableOfflineQueue: false,
+      maxRetriesPerRequest: 1,
+      connectTimeout: 5_000,
+      commandTimeout: 30_000,
+      // After a successful connect, reconnect on a single socket with capped backoff.
+      retryStrategy: (times) => Math.min(500 * 2 ** times, 30_000),
+    })
+    client.on('error', (error) => {
+      slot.lastError = redact(error.message)
+    })
+    try {
+      await client.connect()
+      slot.client = client
+      slot.failures = 0
+      slot.retryAt = 0
+      slot.lastError = undefined
+      client.once('end', () => {
+        if (slot.client === client) slot.client = undefined
+      })
+      return client
+    } catch (error) {
+      client.disconnect(false)
+      slot.failures += 1
+      slot.lastError = slot.lastError ?? redact((error as Error).message)
+      slot.retryAt =
+        Date.now() + Math.min(FAILURE_BACKOFF_BASE_MS * 2 ** (slot.failures - 1), FAILURE_BACKOFF_MAX_MS)
+      throw new RedisUnavailableError(
+        `Redis "${config.name}" is unavailable: ${slot.lastError}`,
+        slot.retryAt
+      )
+    } finally {
+      slot.connecting = undefined
+    }
+  }
+
+  private closeIdle() {
+    const now = Date.now()
+    for (const slot of this.slots.values()) {
+      if (slot.client && now - slot.lastUsedAt > IDLE_CLOSE_MS) {
+        const client = slot.client
+        slot.client = undefined
+        client.quit().catch(() => client.disconnect(false))
+      }
+    }
+  }
+
+  /** Number of open Redis clients; exposed on /api/health for the memory proof. */
+  openClients(): number {
+    let n = 0
+    for (const slot of this.slots.values()) if (slot.client) n++
+    return n
+  }
+
+  async close(): Promise<void> {
+    clearInterval(this.idleTimer)
+    await Promise.all(
+      [...this.slots.values()].map((slot) => slot.client?.quit().catch(() => slot.client?.disconnect(false)))
+    )
+    this.slots.clear()
+  }
+}
+
+function redact(message: string): string {
+  return message.replace(/(rediss?:\/\/)[^@/\s]+@/gi, '$1[redacted]@')
+}

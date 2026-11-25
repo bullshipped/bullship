@@ -1,0 +1,824 @@
+import { Queue } from 'bullmq'
+import type { Redis } from 'ioredis'
+import type {
+  ErrorGroup,
+  HealthTone,
+  JobAttempt,
+  JobCounts,
+  JobDetail,
+  JobListResponse,
+  JobLogsResponse,
+  JobSearchResponse,
+  JobSort,
+  JobState,
+  JobTab,
+  JobSummary,
+  QueueDetail,
+  QueueErrorsResponse,
+  QueueHealth,
+  QueueListResponse,
+  QueueSort,
+  QueueSummary,
+  SchedulerInfo,
+  SortDir,
+  TextField,
+  WorkerInfo,
+} from '../shared/types.ts'
+import { JOB_STATES, JOB_TABS } from '../shared/types.ts'
+import { SharedResults } from './cache.ts'
+import type { RedisPool } from './redis-pool.ts'
+import { ERROR_GROUPS, FILTER_JOBS, JOB_DETAIL, JOB_SUMMARIES, QUEUE_METRICS, SORT_JOBS } from './scripts.ts'
+
+/** Hard limits that keep every request's memory bounded regardless of Redis size. */
+export const LIMITS = {
+  maxQueues: 5_000,
+  maxPageSize: 100,
+  maxFieldBytes: 256 * 1024,
+  maxReasonChars: 500,
+  searchChunk: 500,
+  searchMaxScanPerRequest: 5_000,
+  maxLogPage: 200,
+  maxBulk: 1_000,
+  errorSample: 500,
+  /** Above this many jobs in a tab, custom sorts fall back to Redis order (sorting runs in a Lua script, which blocks Redis while it runs). */
+  maxSortJobs: 10_000,
+}
+
+const LIST_STATES = new Set<JobState>(['waiting', 'active', 'paused'])
+const STATE_KEY: Record<JobState, string> = {
+  waiting: 'wait',
+  active: 'active',
+  delayed: 'delayed',
+  prioritized: 'prioritized',
+  'waiting-children': 'waiting-children',
+  paused: 'paused',
+  completed: 'completed',
+  failed: 'failed',
+}
+// States newest-first for sorted sets (completed/failed are scored by finish time).
+const NEWEST_FIRST = new Set<JobState>(['completed', 'failed'])
+
+type ScriptClient = Redis & {
+  bsSummaries(prefix: string, maxReason: number, ...ids: string[]): Promise<unknown[]>
+  bsDetail(jobKey: string, logsKey: string, max: number): Promise<unknown[]>
+  bsFilter(prefix: string, name: string, data: string, ...ids: string[]): Promise<string[]>
+  bsErrors(failedKey: string, prefix: string, sample: number): Promise<unknown[]>
+  bsSort(prefix: string, ...args: Array<string | number>): Promise<string[] | number[]>
+}
+
+const withScripts = new WeakSet<Redis>()
+function scripts(client: Redis): ScriptClient {
+  if (!withScripts.has(client)) {
+    client.defineCommand('bsSummaries', { numberOfKeys: 1, lua: JOB_SUMMARIES })
+    client.defineCommand('bsDetail', { numberOfKeys: 2, lua: JOB_DETAIL })
+    client.defineCommand('bsFilter', { numberOfKeys: 1, lua: FILTER_JOBS })
+    client.defineCommand('bsMetrics', { numberOfKeys: 4, lua: QUEUE_METRICS })
+    client.defineCommand('bsErrors', { numberOfKeys: 2, lua: ERROR_GROUPS })
+    client.defineCommand('bsSort', { numberOfKeys: 1, lua: SORT_JOBS })
+    withScripts.add(client)
+  }
+  return client as ScriptClient
+}
+
+export class NotFoundError extends Error {}
+
+/**
+ * Reads BullMQ data straight from Redis over the connection's single shared client.
+ *
+ * Nothing here holds per-queue objects: queue names, counts and worker lists live in
+ * short-TTL, size-capped result caches, so memory stays flat as the number of queues grows
+ * and as dashboards poll.
+ */
+export class QueueService {
+  private readonly pool: RedisPool
+  // Shared, short-lived results: concurrent dashboards polling the same page cost one round trip.
+  private readonly queueNames = new SharedResults<{ names: string[]; truncated: boolean }>({ max: 64, ttlMs: 10_000 })
+  private readonly counts = new SharedResults<QueueSummary[]>({ max: 64, ttlMs: 2_000 })
+  private readonly clients = new SharedResults<string | null>({ max: 64, ttlMs: 5_000 })
+  // 24-hour totals read up to 1,440 points per queue, so they are refreshed once a minute.
+  private readonly dayTotals = new SharedResults<Map<string, { completed: number; failed: number }>>({ max: 64, ttlMs: 60_000 })
+
+  constructor(pool: RedisPool) {
+    this.pool = pool
+  }
+
+  cacheSizes(): Record<string, number> {
+    return { queueNames: this.queueNames.size, counts: this.counts.size, clientLists: this.clients.size, dayTotals: this.dayTotals.size }
+  }
+
+  private prefix(connectionId: string): string {
+    const connection = this.pool.connection(connectionId)
+    if (!connection) throw new NotFoundError(`Unknown connection: ${connectionId}`)
+    return connection.prefix
+  }
+
+  private queueKey(connectionId: string, queue: string): string {
+    return `${this.prefix(connectionId)}:${queue}:`
+  }
+
+  /** SCANs for "<prefix>:*:meta" keys, stopping at LIMITS.maxQueues. */
+  private discover(connectionId: string) {
+    const prefix = this.prefix(connectionId)
+    return this.queueNames.run(connectionId, async () => {
+      const redis = await this.pool.get(connectionId)
+      const names = new Set<string>()
+      const match = `${prefix.replace(/[\\*?[\]]/g, '\\$&')}:*:meta`
+      let cursor = '0'
+      let truncated = false
+      do {
+        const [next, keys] = await redis.scan(cursor, 'MATCH', match, 'COUNT', 1000)
+        cursor = next
+        for (const key of keys) {
+          const name = key.slice(prefix.length + 1, -':meta'.length)
+          if (name && !name.includes(':')) names.add(name)
+        }
+        if (names.size >= LIMITS.maxQueues) {
+          truncated = cursor !== '0'
+          break
+        }
+      } while (cursor !== '0')
+      return { names: [...names].sort().slice(0, LIMITS.maxQueues), truncated }
+    })
+  }
+
+  private async summaries(connectionId: string, names: string[]): Promise<Array<Pick<QueueSummary, 'name' | 'counts' | 'isPaused'>>> {
+    const redis = await this.pool.get(connectionId)
+    const prefix = this.prefix(connectionId)
+    const pipeline = redis.pipeline()
+    for (const name of names) {
+      const base = `${prefix}:${name}:`
+      for (const state of JOB_STATES) {
+        const key = base + STATE_KEY[state]
+        if (LIST_STATES.has(state)) pipeline.llen(key)
+        else pipeline.zcard(key)
+      }
+      pipeline.hexists(`${base}meta`, 'paused')
+    }
+    const results = (await pipeline.exec()) ?? []
+    const per = JOB_STATES.length + 1
+    return names.map((name, i) => {
+      const counts = {} as JobCounts
+      JOB_STATES.forEach((state, j) => {
+        counts[state] = Number(results[i * per + j]?.[1] ?? 0)
+      })
+      return { name, counts, isPaused: Number(results[i * per + JOB_STATES.length]?.[1]) === 1 }
+    })
+  }
+
+  /**
+   * 30-minute completed/failed totals for many queues in one pipeline, computed inside Redis.
+   * series=true adds the per-minute values (visible rows only); day=true adds 24-hour totals.
+   */
+  private async metrics(connectionId: string, names: string[], series: boolean, day = false) {
+    const redis = scripts(await this.pool.get(connectionId))
+    const prefix = this.prefix(connectionId)
+    const now = Date.now()
+    const pipeline = redis.pipeline() as unknown as {
+      bsMetrics(...args: Array<string | number>): void
+      exec(): Promise<Array<[Error | null, unknown]> | null>
+    }
+    for (const name of names) {
+      const base = `${prefix}:${name}:metrics:`
+      pipeline.bsMetrics(`${base}completed`, `${base}completed:data`, `${base}failed`, `${base}failed:data`, now, series ? '1' : '0', day ? '1' : '0')
+    }
+    const results = (await pipeline.exec()) ?? []
+    return results.map(([error, value]) => {
+      if (error) return null
+      const [enabled, completed, failed, completedSeries, failedSeries, dayCompleted, dayFailed] = value as number[] & [number, number, number, number[], number[], number, number]
+      if (!enabled) return null
+      return {
+        recent: { completed: Number(completed), failed: Number(failed) },
+        spark: series ? { completed: completedSeries.map(Number), failed: failedSeries.map(Number) } : undefined,
+        day: day ? { completed: Number(dayCompleted), failed: Number(dayFailed) } : undefined,
+      }
+    })
+  }
+
+  private dayFor(connectionId: string, names: string[]) {
+    return this.dayTotals.run(connectionId, async () => {
+      const results = await this.metrics(connectionId, names, false, true)
+      const map = new Map<string, { completed: number; failed: number }>()
+      names.forEach((name, i) => {
+        const day = results[i]?.day
+        if (day) map.set(name, day)
+      })
+      return map
+    })
+  }
+
+  /** Counts, paused flag, worker count, metrics and health for every queue. */
+  private async overview(connectionId: string, names: string[]): Promise<QueueSummary[]> {
+    const [base, metrics, workers, day] = await Promise.all([
+      this.summaries(connectionId, names),
+      this.metrics(connectionId, names, true),
+      this.workerCounts(connectionId),
+      this.dayFor(connectionId, names),
+    ])
+    return base.map((queue, i) => {
+      const withStats = {
+        ...queue,
+        workers: workers ? (workers.get(queue.name) ?? 0) : null,
+        recent: metrics[i]?.recent ?? null,
+        day: day.get(queue.name) ?? null,
+      }
+      return { ...withStats, health: healthOf(withStats), spark: metrics[i]?.spark }
+    })
+  }
+
+  async listQueues(
+    connectionId: string,
+    opts: { page: number; pageSize: number; search?: string; sort?: QueueSort; dir?: SortDir }
+  ): Promise<QueueListResponse> {
+    const { names, truncated } = await this.discover(connectionId)
+    const all = await this.counts.run(connectionId, () => this.overview(connectionId, names))
+    const totals = emptyCounts()
+    for (const queue of all) for (const state of JOB_STATES) totals[state] += queue.counts[state]
+
+    const search = opts.search?.toLowerCase()
+    let filtered = search ? all.filter((q) => q.name.toLowerCase().includes(search)) : all
+    filtered = sortQueues(filtered, opts.sort ?? 'health', opts.dir ?? 'asc')
+    const pageSize = clamp(opts.pageSize, 1, LIMITS.maxPageSize)
+    const page = Math.max(1, opts.page)
+    const rows = filtered.slice((page - 1) * pageSize, page * pageSize)
+    return {
+      queues: rows,
+      overall: overallOf(all),
+      total: filtered.length,
+      totals,
+      page,
+      pageSize,
+      truncated,
+      generatedAt: Date.now(),
+    }
+  }
+
+  /**
+   * One CLIENT LIST per connection, shared by every queue that asks for its workers.
+   * Null when the server refuses CLIENT LIST (common on managed Redis).
+   */
+  private clientList(connectionId: string): Promise<string | null> {
+    return this.clients.run(connectionId, async () => {
+      const redis = await this.pool.get(connectionId)
+      try {
+        return (await redis.client('LIST')) as string
+      } catch {
+        return null
+      }
+    })
+  }
+
+  /** Worker count per queue name, decoded from BullMQ's "<prefix>:<base64 queue>[:w:<name>]" client names. */
+  private async workerCounts(connectionId: string): Promise<Map<string, number> | null> {
+    const list = await this.clientList(connectionId)
+    if (list === null) return null
+    const head = `${this.prefix(connectionId)}:`
+    const counts = new Map<string, number>()
+    for (const line of list.split('\n')) {
+      const name = parseClientLine(line).name
+      if (!name?.startsWith(head)) continue
+      const rest = name.slice(head.length)
+      const sep = rest.indexOf(':')
+      const encoded = sep === -1 ? rest : rest.slice(0, sep)
+      // Queue clients and QueueEvents use other suffixes; only bare names and ":w:" are workers.
+      if (sep !== -1 && !rest.startsWith(':w:', sep)) continue
+      const queue = Buffer.from(encoded, 'base64').toString()
+      counts.set(queue, (counts.get(queue) ?? 0) + 1)
+    }
+    return counts
+  }
+
+  /**
+   * Groups the newest failed jobs by the first line of their reason, inside Redis.
+   * Only the signatures, counts and one job id per group reach this process.
+   */
+  async errorGroups(connectionId: string, queue: string): Promise<QueueErrorsResponse> {
+    const redis = scripts(await this.pool.get(connectionId))
+    const base = this.queueKey(connectionId, queue)
+    const row = (await redis.bsErrors(`${base}failed`, base, LIMITS.errorSample)) as Array<string | number>
+    const groups: ErrorGroup[] = []
+    for (let i = 1; i < row.length; i += 3) {
+      groups.push({ signature: String(row[i]), count: Number(row[i + 1]), latestJobId: String(row[i + 2]) })
+    }
+    groups.sort((a, b) => b.count - a.count)
+    return { groups: groups.slice(0, 10), sampled: Number(row[0]) }
+  }
+
+  async workers(connectionId: string, queue: string): Promise<WorkerInfo[]> {
+    const base = `${this.prefix(connectionId)}:${Buffer.from(queue).toString('base64')}`
+    const list = (await this.clientList(connectionId)) ?? ''
+    const workers: WorkerInfo[] = []
+    for (const line of list.split('\n')) {
+      const fields = parseClientLine(line)
+      const name = fields.name
+      if (name && (name === base || name.startsWith(`${base}:w:`))) {
+        workers.push({
+          name: name === base ? '' : name.slice(base.length + 3),
+          addr: fields.addr ?? '',
+          age: Number(fields.age) || 0,
+          idle: Number(fields.idle) || 0,
+        })
+      }
+    }
+    return workers
+  }
+
+  async queueDetail(connectionId: string, queue: string): Promise<QueueDetail> {
+    const redis = await this.pool.get(connectionId)
+    const base = this.queueKey(connectionId, queue)
+    const [[summary], [metrics], schedulerCount, workerList, canListClients, exists] = await Promise.all([
+      this.summaries(connectionId, [queue]),
+      this.metrics(connectionId, [queue], true, true),
+      redis.zcard(`${base}repeat`),
+      this.workers(connectionId, queue),
+      this.clientList(connectionId).then((list) => list !== null),
+      redis.exists(`${base}meta`),
+    ])
+    if (!exists) throw new NotFoundError(`Queue not found: ${queue}`)
+    const withStats = {
+      ...summary,
+      workers: canListClients ? workerList.length : null,
+      recent: metrics?.recent ?? null,
+      day: metrics?.day ?? null,
+    }
+    return { ...withStats, health: healthOf(withStats), spark: metrics?.spark, workerList, schedulerCount }
+  }
+
+  private async summarize(
+    redis: Redis,
+    base: string,
+    ids: string[],
+    state: JobState | ((id: string) => JobState)
+  ): Promise<JobSummary[]> {
+    if (ids.length === 0) return []
+    const rows = (await scripts(redis).bsSummaries(base, LIMITS.maxReasonChars, ...ids)) as string[][]
+    const jobs: JobSummary[] = []
+    for (const row of rows) {
+      if (row.length < 12) continue // job hash removed between the range read and this call
+      const [id, name, timestamp, processedOn, finishedOn, atm, delay, priority, progress, reason, dataBytes, attempts] = row
+      jobs.push({
+        id,
+        name,
+        state: typeof state === 'function' ? state(id) : state,
+        timestamp: Number(timestamp),
+        processedOn: processedOn ? Number(processedOn) : undefined,
+        finishedOn: finishedOn ? Number(finishedOn) : undefined,
+        attemptsMade: Number(atm),
+        maxAttempts: attempts ? Number(attempts) : undefined,
+        delay: Number(delay),
+        priority: Number(priority),
+        progress: progress || undefined,
+        failedReason: reason || undefined,
+        dataBytes: Number(dataBytes),
+      })
+    }
+    return jobs
+  }
+
+  private async rangeIds(redis: Redis, base: string, state: JobState, start: number, end: number) {
+    const key = base + STATE_KEY[state]
+    if (LIST_STATES.has(state)) {
+      const [ids, total] = await Promise.all([redis.lrange(key, start, end), redis.llen(key)])
+      return { ids: ids.filter((id) => !id.startsWith('0:')), total }
+    }
+    const [ids, total] = await Promise.all([
+      NEWEST_FIRST.has(state) ? redis.zrevrange(key, start, end) : redis.zrange(key, start, end),
+      redis.zcard(key),
+    ])
+    return { ids, total }
+  }
+
+  async listJobs(
+    connectionId: string,
+    queue: string,
+    state: JobState,
+    start: number,
+    pageSize: number
+  ): Promise<JobListResponse> {
+    const redis = await this.pool.get(connectionId)
+    const base = this.queueKey(connectionId, queue)
+    const size = clamp(pageSize, 1, LIMITS.maxPageSize)
+    const from = Math.max(0, start)
+    const { ids, total } = await this.rangeIds(redis, base, state, from, from + size - 1)
+    return { jobs: await this.summarize(redis, base, ids, state), total, start: from, pageSize: size, sort: null }
+  }
+
+  private async stateTotals(redis: Redis, base: string, states: readonly JobState[]): Promise<number[]> {
+    const pipeline = redis.pipeline()
+    for (const state of states) {
+      if (LIST_STATES.has(state)) pipeline.llen(base + STATE_KEY[state])
+      else pipeline.zcard(base + STATE_KEY[state])
+    }
+    return ((await pipeline.exec()) ?? []).map(([, n]) => Number(n) || 0)
+  }
+
+  /**
+   * Name/id/data search across one or more states, scanned in chunks inside Redis. Returns as
+   * soon as a page of matches is found or LIMITS.searchMaxScanPerRequest ids were checked; the
+   * caller continues from nextCursor, an offset into the states laid end to end.
+   * Durabull loads every job in every state into memory instead.
+   */
+  async searchJobs(
+    connectionId: string,
+    queue: string,
+    stateOrStates: JobState | readonly JobState[],
+    query: { name?: string; data?: string },
+    cursor: number,
+    pageSize: number
+  ): Promise<JobSearchResponse> {
+    const states: readonly JobState[] = typeof stateOrStates === 'string' ? [stateOrStates] : stateOrStates
+    const redis = await this.pool.get(connectionId)
+    const base = this.queueKey(connectionId, queue)
+    const size = clamp(pageSize, 1, LIMITS.maxPageSize)
+    const name = (query.name ?? '').toLowerCase()
+    const data = query.data ?? ''
+    const totals = await this.stateTotals(redis, base, states)
+    const total = totals.reduce((a, b) => a + b, 0)
+    const matches: Array<{ id: string; state: JobState }> = []
+    let offset = Math.max(0, cursor)
+    let scanned = 0
+    while (matches.length < size && scanned < LIMITS.searchMaxScanPerRequest && offset < total) {
+      let acc = 0
+      let si = 0
+      while (si < states.length && offset >= acc + totals[si]) acc += totals[si++]
+      if (si >= states.length) break
+      const local = offset - acc
+      const n = Math.min(LIMITS.searchChunk, totals[si] - local)
+      const { ids } = await this.rangeIds(redis, base, states[si], local, local + n - 1)
+      const found = ids.length ? await scripts(redis).bsFilter(base, name, data, ...ids) : []
+      let consumed = n
+      for (const id of found) {
+        matches.push({ id, state: states[si] })
+        if (matches.length >= size) {
+          // Resume right after the last match taken.
+          consumed = ids.indexOf(id) + 1
+          break
+        }
+      }
+      offset += consumed
+      scanned += consumed
+    }
+    const stateOf = new Map(matches.map((m) => [m.id, m.state]))
+    return {
+      jobs: await this.summarize(redis, base, matches.map((m) => m.id), (id) => stateOf.get(id)!),
+      nextCursor: offset >= total ? null : offset,
+      scanned,
+      total,
+    }
+  }
+
+  /** One page of the states laid end to end, each in Redis order. Reads only the page. */
+  private async concatenatedPage(redis: Redis, base: string, states: readonly JobState[], from: number, size: number) {
+    const totals = await this.stateTotals(redis, base, states)
+    const rows: Array<{ id: string; state: JobState }> = []
+    let acc = 0
+    let pos = from
+    for (let i = 0; i < states.length && rows.length < size; i++) {
+      if (pos < acc + totals[i]) {
+        const local = pos - acc
+        const take = Math.min(size - rows.length, totals[i] - local)
+        const { ids } = await this.rangeIds(redis, base, states[i], local, local + take - 1)
+        for (const id of ids) rows.push({ id, state: states[i] })
+        pos += take
+      }
+      acc += totals[i]
+    }
+    return { rows, total: totals.reduce((a, b) => a + b, 0) }
+  }
+
+  /**
+   * The queue page's jobs: one tab (a set of states), optionally filtered and sorted.
+   * - Unsorted pages read only the requested range from Redis.
+   * - Sorts run inside Redis (SORT_JOBS) and send back one page of ids, for tabs of up to
+   *   LIMITS.maxSortJobs jobs; larger tabs fall back to Redis order and say so in sortNote.
+   * - Filters without a sort, or on tabs too large to sort, scan in chunks (nextCursor).
+   */
+  async jobs(
+    connectionId: string,
+    queue: string,
+    opts: { tab: JobTab; sort?: JobSort; dir: SortDir; start: number; pageSize: number; name?: string; data?: string; cursor?: number }
+  ): Promise<JobListResponse> {
+    const redis = await this.pool.get(connectionId)
+    const base = this.queueKey(connectionId, queue)
+    const states = JOB_TABS[opts.tab]
+    const size = clamp(opts.pageSize, 1, LIMITS.maxPageSize)
+    const from = Math.max(0, Math.floor(opts.start) || 0)
+    const name = (opts.name ?? '').toLowerCase()
+    const data = opts.data ?? ''
+    const filtering = !!(name || data)
+    let sortNote: string | undefined
+
+    if (opts.sort) {
+      const args: Array<string | number> = [SORT_FIELD[opts.sort], opts.dir, from, size, LIMITS.maxSortJobs, name, data]
+      for (const state of states) args.push(state, STATE_KEY[state], LIST_STATES.has(state) ? 'l' : 'z')
+      const row = (await scripts(redis).bsSort(base, ...args)) as Array<string | number>
+      if (Number(row[0]) !== -1) {
+        const stateOf = new Map<string, JobState>()
+        const ids: string[] = []
+        for (let i = 1; i < row.length; i += 2) {
+          ids.push(String(row[i]))
+          stateOf.set(String(row[i]), row[i + 1] as JobState)
+        }
+        return {
+          jobs: await this.summarize(redis, base, ids, (id) => stateOf.get(id)!),
+          total: Number(row[0]),
+          start: from,
+          pageSize: size,
+          sort: { by: opts.sort, dir: opts.dir },
+        }
+      }
+      sortNote = `Sorting works on up to ${LIMITS.maxSortJobs.toLocaleString('en-US')} jobs; this tab has ${Number(row[1]).toLocaleString('en-US')}, so it is shown in queue order.`
+    }
+
+    if (filtering) {
+      const res = await this.searchJobs(connectionId, queue, states, { name, data }, opts.cursor ?? 0, size)
+      return { jobs: res.jobs, total: res.total, start: opts.cursor ?? 0, pageSize: size, sort: null, sortNote, nextCursor: res.nextCursor, scanned: res.scanned }
+    }
+    const { rows, total } = await this.concatenatedPage(redis, base, states, from, size)
+    const stateOf = new Map(rows.map((r) => [r.id, r.state]))
+    return {
+      jobs: await this.summarize(redis, base, rows.map((r) => r.id), (id) => stateOf.get(id)!),
+      total,
+      start: from,
+      pageSize: size,
+      sort: null,
+      sortNote,
+    }
+  }
+
+  private async jobState(redis: Redis, base: string, id: string): Promise<JobState | 'unknown'> {
+    const pipeline = redis.pipeline()
+    for (const state of JOB_STATES) {
+      const key = base + STATE_KEY[state]
+      if (LIST_STATES.has(state)) pipeline.lpos(key, id)
+      else pipeline.zscore(key, id)
+    }
+    const results = (await pipeline.exec()) ?? []
+    const index = results.findIndex(([, value]) => value !== null && value !== undefined)
+    return index === -1 ? 'unknown' : JOB_STATES[index]
+  }
+
+  async jobDetail(connectionId: string, queue: string, id: string): Promise<JobDetail> {
+    const redis = await this.pool.get(connectionId)
+    const base = this.queueKey(connectionId, queue)
+    const [row, state] = await Promise.all([
+      scripts(redis).bsDetail(`${base}${id}`, `${base}${id}:logs`, LIMITS.maxFieldBytes) as Promise<Array<string | number>>,
+      this.jobState(redis, base, id),
+    ])
+    if (Number(row[0]) !== 1) throw new NotFoundError(`Job not found: ${id}`)
+    const field = (value: unknown, bytes: unknown): TextField => {
+      const v = String(value)
+      const b = Number(bytes)
+      return { value: v, bytes: b, truncated: b > Buffer.byteLength(v) }
+    }
+    const at = (i: number) => field(row[1 + i * 2], row[2 + i * 2])
+    const optional = (i: number) => (Number(row[2 + i * 2]) > 0 ? at(i) : undefined)
+    const [name, timestamp, processedOn, finishedOn, atm, , delay, priority, progress, parentKey] = row.slice(9, 19).map(String)
+    const traces: TextField[] = []
+    for (let i = 21; i < row.length; i += 2) traces.push(field(row[i], row[i + 1]))
+    const opts = at(1)
+    let maxAttempts: number | undefined
+    let backoff: string | undefined
+    if (!opts.truncated) {
+      try {
+        const o = JSON.parse(opts.value)
+        if (typeof o.attempts === 'number') maxAttempts = o.attempts
+        backoff = describeBackoff(o.backoff)
+      } catch {}
+    }
+    const parentParts = parentKey ? parentKey.split(':') : []
+    const parentId = parentParts.pop()
+    const parentQueue = parentParts.pop()
+    return {
+      id,
+      name,
+      state,
+      timestamp: Number(timestamp),
+      processedOn: processedOn ? Number(processedOn) : undefined,
+      finishedOn: finishedOn ? Number(finishedOn) : undefined,
+      attemptsMade: Number(atm) || 0,
+      maxAttempts,
+      backoff,
+      delay: Number(delay) || 0,
+      priority: Number(priority) || 0,
+      progress: progress || undefined,
+      data: at(0),
+      opts,
+      returnvalue: optional(2),
+      attempts: attemptsOf(state, Number(atm) || 0, traces, optional(3), Number(processedOn) || undefined, Number(finishedOn) || undefined),
+      parent: parentId && parentQueue ? { queue: parentQueue, id: parentId } : undefined,
+      logCount: Number(row[19]),
+    }
+  }
+
+  async jobLogs(connectionId: string, queue: string, id: string, start: number, size: number): Promise<JobLogsResponse> {
+    const redis = await this.pool.get(connectionId)
+    const key = `${this.queueKey(connectionId, queue)}${id}:logs`
+    const count = clamp(size, 1, LIMITS.maxLogPage)
+    const from = Math.max(0, start)
+    const [logs, total] = await Promise.all([redis.lrange(key, from, from + count - 1), redis.llen(key)])
+    return { logs: logs.map((line) => (line.length > 4096 ? `${line.slice(0, 4096)}…` : line)), total, start: from }
+  }
+
+  async schedulers(connectionId: string, queue: string): Promise<SchedulerInfo[]> {
+    const redis = await this.pool.get(connectionId)
+    const base = this.queueKey(connectionId, queue)
+    const entries = await redis.zrange(`${base}repeat`, 0, LIMITS.maxPageSize - 1, 'WITHSCORES')
+    const pipeline = redis.pipeline()
+    for (let i = 0; i < entries.length; i += 2) {
+      pipeline.hmget(`${base}repeat:${entries[i]}`, 'name', 'pattern', 'every', 'tz', 'ic')
+    }
+    const rows = (await pipeline.exec()) ?? []
+    return rows.map(([, value], i) => {
+      const [name, pattern, every, tz, ic] = (value as Array<string | null>) ?? []
+      return {
+        key: entries[i * 2],
+        name: name ?? entries[i * 2],
+        pattern: pattern ?? undefined,
+        every: every ? Number(every) : undefined,
+        tz: tz ?? undefined,
+        next: Number(entries[i * 2 + 1]) || undefined,
+        iterationCount: ic ? Number(ic) : undefined,
+      }
+    })
+  }
+
+  /**
+   * Writes go through BullMQ's own scripts for correctness. The Queue object borrows the
+   * shared client (BullMQ does not close a client it was handed) and is dropped afterwards,
+   * so writes never leave a cached Queue, socket, or listener behind.
+   */
+  async mutate<T>(connectionId: string, queue: string, action: (q: Queue) => Promise<T>): Promise<T> {
+    const redis = await this.pool.get(connectionId)
+    const q = new Queue(queue, { connection: redis, prefix: this.prefix(connectionId), skipVersionCheck: true })
+    q.on('error', () => {})
+    try {
+      return await action(q)
+    } finally {
+      await q.close().catch(() => {})
+      this.counts.invalidate(connectionId)
+    }
+  }
+
+  forgetQueues(connectionId: string) {
+    this.queueNames.invalidate(connectionId)
+    this.counts.invalidate(connectionId)
+  }
+}
+
+/**
+ * Rebuilds a job's attempts from what BullMQ stores: attemptsMade (which also counts the
+ * successful run), one stack trace per failed attempt (oldest dropped past stackTraceLimit, so
+ * traces align with the newest failures), and timestamps for the latest attempt only.
+ */
+function attemptsOf(
+  state: JobState | 'unknown',
+  attemptsMade: number,
+  traces: TextField[],
+  reason: TextField | undefined,
+  processedOn: number | undefined,
+  finishedOn: number | undefined
+): JobAttempt[] {
+  const failed = state === 'completed' ? Math.max(0, attemptsMade - 1) : attemptsMade
+  const attempts: JobAttempt[] = []
+  for (let n = 1; n <= failed; n++) {
+    const latest = n === failed && state === 'failed'
+    attempts.push({
+      n,
+      outcome: 'failed',
+      trace: traces[traces.length - (failed - n) - 1],
+      reason: latest ? reason : undefined,
+      startedAt: latest ? processedOn : undefined,
+      finishedAt: latest ? finishedOn : undefined,
+    })
+  }
+  const next = failed + 1
+  if (state === 'completed') attempts.push({ n: next, outcome: 'completed', startedAt: processedOn, finishedAt: finishedOn })
+  else if (state === 'active') attempts.push({ n: next, outcome: 'active', startedAt: processedOn })
+  else if (state !== 'failed' && state !== 'unknown') attempts.push({ n: next, outcome: 'pending' })
+  return attempts
+}
+
+function describeBackoff(b: unknown): string | undefined {
+  const secs = (ms: number) => (ms % 1000 === 0 ? `${ms / 1000} s` : `${ms} ms`)
+  if (typeof b === 'number' && b > 0) return `fixed backoff, ${secs(b)}`
+  if (b && typeof b === 'object') {
+    const { type, delay } = b as { type?: string; delay?: number }
+    if (!type) return undefined
+    if (typeof delay !== 'number') return `${type} backoff`
+    return type === 'exponential' ? `exponential backoff, ${secs(delay)} base` : `${type} backoff, ${secs(delay)}`
+  }
+  return undefined
+}
+
+/** Connection-wide figures for the stat strip, summed over every queue. */
+function overallOf(all: QueueSummary[]): QueueListResponse['overall'] {
+  let workers: number | null = 0
+  let queuesWithoutWorkers = 0
+  let attention = 0
+  let throughput: { completed: number[]; failed: number[] } | null = null
+  for (const q of all) {
+    if (q.workers === null) workers = null
+    else if (workers !== null) workers += q.workers
+    if (q.health.label.startsWith('No workers')) queuesWithoutWorkers++
+    if (q.health.tone === 'danger' || q.health.tone === 'warning') attention++
+    if (q.spark) {
+      throughput ??= { completed: Array(q.spark.completed.length).fill(0), failed: Array(q.spark.failed.length).fill(0) }
+      q.spark.completed.forEach((n, i) => (throughput!.completed[i] += n))
+      q.spark.failed.forEach((n, i) => (throughput!.failed[i] += n))
+    }
+  }
+  return { workers, queuesWithoutWorkers, throughput, attention }
+}
+
+const HEALTH_RANK: Record<HealthTone, number> = { danger: 0, warning: 1, paused: 2, success: 3 }
+
+const SORT_FIELD: Record<JobSort, string> = {
+  id: 'id',
+  name: 'name',
+  state: 'state',
+  added: 'timestamp',
+  finished: 'finishedOn',
+  duration: 'duration',
+  attempts: 'atm',
+  priority: 'priority',
+}
+
+const QUEUE_SORT_VALUE: Record<QueueSort, (q: QueueSummary) => number | string | null> = {
+  name: (q) => q.name,
+  health: (q) => HEALTH_RANK[q.health.tone],
+  waiting: (q) => q.counts.waiting + q.counts.prioritized,
+  active: (q) => q.counts.active,
+  completed: (q) => q.day?.completed ?? null,
+  failed: (q) => q.counts.failed,
+  workers: (q) => q.workers,
+  throughput: (q) => (q.recent ? q.recent.completed + q.recent.failed : null),
+}
+
+/**
+ * Sorts queues by one column. Unknown values (no worker metrics, CLIENT LIST refused) go last
+ * in both directions. Ties under health fall back to most failures, then most waiting; all
+ * other ties to the name.
+ */
+export function sortQueues(queues: QueueSummary[], sort: QueueSort, dir: SortDir): QueueSummary[] {
+  const value = QUEUE_SORT_VALUE[sort]
+  const sign = dir === 'desc' ? -1 : 1
+  return [...queues].sort((a, b) => {
+    const x = value(a)
+    const y = value(b)
+    if (x === null || y === null) {
+      if (x !== y) return x === null ? 1 : -1
+    } else if (x !== y) {
+      return sign * (typeof x === 'string' ? x.localeCompare(String(y)) : x - (y as number))
+    }
+    if (sort === 'health') {
+      const tie =
+        (b.recent?.failed ?? b.counts.failed) - (a.recent?.failed ?? a.counts.failed) || b.counts.waiting - a.counts.waiting
+      if (tie) return tie
+    }
+    return a.name.localeCompare(b.name)
+  })
+}
+
+/**
+ * Health rules, worst first:
+ * - no workers while jobs wait (only when CLIENT LIST works, so we know);
+ * - a failure spike: 50+ failures in 30 minutes, or 10+ that are over 20% of finished jobs;
+ * - any failures in 30 minutes (or, with worker metrics off, any failed jobs kept in Redis).
+ * A paused queue is reported as paused instead of warnings, since it is not processing by choice.
+ */
+export function healthOf(q: Omit<QueueSummary, 'health' | 'spark' | 'day'>): QueueHealth {
+  const backlog = q.counts.waiting + q.counts.prioritized
+  if (q.workers === 0 && backlog > 0 && !q.isPaused) {
+    return { tone: 'danger', label: `No workers, ${backlog.toLocaleString('en-US')} waiting` }
+  }
+  if (q.recent) {
+    const { failed, completed } = q.recent
+    const n = failed.toLocaleString('en-US')
+    if (failed >= 50 || (failed >= 10 && failed / (failed + completed) > 0.2)) {
+      return { tone: 'danger', label: `Failure spike, ${n} failed in 30 min` }
+    }
+    if (q.isPaused) return { tone: 'paused', label: 'Paused' }
+    if (failed > 0) return { tone: 'warning', label: `${n} failed in 30 min` }
+    return { tone: 'success', label: 'Healthy' }
+  }
+  if (q.isPaused) return { tone: 'paused', label: 'Paused' }
+  if (q.counts.failed > 0) return { tone: 'warning', label: `${q.counts.failed.toLocaleString('en-US')} failed jobs kept` }
+  return { tone: 'success', label: 'Healthy' }
+}
+
+function emptyCounts(): JobCounts {
+  return Object.fromEntries(JOB_STATES.map((s) => [s, 0])) as JobCounts
+}
+
+function clamp(n: number, min: number, max: number) {
+  return Math.min(max, Math.max(min, Number.isFinite(n) ? Math.floor(n) : min))
+}
+
+function parseClientLine(line: string): Record<string, string> {
+  const fields: Record<string, string> = {}
+  for (const part of line.split(' ')) {
+    const eq = part.indexOf('=')
+    if (eq > 0) fields[part.slice(0, eq)] = part.slice(eq + 1)
+  }
+  return fields
+}

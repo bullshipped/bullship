@@ -2,6 +2,7 @@ import { Check, ChevronDown, ChevronRight, Database, Layers, Moon, Plus, Search,
 import { useEffect, useRef, useState } from 'react'
 import type { ConnectionInfo, ConnectionsResponse, QueueListResponse, QueueSummary } from '@bullship/shared'
 import { formatCount, usePolled } from './api.ts'
+import { useDenied, UserMenu } from './auth.tsx'
 import { CommandPalette } from './CommandPalette.tsx'
 import { AddConnectionDialog, AddConnectionForm, ManageConnectionsDialog } from './ConnectionDialogs.tsx'
 import { verdictOf } from '@bullship/shared'
@@ -24,6 +25,7 @@ export function App() {
   const known = !connections || connections.some((c) => c.id === route.conn)
   const conn = (known ? route.conn : undefined) ?? connections?.[0]?.id
   const current = connections?.find((c) => c.id === conn)
+  const notAdmin = useDenied('admin')
   const [dialog, setDialog] = useState<'add' | 'manage'>()
   const editable = connectionList?.editable ?? false
 
@@ -32,6 +34,7 @@ export function App() {
     return (
       <Onboarding
         editable={editable}
+        notAdmin={!!notAdmin}
         onAdded={(c) => {
           reload()
           location.hash = homeHref(c.id)
@@ -56,7 +59,9 @@ export function App() {
             locked={
               current?.source === 'env'
                 ? 'This connection comes from environment variables, so its grouping does too: set BULLSHIP_REDIS_URL_<NAME>_GROUP_SEP and _GROUP_DEPTH (BULLSHIP_GROUP_SEP for REDIS_URL).'
-                : connectionList && !connectionList.editable
+                : notAdmin
+                  ? 'Only admins can change grouping.'
+                  : connectionList && !connectionList.editable
                   ? 'Connections are locked to environment variables (BULLSHIP_CONNECTIONS_EDITABLE=false).'
                   : undefined
             }
@@ -94,7 +99,7 @@ export function App() {
   )
 }
 
-function Onboarding({ editable, onAdded }: { editable: boolean; onAdded: (c: ConnectionInfo) => void }) {
+function Onboarding({ editable, notAdmin, onAdded }: { editable: boolean; notAdmin: boolean; onAdded: (c: ConnectionInfo) => void }) {
   return (
     <div className="onboarding">
       <div className="onboarding-card">
@@ -106,9 +111,11 @@ function Onboarding({ editable, onAdded }: { editable: boolean; onAdded: (c: Con
         <p className="muted">Bullship shows the BullMQ queues in a Redis. Point it at the one your apps use; you can add more later.</p>
         {editable ? (
           <AddConnectionForm onAdded={onAdded} submitLabel="Connect" />
+        ) : notAdmin ? (
+          <p className="muted">No connections yet. Ask a Bullship admin to add one.</p>
         ) : (
           <p className="muted">
-            Ask an admin to add one, or set <code>REDIS_URL</code> or <code>BULLSHIP_REDIS_URL_&lt;NAME&gt;</code> and restart Bullship.
+            Set <code>REDIS_URL</code> or <code>BULLSHIP_REDIS_URL_&lt;NAME&gt;</code> and restart Bullship.
           </p>
         )}
       </div>
@@ -196,6 +203,7 @@ function Sidebar({ conn, current, connections, route, editable, openDialog }: { 
         </div>
       )}
       <footer className="side-foot">
+        <UserMenu />
         {conn && (
           <a
             className="icon-btn tip"

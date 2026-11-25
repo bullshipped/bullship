@@ -18,8 +18,12 @@ and options side by side.
 
 ## Run it
 
-Bullship needs one thing: the URL of the Redis your BullMQ apps use. It keeps no database;
-the only state it writes is the connections you add in the app, in one small file.
+Bullship needs one thing: the URL of the Redis your BullMQ apps use. Everything it writes
+(accounts, and the connections you add in the app) goes in one data directory, as an SQLite
+file built into Node and a few small files, so there is no database to run.
+
+The first time you open Bullship it asks you to create the admin account. After that, admins
+add people in Settings › Users.
 
 With Docker, from a clone of this repository:
 
@@ -51,7 +55,7 @@ docker run -p 3200:3200 -e REDIS_URL=redis://your-redis:6379 bullship
 The image is Node plus one bundled server file and the UI, with no `node_modules`; it runs as a
 non-root user and has a health check on `/api/health`.
 
-With Node 22.18+ and pnpm (`npm install -g pnpm`), without Docker:
+With Node 24+ and pnpm (`npm install -g pnpm`), without Docker:
 
 ```sh
 pnpm install && pnpm build
@@ -75,9 +79,12 @@ All settings are environment variables:
 | `BULLSHIP_REDIS_URL_<NAME>_PREFIX` | `bull` | BullMQ key prefix for that connection |
 | `BULLSHIP_REDIS_URL_<NAME>_GROUP_SEP` | `.` | How the Queues page groups that connection's queues: `.` `:` `-` `_` `/`, or `off` (`BULLSHIP_GROUP_SEP` for `REDIS_URL`) |
 | `BULLSHIP_REDIS_URL_<NAME>_GROUP_DEPTH` | `1` | Group by the first 1 or 2 parts of the name (`BULLSHIP_GROUP_DEPTH` for `REDIS_URL`) |
-| `BULLSHIP_DATA_DIR` | `~/.bullship` (`/data` in the image) | Where connections added in the app are saved |
+| `BULLSHIP_DATA_DIR` | `~/.bullship` (`/data` in the image) | Where accounts and connections added in the app are saved |
 | `BULLSHIP_SECRET_KEY` | | Encrypts the saved connection URLs |
 | `BULLSHIP_CONNECTIONS_EDITABLE` | `true` | `false` stops the app from adding or removing connections |
+| `BULLSHIP_AUTH` | `true` | `false` turns sign-in off: everyone who can open Bullship is an admin |
+| `BULLSHIP_AUTH_SECRET` | generated | Signs sessions; when unset, a random one is saved as `auth-secret` in the data directory |
+| `BULLSHIP_URL` | from each request | The address people open, such as `https://bullship.example.com`; an `https` URL makes session cookies `Secure` |
 | `PORT` | `3200` | |
 | `HOST` | `0.0.0.0` | |
 
@@ -90,19 +97,43 @@ BULLSHIP_REDIS_URL_STAGING=redis://… pnpm start
 
 ### Security
 
-Connections can also be added through the API (`POST /api/connections`, and `DELETE
-/api/connections/<id>` for saved ones); they are checked against Redis and saved to
-`connections.json` in the data directory. The file is readable only by Bullship's user (0600,
-directory 0700), and the API never returns a URL, only `host:port`. Set `BULLSHIP_SECRET_KEY`
-to encrypt the saved URLs (AES-256-GCM, key derived with scrypt); keep the key outside the data
-directory, for example in a secret manager. Bullship has no login yet, so anyone who can open it
-can add a connection, which makes the server connect to the host they name. Until auth arrives,
-keep Bullship on a private network, or set `BULLSHIP_CONNECTIONS_EDITABLE=false` and configure
-connections with environment variables only.
+Everyone signs in, with an email and password. The first account made on a new instance is the
+admin; nobody can sign themselves up after that, and admins add people in Settings › Users,
+setting a first password that they pass on themselves (Bullship sends no email). Each person
+has one of three roles, the same on every connection:
+
+| Role | Can |
+| --- | --- |
+| Viewer | See queues, jobs, logs and settings |
+| Operator | Also retry, promote and remove jobs, pause and resume queues, and run bulk actions |
+| Admin | Also add and remove connections, change settings, and manage users |
+
+The server checks the role on every request: reads need a viewer, any other request to a queue
+needs an operator, and connections, settings and users need an admin. Actions a role cannot
+take stay visible in the app, disabled, with the role they need. Bullship always keeps one admin:
+the last one cannot be demoted or removed. Sign-in is rate limited, and sessions are cookies
+that last 7 days. Accounts and sessions are in `auth.db` in the data directory (SQLite through
+Node's built-in `node:sqlite`, with Better Auth), and passwords are stored as scrypt hashes.
+
+Until the admin account exists, anyone who opens Bullship can create it, so create it right
+after the first start, before exposing Bullship beyond your network. If Bullship sits behind a
+proxy that already signs people in, set `BULLSHIP_AUTH=false` to turn sign-in off; everyone is
+then an admin, so keep it on a private network.
+
+Connections can also be added through the API by an admin (`POST /api/connections`, and
+`DELETE /api/connections/<id>` for saved ones); they are checked against Redis and saved to
+`connections.json` in the data directory. The data directory is readable only by Bullship's user
+(0700; `connections.json` and `auth-secret` are 0600), and the API never returns a URL, only
+`host:port`.
+Set `BULLSHIP_SECRET_KEY` to encrypt the saved URLs (AES-256-GCM, key derived with scrypt); keep
+the key outside the data directory, for example in a secret manager. Adding a connection makes
+the server connect to the host the admin names; to rule that out, set
+`BULLSHIP_CONNECTIONS_EDITABLE=false` and configure connections with environment variables only.
 
 Development: `pnpm dev` (API with reload on :3200, Vite on :5173). `pnpm workload` runs a demo
 workload with a failing queue and a queue without workers; `pnpm test` runs the integration
-tests against `REDIS_URL`.
+tests against `REDIS_URL`. In development, the first visit to http://localhost:5173 asks for the
+admin account too; accounts are kept in `~/.bullship` unless `BULLSHIP_DATA_DIR` says otherwise.
 
 Throughput sparklines and health use BullMQ's worker metrics; enable them on your workers with
 `metrics: { maxDataPoints: MetricsTime.ONE_WEEK }`. Without metrics, health falls back to the
@@ -155,6 +186,23 @@ under load: Durabull's memory grows with Redis size and with concurrent users; B
 not. In a 40-round soak of the same traffic plus two unreachable Redis hosts polled every round,
 Bullship's heap stayed between 26 and 84 MB with no upward trend, RSS leveled off at 208 MB,
 and it never held more than one Redis connection.
+
+Signing in costs a little memory. The same benchmark, run on Bullship with sign-in off and on
+(the bench signs in as an admin and sends its session with every request), twice:
+
+| Measure | Sign-in off | Sign-in on |
+| --- | ---: | ---: |
+| Start until ready (ms) | 109–112 | 198–246 |
+| Idle RSS after start (MB) | 74–75 | 88 |
+| Queue list: peak RSS (MB) | 119–120 | 127–128 |
+| Queue list: median page time (ms) | 1–2 | 2 |
+| Failed jobs page: median time (ms) | 3–4 | 4 |
+| 5 concurrent searches: peak RSS (MB) | 121–123 | 131 |
+| RSS after load, 5 s idle (MB) | 122–123 | 131 |
+
+Sign-in off measured the same as before sign-in existed (Better Auth is only loaded when sign-in
+is on). The Bullship column in the table above was measured before sign-in existed, so with the
+default (sign-in on) add about 13 MB idle and 8 MB under load.
 
 Job sorting runs inside Redis and returns one page of ids, for tabs of up to 10,000 jobs; larger
 tabs are shown in queue order and say so. Job filters (name, time, priority, attempts, duration,

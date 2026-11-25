@@ -16,6 +16,7 @@ import { Dot, SortHeader } from './components.tsx'
 import { FilterChips, FilterPopover } from './JobFilters.tsx'
 import { activeFields, filterBody, filterQuery, formatMs, hhmm, readFilters, type FilterField } from './jobFilters.ts'
 import { go, homeHref, isTyping, jobHref } from './router.ts'
+import { useDenied } from './auth.tsx'
 
 type Params = Record<string, string | number | undefined | null>
 type Ask = (o: { title: string; body: ReactNode; confirmLabel: string; typeToConfirm?: string; danger?: boolean }) => Promise<boolean>
@@ -115,6 +116,8 @@ export function JobsTab(props: {
   const [cursor, setCursor] = useState(0)
   const [popover, setPopover] = useState<{ field: FilterField | null } | null>(null)
   const [busy, setBusy] = useState(false)
+  // Viewers see the actions disabled, with the role they need.
+  const denied = useDenied('operator')
   const [searchInput, setSearchInput] = useState(q)
   const tableRef = useRef<HTMLTableElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
@@ -340,23 +343,23 @@ export function JobsTab(props: {
     }).then((ok) => void (ok && (filtered ? onMatching('remove', 'Deleted') : onState(action, state, 'Deleted'))))
   const bulkButtons: ReactNode = n === 0 ? null : tab === 'failed' ? (
     <>
-      <button type="button" disabled={busy} onClick={retry}>
+      <button type="button" disabled={busy || !!denied} title={denied || undefined} onClick={retry}>
         Retry {nText}
       </button>
-      <button type="button" className="danger-ghost" disabled={busy} onClick={() => destroy(`${nText} failed jobs`, 'clean', 'failed', `Delete ${nText}`)}>
+      <button type="button" className="danger-ghost" disabled={busy || !!denied} title={denied || undefined} onClick={() => destroy(`${nText} failed jobs`, 'clean', 'failed', `Delete ${nText}`)}>
         Delete {nText}…
       </button>
     </>
   ) : tab === 'delayed' ? (
-    <button type="button" disabled={busy} onClick={promote}>
+    <button type="button" disabled={busy || !!denied} title={denied || undefined} onClick={promote}>
       Promote {nText}
     </button>
   ) : tab === 'waiting' ? (
-    <button type="button" className="danger-ghost" disabled={busy} onClick={() => destroy(filtered ? `${nText} waiting jobs` : `the ${nText} waiting jobs`, 'drain', 'waiting', filtered ? `Delete ${nText}` : `Drain ${nText}`)}>
+    <button type="button" className="danger-ghost" disabled={busy || !!denied} title={denied || undefined} onClick={() => destroy(filtered ? `${nText} waiting jobs` : `the ${nText} waiting jobs`, 'drain', 'waiting', filtered ? `Delete ${nText}` : `Drain ${nText}`)}>
       {filtered ? `Delete ${nText}…` : `Drain ${nText}…`}
     </button>
   ) : tab === 'completed' ? (
-    <button type="button" className="danger-ghost" disabled={busy} onClick={() => destroy(`${nText} completed jobs`, 'clean', 'completed', filtered ? `Delete ${nText}` : 'Clean')}>
+    <button type="button" className="danger-ghost" disabled={busy || !!denied} title={denied || undefined} onClick={() => destroy(`${nText} completed jobs`, 'clean', 'completed', filtered ? `Delete ${nText}` : 'Clean')}>
       {filtered ? `Delete ${nText}…` : 'Clean…'}
     </button>
   ) : null
@@ -587,12 +590,12 @@ export function JobsTab(props: {
           </span>
           <span className="sel-div" aria-hidden="true" />
           {canRetry && (
-            <button type="button" className="ghost sm" disabled={busy} onClick={() => onSelected('retry', 'Retried')}>
+            <button type="button" className="ghost sm" disabled={busy || !!denied} title={denied || undefined} onClick={() => onSelected('retry', 'Retried')}>
               Retry
             </button>
           )}
           {canPromote && (
-            <button type="button" className="ghost sm" disabled={busy} onClick={() => onSelected('promote', 'Promoted')}>
+            <button type="button" className="ghost sm" disabled={busy || !!denied} title={denied || undefined} onClick={() => onSelected('promote', 'Promoted')}>
               Promote
             </button>
           )}
@@ -602,7 +605,7 @@ export function JobsTab(props: {
             <button
               type="button"
               className="ghost sm danger-text"
-              disabled={busy}
+              disabled={busy || !!denied} title={denied || undefined}
               onClick={() =>
                 ask({
                   title: `Remove ${formatCount(selected.size)} jobs?`,

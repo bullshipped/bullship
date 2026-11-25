@@ -12,6 +12,7 @@ import { usePins } from './pins.ts'
 import { QueueHealth } from './QueueHealth.tsx'
 import { SchedulersSection, WorkersSection } from './sections.tsx'
 import { go, homeHref, queueHref, withParams } from './router.ts'
+import { useDenied } from './auth.tsx'
 
 const enc = encodeURIComponent
 const VIEWS = ['jobs', 'errors', 'workers'] as const
@@ -64,6 +65,7 @@ export function QueuePage({ conn, connName, queue, params }: { conn: string; con
     }
   }
 
+  const denied = useDenied('operator')
   const actions = (
     <div className="actions">
       <button
@@ -77,12 +79,12 @@ export function QueuePage({ conn, connName, queue, params }: { conn: string; con
         <Pin size={15} aria-hidden="true" />
       </button>
       {failedCount > 0 && (
-        <Action variant="primary" busy={busy} onClick={retryFailed}>
+        <Action variant="primary" busy={busy} onClick={retryFailed} disabledReason={denied} quiet>
           <RotateCcw size={14} aria-hidden="true" />
           Retry {formatCount(failedCount)} failed
         </Action>
       )}
-      <Action busy={busy} onClick={togglePause}>
+      <Action busy={busy} onClick={togglePause} disabledReason={denied} quiet>
         {detail?.isPaused ? <Play size={14} aria-hidden="true" /> : <Pause size={14} aria-hidden="true" />}
         {detail?.isPaused ? 'Resume' : 'Pause'}
       </Action>

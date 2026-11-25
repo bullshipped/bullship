@@ -1,8 +1,10 @@
-// Settings. Only "Queue grouping" exists so far; other sections are added when they are built,
-// not shown as dead links. Grouping is saved per connection on the server.
+// Settings: queue grouping, saved per connection on the server, and Users for admins. Other
+// sections are added when they are built, not shown as dead links.
 import { useEffect, useState, type ReactNode } from 'react'
 import { assignGroups, GROUP_SEPS, groupKey, type GroupingSettings } from '@bullship/shared'
 import { api, formatCount, usePolled } from './api.ts'
+import { useMe } from './auth.tsx'
+import { UsersSection } from './UsersSection.tsx'
 import { Frame } from './components.tsx'
 import { homeHref, settingsHref } from './router.ts'
 
@@ -11,20 +13,26 @@ const SECTIONS = [{ id: 'grouping', label: 'Queue grouping' }]
 const CHIPS = 14
 
 export function SettingsPage({ conn, connName, section, locked }: { conn: string; connName: string; section: string; locked?: string }) {
-  const current = SECTIONS.find((s) => s.id === section) ?? SECTIONS[0]
+  const { auth, user } = useMe()
+  const sections = auth && user?.role === 'admin' ? [...SECTIONS, { id: 'users', label: 'Users' }] : SECTIONS
+  const current = sections.find((s) => s.id === section) ?? sections[0]
   return (
     <Frame crumbs={[<a key="c" href={homeHref(conn)}>{connName}</a>, <span key="s" className="here">Settings</span>]}>
       <div className="page settings">
         <h1>Settings</h1>
         <div className="settings-grid">
           <nav className="subnav" aria-label="Settings sections">
-            {SECTIONS.map((s) => (
+            {sections.map((s) => (
               <a key={s.id} href={settingsHref(conn, s.id)} aria-current={s.id === current.id ? 'page' : undefined}>
                 {s.label}
               </a>
             ))}
           </nav>
-          <GroupingSection conn={conn} connName={connName} locked={locked} />
+          {current.id === 'users' ? (
+            <UsersSection />
+          ) : (
+            <GroupingSection conn={conn} connName={connName} locked={locked} />
+          )}
         </div>
       </div>
     </Frame>

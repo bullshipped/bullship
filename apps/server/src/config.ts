@@ -22,6 +22,12 @@ export interface Config {
   secretKey?: string
   /** False locks connections to the environment: the app cannot add or remove any. */
   connectionsEditable: boolean
+  /** False turns sign-in off: everyone who can open Bullship is an admin. */
+  auth: boolean
+  /** Signs sessions; generated into the data dir when unset. */
+  authSecret?: string
+  /** The public URL, such as https://bullship.example.com; unset, it comes from each request. */
+  url?: string
 }
 
 const URL_VAR = /^BULLSHIP_REDIS_URL_([A-Z0-9_]+)$/
@@ -66,6 +72,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     dataDir: env.BULLSHIP_DATA_DIR || join(homedir(), '.bullship'),
     secretKey: env.BULLSHIP_SECRET_KEY || undefined,
     connectionsEditable: env.BULLSHIP_CONNECTIONS_EDITABLE !== 'false',
+    auth: env.BULLSHIP_AUTH !== 'false',
+    authSecret: env.BULLSHIP_AUTH_SECRET || undefined,
+    url: env.BULLSHIP_URL || undefined,
   }
 }
 

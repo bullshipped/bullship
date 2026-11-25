@@ -11,6 +11,7 @@ import { api, formatCount, usePolled } from './api.ts'
 import { Json, pretty } from './JobPage.tsx'
 import { hhmm } from './jobFilters.ts'
 import { go, isTyping, jobHref, queueHref } from './router.ts'
+import { useDenied } from './auth.tsx'
 
 type Ask = (o: { title: string; body: ReactNode; confirmLabel: string; typeToConfirm?: string; danger?: boolean }) => Promise<boolean>
 type List = 'open' | 'muted' | 'resolved'
@@ -84,6 +85,7 @@ export function ErrorsTab(props: { conn: string; queue: string; base: string; pa
   const [openRows, setOpenRows] = useState<Set<string>>(new Set())
   const [toast, setToast] = useState<{ text: string; undo: () => void }>()
   const [busy, setBusy] = useState(false)
+  const denied = useDenied('operator')
 
   useEffect(() => {
     if (!toast) return
@@ -149,7 +151,7 @@ export function ErrorsTab(props: { conn: string; queue: string; base: string; pa
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (isTyping(e) || e.metaKey || e.ctrlKey || e.altKey || document.querySelector('.overlay, .emenu')) return
-      if ((e.key === 'r' || e.key === 'R') && openRows.size === 1) {
+      if ((e.key === 'r' || e.key === 'R') && openRows.size === 1 && !denied) {
         const g = shown.find((x) => openRows.has(x.fp))
         if (!g) return
         e.preventDefault()
@@ -158,7 +160,7 @@ export function ErrorsTab(props: { conn: string; queue: string; base: string; pa
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [openRows, shown])
+  }, [openRows, shown, denied])
 
   const toggle = (fp: string) =>
     setOpenRows((s) => {
@@ -272,6 +274,7 @@ function ErrorRow(props: {
   onBulk: (action: 'retry' | 'remove') => void
 }) {
   const { g, data, open, conn, queue } = props
+  const denied = useDenied('operator')
   const hot = hotSlots(g, data)
   const n = formatCount(g.count)
   const names = g.names.map((x) => x.name)
@@ -281,7 +284,7 @@ function ErrorRow(props: {
       <a className="btn sm" href={viewHref}>
         View {n} jobs
       </a>
-      <button type="button" className="sm" disabled={props.busy} onClick={() => props.onBulk('retry')}>
+      <button type="button" className="sm" disabled={props.busy || !!denied} title={denied || undefined} onClick={() => props.onBulk('retry')}>
         <RotateCcw size={13} aria-hidden="true" />
         Retry {n}
       </button>
@@ -528,6 +531,7 @@ const Msg = ({ m }: { m: { text: string; count: number } }) => (
 function ErrorMenu(props: { g: ErrorTabGroup; conn: string; queue: string; onState: (action: 'resolve' | 'reopen' | 'mute' | 'unmute', mode?: MuteMode) => void; onDelete: () => void }) {
   const { g } = props
   const [open, setOpen] = useState(false)
+  const denied = useDenied('operator')
   const ref = useRef<HTMLDivElement>(null)
   useEffect(() => {
     if (!open) return
@@ -553,19 +557,19 @@ function ErrorMenu(props: { g: ErrorTabGroup; conn: string; queue: string; onSta
       {open && (
         <div className="menu emenu" role="menu">
           {g.status === 'resolved' ? (
-            <button type="button" role="menuitem" onClick={pick(() => props.onState('reopen'))}>
+            <button type="button" role="menuitem" disabled={!!denied} title={denied || undefined} onClick={pick(() => props.onState('reopen'))}>
               <RotateCcw size={14} aria-hidden="true" />
               Reopen
             </button>
           ) : (
-            <button type="button" role="menuitem" onClick={pick(() => props.onState('resolve'))}>
+            <button type="button" role="menuitem" disabled={!!denied} title={denied || undefined} onClick={pick(() => props.onState('resolve'))}>
               <Check size={14} aria-hidden="true" />
               Resolve
               <kbd>R</kbd>
             </button>
           )}
           {g.status === 'muted' ? (
-            <button type="button" role="menuitem" onClick={pick(() => props.onState('unmute'))}>
+            <button type="button" role="menuitem" disabled={!!denied} title={denied || undefined} onClick={pick(() => props.onState('unmute'))}>
               <Bell size={14} aria-hidden="true" />
               Unmute
             </button>
@@ -583,7 +587,7 @@ function ErrorMenu(props: { g: ErrorTabGroup; conn: string; queue: string; onSta
                   ['forever', 'Until I unmute'],
                 ] as const
               ).map(([mode, label]) => (
-                <button key={mode} type="button" role="menuitem" className="indent" onClick={pick(() => props.onState('mute', mode))}>
+                <button key={mode} type="button" role="menuitem" className="indent" disabled={!!denied} title={denied || undefined} onClick={pick(() => props.onState('mute', mode))}>
                   {label}
                 </button>
               ))}
@@ -604,7 +608,7 @@ function ErrorMenu(props: { g: ErrorTabGroup; conn: string; queue: string; onSta
             <span className="menu-aside">#{g.latest.id}</span>
           </button>
           <div className="sep" />
-          <button type="button" role="menuitem" className="danger-text" onClick={pick(props.onDelete)}>
+          <button type="button" role="menuitem" className="danger-text" disabled={!!denied} title={denied || undefined} onClick={pick(props.onDelete)}>
             <Trash2 size={14} aria-hidden="true" />
             Delete {formatCount(g.count)} failed jobs
           </button>

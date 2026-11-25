@@ -3,8 +3,9 @@
 //
 //   DURABULL_DIR=/path/to/durabull node bench/compare.ts [queues=300] [bigJobs=20000] [payloadKB=10]
 //
-// Needs redis-server and bun on PATH, a Durabull checkout with `bun install` done, and
-// `pnpm build` run first: Bullship runs as it ships, from apps/server/dist.
+// Needs redis-server on PATH and `pnpm build` run first: Bullship runs as it ships, from
+// apps/server/dist, once with sign-in off and once signed in as an admin. Durabull runs too when
+// DURABULL_DIR points at a checkout with `bun install` done (and bun is on PATH).
 // It starts its own Redis on BENCH_REDIS_PORT (default 6390) and wipes it.
 import { spawn, type ChildProcess } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -14,10 +15,11 @@ import { Redis } from 'ioredis'
 
 const [QUEUES = 300, BIG_JOBS = 20_000, PAYLOAD_KB = 10] = process.argv.slice(2).map(Number)
 const DURABULL_DIR = process.env.DURABULL_DIR
-if (!DURABULL_DIR || !existsSync(join(DURABULL_DIR, 'apps/api/src/index.ts'))) {
-  console.error('Set DURABULL_DIR to a Durabull checkout (git clone https://github.com/durabullhq/durabull && bun install).')
+if (DURABULL_DIR && !existsSync(join(DURABULL_DIR, 'apps/api/src/index.ts'))) {
+  console.error('DURABULL_DIR is not a Durabull checkout (git clone https://github.com/durabullhq/durabull && bun install).')
   process.exit(1)
 }
+if (!DURABULL_DIR) console.log('DURABULL_DIR is not set; measuring Bullship only.')
 const REDIS_PORT = Number(process.env.BENCH_REDIS_PORT) || 6390
 const REDIS_URL = `redis://127.0.0.1:${REDIS_PORT}`
 const BIG = 'big-queue'
@@ -90,6 +92,8 @@ async function seed(redis: Redis) {
 interface Server {
   name: string
   start(): Promise<ChildProcess>
+  /** Milliseconds from spawning the process until it answered. */
+  readyMs?: number
   base: string
   connectionId?: string
   queues(page: number): string[] // paths for one dashboard refresh of the queue list
@@ -98,21 +102,24 @@ interface Server {
   nextCursor?(body: unknown): number | null
 }
 
-async function waitFor(url: string, timeoutMs = 60_000) {
+async function waitFor(url: string, timeoutMs = 60_000, intervalMs = 250) {
   const until = Date.now() + timeoutMs
   while (Date.now() < until) {
     try {
       const res = await fetch(url)
       if (res.ok) return
     } catch {}
-    await sleep(250)
+    await sleep(intervalMs)
   }
   throw new Error(`Timed out waiting for ${url}`)
 }
 
+/** The session cookie of the signed-in benchmark user, sent with every request. */
+let cookie = ''
+
 async function get(url: string): Promise<{ bytes: number; ms: number; body: unknown; status: number }> {
   const t = performance.now()
-  const res = await fetch(url)
+  const res = await fetch(url, { headers: cookie ? { cookie } : {} })
   const text = await res.text()
   const ms = performance.now() - t
   let body: unknown = null
@@ -168,31 +175,49 @@ const durabull: Server = {
   },
 }
 
-const bullship: Server = {
-  name: 'Bullship',
-  base: 'http://127.0.0.1:3302/api',
-  async start() {
-    const child = spawn(process.execPath, ['--max-semi-space-size=1', 'dist/server.js'], {
-      cwd: join(import.meta.dirname, '../apps/server'),
-      stdio: ['ignore', 'ignore', 'inherit'],
-      env: { ...process.env, PORT: '3302', REDIS_URL, NODE_ENV: 'production' },
-    })
-    await waitFor(`${this.base}/connections`)
-    return child
-  },
-  queues(page) {
-    // Bullship's queue list already includes worker counts.
-    return [`${this.base}/c/default/queues?page=${page}&pageSize=50`]
-  },
-  jobsPage() {
-    return `${this.base}/c/default/queues/${BIG}/jobs?state=failed&start=0&pageSize=100`
-  },
-  search(cursor) {
-    return `${this.base}/c/default/queues/${BIG}/jobs?state=failed&name=no-such-job&cursor=${cursor}`
-  },
-  nextCursor(body) {
-    return (body as { nextCursor: number | null }).nextCursor
-  },
+/** Bullship as it ships. With sign-in on, the benchmark creates the admin account first and
+ * sends its session cookie with every request, so session checks are part of every number. */
+function bullshipServer(auth: boolean): Server {
+  return {
+    name: auth ? 'Bullship' : 'Bullship, sign-in off',
+    base: 'http://127.0.0.1:3302/api',
+    async start() {
+      const dataDir = mkdtempSync(join(tmpdir(), 'bullship-bench-'))
+      const t = performance.now()
+      const child = spawn(process.execPath, ['--max-semi-space-size=1', 'dist/server.js'], {
+        cwd: join(import.meta.dirname, '../apps/server'),
+        stdio: ['ignore', 'ignore', 'inherit'],
+        env: { ...process.env, PORT: '3302', REDIS_URL, NODE_ENV: 'production', BULLSHIP_DATA_DIR: dataDir, BULLSHIP_AUTH: String(auth) },
+      })
+      child.once('exit', () => rmSync(dataDir, { recursive: true, force: true }))
+      await waitFor(`${this.base}/health`, 60_000, 10)
+      this.readyMs = performance.now() - t
+      cookie = ''
+      if (auth) {
+        const res = await fetch(`${this.base}/auth/sign-up/email`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', origin: 'http://127.0.0.1:3302' },
+          body: JSON.stringify({ name: 'Bench', email: 'bench@example.com', password: 'bench-password' }),
+        })
+        if (!res.ok) throw new Error(`sign-up failed: HTTP ${res.status} ${await res.text()}`)
+        cookie = res.headers.getSetCookie().map((c) => c.split(';')[0]).join('; ')
+      }
+      return child
+    },
+    queues(page) {
+      // Bullship's queue list already includes worker counts.
+      return [`${this.base}/c/default/queues?page=${page}&pageSize=50`]
+    },
+    jobsPage() {
+      return `${this.base}/c/default/queues/${BIG}/jobs?state=failed&start=0&pageSize=100`
+    },
+    search(cursor) {
+      return `${this.base}/c/default/queues/${BIG}/jobs?state=failed&name=no-such-job&cursor=${cursor}`
+    },
+    nextCursor(body) {
+      return (body as { nextCursor: number | null }).nextCursor
+    },
+  }
 }
 
 async function clientCount(redis: Redis): Promise<number> {
@@ -206,6 +231,7 @@ async function run(server: Server, redis: Redis) {
   const pid = child.pid!
   const out: Record<string, string | number> = {}
   try {
+    if (server.readyMs) out['Start until ready (ms)'] = server.readyMs.toFixed(0)
     await sleep(2000)
     out['Idle RSS after start (MB)'] = rssMB(pid).toFixed(0)
 
@@ -297,15 +323,16 @@ try {
   console.log(`Redis holds ${used}.`)
 
   const results: Record<string, Record<string, string | number>> = {}
-  for (const server of [durabull, bullship]) {
+  for (const server of [...(DURABULL_DIR ? [durabull] : []), bullshipServer(false), bullshipServer(true)]) {
     console.log(`Running ${server.name}…`)
     results[server.name] = await run(server, redis)
   }
+  const names = Object.keys(results)
   const rows = Object.keys(results.Bullship)
   const table = [
-    `| Measure | Durabull | Bullship |`,
-    `| --- | ---: | ---: |`,
-    ...rows.map((r) => `| ${r} | ${results.Durabull[r]} | ${results.Bullship[r]} |`),
+    `| Measure | ${names.join(' | ')} |`,
+    `| --- |${names.map(() => ' ---: |').join('')}`,
+    ...rows.map((r) => `| ${r} | ${names.map((n) => results[n][r] ?? '').join(' | ')} |`),
   ].join('\n')
   console.log(`\n${QUEUES + 1} queues, ${BIG_JOBS.toLocaleString()} failed jobs × ${PAYLOAD_KB} KB in ${BIG}, Redis ${used}\n`)
   console.log(table)

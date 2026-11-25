@@ -5,7 +5,7 @@
   "license": "Apache-2.0",
   "packageManager": "pnpm@12.0.0",
   "engines": {
-    "node": ">=22.18"
+    "node": ">=24"
   },
   "scripts": {
     "dev": "pnpm --parallel --filter bullship --filter @bullship/web dev",

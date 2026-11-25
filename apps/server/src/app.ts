@@ -1,15 +1,16 @@
 import { Hono } from 'hono'
 import type { Context } from 'hono'
 import type { ConnectionsResponse, ErrorStateEntry, HealthResponse, JobState, JobTab, NewConnection } from '@bullship/shared'
-import { ERROR_WINDOWS, JOB_SORTS, JOB_STATES, JOB_TABS, QUEUE_FILTERS, QUEUE_SORTS } from '@bullship/shared'
+import { atLeast, ERROR_WINDOWS, JOB_SORTS, JOB_STATES, JOB_TABS, QUEUE_FILTERS, QUEUE_SORTS } from '@bullship/shared'
+import { me, requireRole, type Auth, type AuthEnv } from './auth.ts'
 import { ConnectionInputError, type ConnectionStore } from './connections.ts'
 import { LIMITS, NotFoundError, type JobFilter, type QueueService } from './queues.ts'
 import { RedisUnavailableError, type RedisPool } from './redis-pool.ts'
 
 const RETRYABLE = new Set<JobState>(['failed', 'completed'])
 
-export function createApi(pool: RedisPool, service: QueueService, store: ConnectionStore) {
-  const api = new Hono()
+export function createApi(pool: RedisPool, service: QueueService, store: ConnectionStore, auth: Auth) {
+  const api = new Hono<AuthEnv>()
 
   api.onError((error, c) => {
     if (error instanceof NotFoundError) return c.json({ error: error.message }, 404)
@@ -34,8 +35,17 @@ export function createApi(pool: RedisPool, service: QueueService, store: Connect
     return c.json(body)
   })
 
+  api.get('/me', async (c) => c.json(await me(auth, c)))
+
+  // Every other route needs a signed-in user with the role it calls for (see minimumRole).
+  api.use('*', requireRole(auth))
+
   api.get('/connections', (c) =>
-    c.json<ConnectionsResponse>({ connections: store.list().map((conn) => store.info(conn)), editable: store.editable })
+    c.json<ConnectionsResponse>({
+      connections: store.list().map((conn) => store.info(conn)),
+      // The dialogs show add and remove only when this is true, so only admins see them.
+      editable: store.editable && atLeast(c.get('user').role, 'admin'),
+    })
   )
 
   /** Saves a connection after checking that its Redis answers. */

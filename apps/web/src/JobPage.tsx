@@ -5,6 +5,7 @@ import { Fragment, useEffect, useState, type ReactNode } from 'react'
 import type { JobAttempt, JobDetail, JobLogsResponse, TextField } from '@bullship/shared'
 import { JOB_TABS } from '@bullship/shared'
 import { formatBytes, formatCount, formatTime, post, usePolled } from './api.ts'
+import { useDenied } from './auth.tsx'
 import { Action, Dot, Frame, Pager, Skeleton } from './components.tsx'
 import { go, homeHref, isTyping, jobHref, queueHref, withParams } from './router.ts'
 
@@ -187,6 +188,7 @@ export function JobPage({ conn, connName, queue, id, params }: { conn: string; c
   const [note, setNote] = useState<string>()
   const [confirmRemove, setConfirmRemove] = useState(false)
   const [busy, setBusy] = useState(false)
+  const denied = useDenied('operator')
 
   const requested = Number(params.get('attempt')) || undefined
   const selected = job ? (job.attempts.find((a) => a.n === requested) ?? job.attempts[job.attempts.length - 1]) : undefined
@@ -278,17 +280,17 @@ export function JobPage({ conn, connName, queue, id, params }: { conn: string; c
         </div>
         {job && (
           <div className="actions">
-            <Action variant="primary" busy={busy} onClick={() => act('retry')} disabledReason={!finished && 'Only failed or completed jobs can be retried'}>
+            <Action variant="primary" busy={busy} onClick={() => act('retry')} disabledReason={denied || (!finished && 'Only failed or completed jobs can be retried')}>
               <RotateCcw size={14} aria-hidden="true" />
               Retry
             </Action>
             {job.state === 'delayed' && (
-              <Action busy={busy} onClick={() => act('promote')}>
+              <Action busy={busy} onClick={() => act('promote')} disabledReason={denied} quiet>
                 Promote
               </Action>
             )}
             <CopyButton text={id} label="Copy ID" small={false} />
-            <Action busy={busy} onClick={() => setConfirmRemove(true)} disabledReason={job.state === 'active' && 'Active jobs are locked by a worker'}>
+            <Action busy={busy} onClick={() => setConfirmRemove(true)} disabledReason={denied || (job.state === 'active' && 'Active jobs are locked by a worker')} quiet={!!denied}>
               Remove
             </Action>
           </div>

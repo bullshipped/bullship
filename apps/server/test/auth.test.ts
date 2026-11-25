@@ -1,0 +1,84 @@
+// Sign-in and roles through the real API, with accounts in a temporary data dir. Needs no Redis:
+// every request here is answered or refused before one is opened.
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { after, test } from 'node:test'
+import { Hono } from 'hono'
+import { createApi } from '../src/app.ts'
+import { createAuth } from '../src/auth.ts'
+import { ConnectionStore } from '../src/connections.ts'
+import { QueueService } from '../src/queues.ts'
+import { RedisPool } from '../src/redis-pool.ts'
+
+const dataDir = mkdtempSync(join(tmpdir(), 'bullship-auth-'))
+const pool = new RedisPool([])
+const auth = await createAuth({ enabled: true, dataDir })
+const app = new Hono()
+app.on(['GET', 'POST'], '/api/auth/*', (c) => auth.handler(c.req.raw))
+app.route('/api', createApi(pool, new QueueService(pool), new ConnectionStore([], pool, { dataDir, editable: true }), auth))
+
+after(async () => {
+  await pool.close()
+  rmSync(dataDir, { recursive: true, force: true })
+})
+
+const base = 'http://bullship.test'
+async function call(path: string, opts: { cookie?: string; body?: unknown; method?: string } = {}) {
+  const res = await app.request(`${base}/api${path}`, {
+    method: opts.method ?? (opts.body ? 'POST' : 'GET'),
+    headers: { origin: base, 'content-type': 'application/json', ...(opts.cookie ? { cookie: opts.cookie } : {}) },
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+  })
+  return { status: res.status, body: (await res.json()) as any, cookie: res.headers.getSetCookie().map((c) => c.split(';')[0]).join('; ') }
+}
+// Sign-in is rate limited (3 per 10 s), so each account signs in once.
+const sessions = new Map<string, string>()
+const signIn = async (email: string) => sessions.get(email) ?? sessions.set(email, (await call('/auth/sign-in/email', { body: { email, password: 'correct horse' } })).cookie).get(email)!
+
+test('the first account is the admin, and nobody else can sign themselves up', async () => {
+  assert.equal((await call('/me')).body.setup, true)
+  assert.equal((await call('/connections')).status, 401)
+  const first = await call('/auth/sign-up/email', { body: { name: 'Ada', email: 'ada@example.com', password: 'correct horse' } })
+  assert.equal(first.body.user.role, 'admin')
+  const second = await call('/auth/sign-up/email', { body: { name: 'Eve', email: 'eve@example.com', password: 'correct horse' } })
+  assert.equal(second.status, 403)
+  sessions.set('ada@example.com', first.cookie)
+  const me = await call('/me', { cookie: first.cookie })
+  assert.deepEqual([me.body.setup, me.body.user.role], [false, 'admin'])
+})
+
+test('viewers read, operators also act on queues, only admins change connections', async () => {
+  const admin = await signIn('ada@example.com')
+  for (const role of ['viewer', 'operator']) {
+    const made = await call('/auth/admin/create-user', { cookie: admin, body: { name: role, email: `${role}@example.com`, password: 'correct horse', role } })
+    assert.equal(made.status, 200, JSON.stringify(made.body))
+  }
+  const viewer = await signIn('viewer@example.com')
+  const operator = await signIn('operator@example.com')
+
+  // Only an admin is told connections are editable, so only an admin sees the dialogs' controls.
+  assert.equal((await call('/connections', { cookie: viewer })).body.editable, false)
+  assert.equal((await call('/connections', { cookie: operator })).body.editable, false)
+  assert.equal((await call('/connections', { cookie: admin })).body.editable, true)
+
+  const pause = '/c/none/queues/q/pause'
+  assert.equal((await call(pause, { cookie: viewer, method: 'POST' })).status, 403)
+  assert.notEqual((await call(pause, { cookie: operator, method: 'POST' })).status, 403)
+  assert.equal((await call('/c/none/queues/refresh', { cookie: viewer, method: 'POST' })).status, 200)
+
+  const add = { name: 'Other', url: 'redis://127.0.0.1:1' }
+  assert.equal((await call('/connections', { cookie: operator, body: add })).status, 403)
+  assert.equal((await call('/connections', { cookie: admin, body: add })).status, 400, 'admin passes the role check; the Redis does not answer')
+  assert.equal((await call('/c/none/settings/grouping', { cookie: operator, method: 'PUT', body: {} })).status, 403)
+  assert.equal((await call('/auth/admin/list-users', { cookie: operator })).status, 403)
+})
+
+test('the last admin cannot be demoted or deleted', async () => {
+  const admin = await signIn('ada@example.com')
+  const { id } = (await call('/me', { cookie: admin })).body.user
+  assert.equal((await call('/auth/admin/set-role', { cookie: admin, body: { userId: id, role: 'viewer' } })).status, 400)
+  assert.equal((await call('/auth/admin/remove-user', { cookie: admin, body: { userId: id } })).status, 400)
+  assert.equal((await call('/me', { cookie: admin })).body.user.role, 'admin')
+})

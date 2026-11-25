@@ -317,6 +317,23 @@ export interface HealthResponse {
   caches: Record<string, number>
 }
 
+/**
+ * Roles, each allowed everything the one before it is: viewers read, operators also act on
+ * jobs and queues (retry, promote, remove, pause), admins also manage connections, settings
+ * and users.
+ */
+export const ROLES = ['viewer', 'operator', 'admin'] as const
+export type Role = (typeof ROLES)[number]
+export const atLeast = (role: Role | undefined, min: Role) => !!role && ROLES.indexOf(role) >= ROLES.indexOf(min)
+
+export interface MeResponse {
+  /** False when BULLSHIP_AUTH=false: no sign-in, everyone is admin. */
+  auth: boolean
+  /** True until the first account exists; that account becomes admin. */
+  setup: boolean
+  user: { id: string; name: string; email: string; role: Role } | null
+}
+
 export * from './verdict.ts'
 export * from './grouping.ts'
 import type { GroupingSettings, QueueGroup } from './grouping.ts'

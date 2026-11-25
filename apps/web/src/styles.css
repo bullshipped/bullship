@@ -899,3 +899,94 @@ button.st-drain { box-shadow: 0 0 0 1px var(--border); }
 .gs-chips .dot, .sc-queue .dot { width: 6px; height: 6px; }
 .sc-queue { display: flex; align-items: center; gap: 6px; color: var(--muted); text-decoration: none; }
 .sc-queue:hover { color: var(--fg); text-decoration: underline; }
+
+/* Flows page */
+.pill[data-tone='info'] { background: color-mix(in oklab, var(--blue) 12%, transparent); color: var(--blue); }
+.tnum { font-variant-numeric: tabular-nums; }
+.stat-value.fl-amber { color: color-mix(in oklab, var(--amber) 80%, var(--fg)); }
+.fl-table td { padding-top: 14px; padding-bottom: 14px; white-space: nowrap; }
+.fl-queues { display: flex; align-items: center; gap: 12px; min-width: 0; overflow: hidden; }
+.fl-q { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.fl-q .mono { font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
+.fl-q .dot { width: 6px; height: 6px; }
+.fl-kids { width: 180px; display: grid; gap: 6px; }
+.fl-kbar { display: flex; gap: 2px; height: 6px; }
+.fl-kbar i { min-width: 3px; border-radius: 2px; }
+.fl-kbar .done, .fl-stack .done { background: color-mix(in srgb, var(--green) 75%, transparent); }
+.fl-kbar .run, .fl-stack .run { background: var(--blue); }
+.fl-kbar .fail, .fl-stack .fail { background: var(--red); }
+.fl-kbar .wait, .fl-stack .wait { background: var(--bar); }
+.fl-ktext { font-size: 12px; color: var(--muted); }
+.table tbody tr.fl-detail > td, .table tbody tr.fl-detail:hover > td { padding: 10px 24px 24px 46px; white-space: normal; }
+.fl-sheet { display: grid; gap: 16px; }
+.fl-facts { display: flex; flex-wrap: wrap; gap: 8px; }
+.fl-facts > span { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 8px; background: var(--panel); box-shadow: inset 0 0 0 1px var(--border); font-size: 12.5px; color: var(--muted); }
+.fl-facts b { color: var(--fg); font-weight: 500; }
+.fl-callout { --t: var(--amber); display: flex; align-items: flex-start; gap: 12px; padding: 14px 16px; border-radius: 10px; background: color-mix(in oklab, var(--t) 8%, transparent); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--t) 30%, transparent); }
+.fl-callout[data-tone='danger'] { --t: var(--red); background: color-mix(in oklab, var(--t) 6%, transparent); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--t) 25%, transparent); }
+.fl-callout > svg { flex: none; margin-top: 1px; color: color-mix(in oklab, var(--t) 80%, var(--fg)); }
+.fl-callout > div:nth-child(2) { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.fl-callout p { margin: 0; line-height: 20px; }
+.fl-callout code { font-size: 12.5px; }
+.fl-reason { color: var(--red); font-size: 12.5px; overflow-wrap: anywhere; }
+.fl-callout-actions { display: flex; gap: 8px; flex: none; align-items: center; }
+.fl-callout-actions > * { height: 28px; }
+.fl-wf { border-radius: 10px; box-shadow: 0 0 0 1px var(--border); background: var(--panel); overflow: visible; }
+.fl-wf-head { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 12px 16px; border-bottom: 1px solid var(--border); font-size: 12px; color: var(--muted); white-space: nowrap; }
+.fl-wf-head b { color: var(--fg); font-weight: 500; }
+.fl-legend { display: flex; gap: 14px; }
+.fl-legend > span { display: inline-flex; align-items: center; gap: 6px; }
+.fl-legend i { width: 10px; height: 6px; border-radius: 2px; }
+.fl-legend .done { background: color-mix(in srgb, var(--fg) 30%, transparent); }
+.fl-legend .run { background: var(--blue); }
+.fl-legend .fail { background: var(--red); }
+.fl-legend .hatch { background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--fg) 35%, transparent) 0 1px, transparent 1px 3px); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 25%, transparent); }
+.fl-grid { display: grid; grid-template-columns: 340px minmax(0, 1fr) 80px; align-items: center; }
+.fl-grid > :first-child { padding-left: 16px; }
+.fl-grid > :last-child { padding-right: 16px; text-align: right; }
+.fl-cols { height: 34px; background: var(--sidebar); border-bottom: 1px solid var(--border); font-size: 11px; color: var(--faint); }
+.fl-axis { position: relative; height: 100%; }
+.fl-axis span { position: absolute; top: 50%; transform: translate(-2px, -50%); white-space: nowrap; }
+.fl-body { position: relative; padding: 4px 0; }
+.fl-lines { position: absolute; inset: 0 80px 0 340px; pointer-events: none; }
+.fl-lines i { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--border); opacity: 0.6; }
+.fl-lines i.now { background: var(--blue); opacity: 1; z-index: 2; }
+.fl-lines i.now span { position: absolute; top: 2px; left: 4px; font-size: 10.5px; color: var(--blue); font-style: italic; }
+.fl-row { height: 36px; }
+.fl-tree { display: flex; align-items: center; gap: 8px; height: 36px; min-width: 0; white-space: nowrap; }
+.fl-tree .g { position: relative; flex: none; width: 22px; height: 36px; margin-right: -8px; }
+.fl-tree .g.line::before, .fl-tree .g.elbow::before { content: ''; position: absolute; left: 10px; top: 0; bottom: 0; width: 1px; background: var(--border); }
+.fl-tree .g.elbow.last::before { bottom: 50%; }
+.fl-tree .g.elbow::after { content: ''; position: absolute; left: 10px; top: 50%; width: 8px; height: 1px; background: var(--border); }
+.fl-tree .g + .dot { margin-left: 4px; }
+.fl-name { font-size: 12.5px; color: var(--fg); overflow: hidden; text-overflow: ellipsis; }
+a.fl-name:hover { text-decoration: underline; }
+.fl-parent-tag { padding: 0 6px; line-height: 18px; border-radius: 4px; box-shadow: inset 0 0 0 1px var(--border); font-size: 11px; color: var(--muted); }
+.fl-lane { position: relative; height: 36px; }
+.fl-lane > span { position: absolute; top: 13px; height: 10px; }
+.fl-bar { min-width: 3px; border-radius: 3px; z-index: 1; }
+.fl-bar.done { background: color-mix(in srgb, var(--fg) 30%, transparent); }
+.fl-bar.fail { background: var(--red); }
+.fl-bar.run { background: repeating-linear-gradient(135deg, var(--blue) 0 6px, color-mix(in srgb, var(--blue) 70%, transparent) 6px 12px); background-size: 17px 17px; animation: fl-stripe 1s linear infinite; }
+@keyframes fl-stripe { to { background-position: 17px 0; } }
+.fl-lane > span.fl-wait { top: 17.5px; height: 1px; background: var(--faint); opacity: 0.5; }
+.fl-lane > span.fl-dash { top: 18px; height: 0; border-top: 1px dashed var(--faint); }
+.fl-hatch { min-width: 3px; border-radius: 3px; background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--fg) 22%, transparent) 0 1px, transparent 1px 5px); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 22%, transparent); }
+.fl-hatch.blocked { background: repeating-linear-gradient(135deg, color-mix(in oklab, var(--amber) 70%, transparent) 0 1px, transparent 1px 5px); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--amber) 55%, transparent); }
+.fl-stack { display: flex; gap: 1px; min-width: 3px; border-radius: 3px; overflow: hidden; }
+.fl-stack i { min-width: 1px; }
+.fl-lane > span.fl-tag { top: 10px; height: auto; font-size: 11px; color: var(--muted); white-space: nowrap; }
+.fl-tag.blocked { color: color-mix(in oklab, var(--amber) 80%, var(--fg)); }
+.fl-hover { display: none; position: absolute; bottom: calc(100% + 8px); left: 0; z-index: 10; min-width: 220px; padding: 10px 12px; border-radius: 8px; background: var(--panel); box-shadow: var(--shadow); font-size: 12px; white-space: nowrap; }
+.fl-bar:hover > .fl-hover, .fl-hatch:hover > .fl-hover { display: block; }
+.fl-hover .mono { font-size: 12px; }
+.fl-hover dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 16px; margin: 8px 0 0; }
+.fl-hover dt { color: var(--muted); }
+.fl-hover dd { margin: 0; white-space: normal; max-width: 320px; }
+.fl-more { padding: 8px 16px 12px; border-top: 1px solid var(--border); }
+.fl-foot { display: flex; justify-content: space-between; align-items: center; gap: 16px; }
+.fl-tree { overflow: hidden; padding-right: 12px; }
+.fl-tree .fl-name { flex: none; max-width: 190px; }
+.fl-tree > .faint { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.fl-tree .fl-parent-tag { flex: none; }
+.fl-lane > span.fl-tag { z-index: 3; padding: 0 4px; border-radius: 4px; background: var(--panel); line-height: 16px; }

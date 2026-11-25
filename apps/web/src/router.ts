@@ -7,6 +7,7 @@ import { useEffect, useState } from 'react'
  *   #/c/<conn>/q/<queue>/j/<id>                     one job
  *   #/c/<conn>/settings/<section>                   settings
  *   #/c/<conn>/schedulers?sq=<queue>&ssort=         every queue's schedulers
+ *   #/c/<conn>/flows?fs=<status>&fsort=             parent jobs and their children
  */
 export type Route =
   | { view: 'home'; conn?: string; params: URLSearchParams }
@@ -14,6 +15,7 @@ export type Route =
   | { view: 'job'; conn: string; queue: string; id: string; params: URLSearchParams }
   | { view: 'settings'; conn: string; section: string; params: URLSearchParams }
   | { view: 'schedulers'; conn: string; params: URLSearchParams }
+  | { view: 'flows'; conn: string; params: URLSearchParams }
 
 export function parseHash(hash = location.hash): Route {
   const raw = hash.replace(/^#\/?/, '')
@@ -26,6 +28,7 @@ export function parseHash(hash = location.hash): Route {
       return { view: 'job', conn: parts[1], queue: parts[3], id: parts[5], params }
     if (parts[2] === 'q' && parts[3]) return { view: 'queue', conn: parts[1], queue: parts[3], params }
     if (parts[2] === 'schedulers') return { view: 'schedulers', conn: parts[1], params }
+    if (parts[2] === 'flows') return { view: 'flows', conn: parts[1], params }
     if (parts[2] === 'settings') return { view: 'settings', conn: parts[1], section: parts[3] || 'grouping', params }
     return { view: 'home', conn: parts[1], params }
   }
@@ -49,6 +52,8 @@ export const queueHref = (conn: string, queue: string, params?: Record<string, s
 export const settingsHref = (conn: string, section = 'grouping') => href(['c', conn, 'settings', section])
 export const schedulersHref = (conn: string, params?: Record<string, string | number | undefined>) =>
   href(['c', conn, 'schedulers'], params)
+export const flowsHref = (conn: string, params?: Record<string, string | number | undefined>) =>
+  href(['c', conn, 'flows'], params)
 export const jobHref = (conn: string, queue: string, id: string) => href(['c', conn, 'q', queue, 'j', id])
 
 /** Navigates; `replace` keeps small changes such as row selection out of the back history. */

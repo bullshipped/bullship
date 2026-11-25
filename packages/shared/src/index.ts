@@ -471,3 +471,90 @@ export interface MeResponse {
 export * from './verdict.ts'
 export * from './grouping.ts'
 import type { GroupingSettings, QueueGroup } from './grouping.ts'
+
+/** One job in a flow, in depth-first order. */
+export interface FlowNode {
+  queue: string
+  id: string
+  name: string
+  state: JobState | 'missing'
+  timestamp: number
+  processedOn?: number
+  finishedOn?: number
+  attemptsMade: number
+  maxAttempts?: number
+  delay: number
+  /** First line of failedReason. */
+  reason?: string
+  depth: number
+  /** Index of the parent in the node list; -1 for the root. */
+  parent: number
+  /** failParentOnFailure and the other failure options the job was added with. */
+  failParent: boolean
+  /** ignoreDependencyOnFailure, removeDependencyOnFailure or continueParentOnFailure. */
+  letsParentGoOn: boolean
+  /** Children summed per job name, for a parent with too many to list. */
+  groups?: Array<{
+    name: string
+    count: number
+    done: number
+    running: number
+    failed: number
+    start?: number
+    end?: number
+  }>
+}
+
+export type FlowStatus = 'running' | 'blocked' | 'failed' | 'completed'
+
+export interface FlowSummary {
+  queue: string
+  id: string
+  name: string
+  status: FlowStatus
+  timestamp: number
+  finishedOn?: number
+  children: { total: number; done: number; running: number; failed: number; waiting: number }
+  /** Every queue in the flow, the root's first. */
+  queues: string[]
+  levels: number
+  /** Children of the root that have not finished. */
+  pending: number
+  /** The failed child a blocked parent waits for, or the child whose failParentOnFailure failed the root. */
+  culprit?: {
+    queue: string
+    id: string
+    name: string
+    attemptsMade: number
+    maxAttempts?: number
+    finishedOn?: number
+    reason?: string
+    parent: { queue: string; id: string; name: string }
+  }
+}
+
+export interface FlowsResponse {
+  now: number
+  flows: FlowSummary[]
+  /** More finished flows than were sent. */
+  more: boolean
+  counts: Record<FlowStatus, number>
+  /** Child jobs of every in-progress flow, whatever the filter. */
+  liveChildren: number
+  /** The blocked flow whose child failed most recently. */
+  latestBlocked?: { name: string; failedAt?: number }
+  /** Finished roots in the last 24 h among the newest finished jobs read. */
+  failed24h: number
+  completed24h: number
+  /** Median time from add to done of the completed24h flows. */
+  medianMs?: number
+  /** Newest finished jobs read per queue and state to find finished flows. */
+  scanned: number
+}
+
+export interface FlowDetail {
+  now: number
+  flow: FlowSummary
+  nodes: FlowNode[]
+  truncated: boolean
+}

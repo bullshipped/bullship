@@ -373,6 +373,14 @@ export function createApi(pool: RedisPool, service: QueueService, store: Connect
 
   api.route('/c/:conn/queues', q)
 
+  api.get('/c/:conn/flows', async (c) => {
+    const fs = c.req.query('fs')
+    const only = fs === 'running' || fs === 'blocked' || fs === 'failed' || fs === 'completed' ? fs : undefined
+    return c.json(await service.flows(c.req.param('conn'), Math.min(Math.max(num(c, 'limit', 50), 1), 1_000), only))
+  })
+  api.get('/c/:conn/flows/:queue/:id', async (c) =>
+    c.json(await service.flow(c.req.param('conn'), c.req.param('queue'), c.req.param('id')))
+  )
   api.get('/c/:conn/schedulers', async (c) => c.json(await service.allSchedulers(c.req.param('conn'))))
   api.get('/c/:conn/queue-names', async (c) => c.json(await service.listNames(c.req.param('conn'))))
   api.get('/c/:conn/settings/grouping', (c) => {

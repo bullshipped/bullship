@@ -1,7 +1,7 @@
 // A small live workload for demos: workers with metrics on, a failure spike on one queue,
 // and a queue with jobs but no workers, so health, sparklines and top errors have data.
 //   node bench/workload.ts
-import { MetricsTime, Queue, Worker } from 'bullmq'
+import { FlowProducer, MetricsTime, Queue, Worker, type FlowJob } from 'bullmq'
 import { Redis } from 'ioredis'
 
 const url = process.env.REDIS_URL || 'redis://localhost:6379'
@@ -179,4 +179,84 @@ for (const plan of plans) {
     }, 60_000 / plan.perMin)
   }
 }
+// Flows: parents that wait for children on other queues, so the Flows page has running, blocked
+// (a child out of attempts), failed (failParentOnFailure) and completed flows, and one big fan-out.
+const FLOW_QUEUES = ['orders.fulfil', 'payments.capture', 'inventory.reserve', 'inventory.pick', 'notify.email']
+FLOW_QUEUES.push('users.onboard', 'crm.sync', 'video.publish', 'video.encode', 'reports.monthly', 'reports.page')
+for (const q of FLOW_QUEUES) {
+  new Worker(
+    q,
+    async (job) => {
+      const { ms = 300 + Math.random() * 700, fail } = job.data as { ms?: number; fail?: string }
+      await new Promise((r) => setTimeout(r, ms))
+      if (fail) throw new Error(fail)
+      return { ok: true }
+    },
+    { connection: conn(), concurrency: q === 'reports.page' ? 8 : 4 }
+  )
+}
+const flows = new FlowProducer({ connection: conn() })
+const kept = { removeOnComplete: { count: 2000 }, removeOnFail: { count: 2000 } }
+const job = (
+  name: string,
+  queueName: string,
+  data: Record<string, unknown> = {},
+  opts = {},
+  children?: FlowJob[]
+): FlowJob => ({
+  name,
+  queueName,
+  data,
+  opts: { ...kept, ...opts },
+  children,
+})
+let flowN = 0
+setInterval(() => {
+  const n = flowN++
+  const kind = n % 6
+  const tree =
+    kind === 3
+      ? job('onboard-user', 'users.onboard', { user: n }, {}, [
+          job('sync-contact', 'crm.sync'),
+          job('start-trial', 'users.onboard'),
+          job(
+            'welcome-email',
+            'notify.email',
+            { fail: 'SMTPError: 421 4.7.0 Too many concurrent connections' },
+            { attempts: 3, backoff: { type: 'fixed', delay: 1000 } }
+          ),
+        ])
+      : kind === 4
+        ? job('publish-video', 'video.publish', { video: n }, {}, [
+            job('encode-1080p', 'video.encode', { ms: 2000 }),
+            job(
+              'encode-4k',
+              'video.encode',
+              { ms: 1500, fail: 'FfmpegError: exit code 1 (out of memory)' },
+              { failParentOnFailure: true }
+            ),
+            job('thumbnail', 'video.encode'),
+          ])
+        : kind === 5
+          ? job(
+              'build-report',
+              'reports.monthly',
+              { month: n },
+              {},
+              Array.from({ length: 120 }, (_, i) =>
+                job('render-page', 'reports.page', { page: i, ms: 200 + Math.random() * 600 })
+              )
+            )
+          : job('fulfil-order', 'orders.fulfil', { order: n }, {}, [
+              job('capture-payment', 'payments.capture', { ms: 1800 }),
+              job('reserve-stock', 'inventory.reserve', {}, {}, [
+                job('pick-item', 'inventory.pick', { ms: 3000 + Math.random() * 8000 }),
+                job('pick-item', 'inventory.pick', { ms: 3000 + Math.random() * 8000 }),
+                job('pick-item', 'inventory.pick', { ms: 10_000 + Math.random() * 30_000 }),
+              ]),
+              job('order-receipt', 'notify.email', {}, { delay: 45_000 }),
+            ])
+  flows.add(tree).catch((e: Error) => console.error(e.message))
+}, 15_000)
+
 console.log('workload running')

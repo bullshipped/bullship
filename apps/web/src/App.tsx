@@ -10,6 +10,7 @@ import {
   Search,
   Settings,
   Sun,
+  Workflow,
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { ConnectionInfo, ConnectionsResponse, QueueListResponse, QueueSummary } from '@bullship/shared'
@@ -22,9 +23,10 @@ import { Dot, openPalette } from './components.tsx'
 import { HomePage } from './HomePage.tsx'
 import { JobPage } from './JobPage.tsx'
 import { QueuePage } from './QueuePage.tsx'
+import { FlowsPage } from './FlowsPage.tsx'
 import { SchedulersPage } from './SchedulersPage.tsx'
 import { usePins } from './pins.ts'
-import { homeHref, queueHref, schedulersHref, settingsHref, useRoute, type Route } from './router.ts'
+import { flowsHref, homeHref, queueHref, schedulersHref, settingsHref, useRoute, type Route } from './router.ts'
 import { Logo } from './Logo.tsx'
 import { SettingsPage } from './SettingsPage.tsx'
 
@@ -92,6 +94,8 @@ export function App() {
                     : undefined
             }
           />
+        ) : route.view === 'flows' ? (
+          <FlowsPage conn={conn} connName={current?.name ?? conn} params={route.params} />
         ) : route.view === 'schedulers' ? (
           <SchedulersPage conn={conn} connName={current?.name ?? conn} params={route.params} />
         ) : route.view === 'queue' ? (
@@ -133,7 +137,7 @@ export function App() {
         currentQueue={
           route.view === 'home'
             ? (route.params.get('sel') ?? undefined)
-            : route.view === 'settings' || route.view === 'schedulers'
+            : route.view === 'settings' || route.view === 'schedulers' || route.view === 'flows'
               ? undefined
               : route.queue
         }
@@ -263,6 +267,12 @@ function Sidebar({
           <a href={schedulersHref(conn)} aria-current={route.view === 'schedulers' ? 'page' : undefined}>
             <Clock size={15} aria-hidden="true" />
             Schedulers
+          </a>
+        )}
+        {conn && (
+          <a href={flowsHref(conn)} aria-current={route.view === 'flows' ? 'page' : undefined}>
+            <Workflow size={15} aria-hidden="true" />
+            Flows
           </a>
         )}
       </div>

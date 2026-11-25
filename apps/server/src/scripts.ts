@@ -670,3 +670,161 @@ end
 if #seen == 0 then return '{}' end
 return cjson.encode(out)
 `
+
+/**
+ * Finds a queue's flow roots: parents with no parent of their own. KEYS[1] queue prefix
+ * ("bull:<queue>:"), ARGV[1] max waiting-children parents read, ARGV[2] newest completed and
+ * failed jobs read (each). A finished job is a flow root when it has any dependency key.
+ * Returns JSON [[id, state, timestamp, finishedOn], ...].
+ */
+export const FLOW_ROOTS = `
+local base = KEYS[1]
+local out = {}
+for _, id in ipairs(redis.call('ZRANGE', base .. 'waiting-children', 0, tonumber(ARGV[1]) - 1)) do
+  local f = redis.call('HMGET', base .. id, 'parentKey', 'timestamp')
+  if not f[1] or f[1] == '' then out[#out + 1] = { id, 'waiting-children', tonumber(f[2]) or 0, 0 } end
+end
+for _, state in ipairs({ 'completed', 'failed' }) do
+  local ids = redis.call('ZREVRANGE', base .. state, 0, tonumber(ARGV[2]) - 1)
+  for _, id in ipairs(ids) do
+    local k = base .. id
+    if redis.call('EXISTS', k .. ':processed', k .. ':dependencies', k .. ':unsuccessful', k .. ':failed') > 0 then
+      local f = redis.call('HMGET', k, 'parentKey', 'timestamp', 'finishedOn')
+      if not f[1] or f[1] == '' then out[#out + 1] = { id, state, tonumber(f[2]) or 0, tonumber(f[3]) or 0 } end
+    end
+  end
+end
+if #out == 0 then return '[]' end
+return cjson.encode(out)
+`
+
+/**
+ * Walks one flow, depth first. KEYS[1] root job key. ARGV[1] key prefix ("bull"), ARGV[2] max
+ * nodes, ARGV[3] children above which a parent's children are summed per job name instead of
+ * listed, ARGV[4] max children read for those sums.
+ * Each node: { k, q, id, n, ts, p, f, a, at, s, r, d, pi, l, fl, dl, g }: key, queue, id, name,
+ * timestamp, processedOn, finishedOn, attemptsMade, max attempts, state, first line of the
+ * reason, depth, parent index (0 for the root), which parent list it is in (u unprocessed,
+ * p processed, i ignored, f failed), failure flags, delay, and fan-out groups.
+ */
+export const FLOW_TREE = `
+local prefix = ARGV[1]
+local maxNodes = tonumber(ARGV[2])
+local fanout = tonumber(ARGV[3])
+local groupMax = tonumber(ARGV[4])
+local plen = #prefix + 2
+
+local function split(key)
+  local rest = string.sub(key, plen)
+  local c = string.find(rest, ':', 1, true)
+  if not c then return nil end
+  return string.sub(rest, 1, c - 1), string.sub(rest, c + 1)
+end
+
+local function stateOf(base, id, p, f)
+  if redis.call('ZSCORE', base .. 'completed', id) then return 'completed' end
+  if redis.call('ZSCORE', base .. 'failed', id) then return 'failed' end
+  if redis.call('ZSCORE', base .. 'waiting-children', id) then return 'waiting-children' end
+  if redis.call('ZSCORE', base .. 'delayed', id) then return 'delayed' end
+  if p ~= '' and f == '' then
+    -- processedOn stays set after a retry, so check the active list (LPOS needs Redis 6.0.6).
+    local r = redis.pcall('LPOS', base .. 'active', id)
+    if type(r) == 'table' and r.err then return 'active' end
+    if r then return 'active' end
+  end
+  return 'waiting'
+end
+
+local function children(key)
+  local list = {}
+  for _, k in ipairs(redis.call('SMEMBERS', key .. ':dependencies')) do list[#list + 1] = { k, 'u' } end
+  for _, k in ipairs(redis.call('HKEYS', key .. ':processed')) do list[#list + 1] = { k, 'p' } end
+  for _, k in ipairs(redis.call('HKEYS', key .. ':failed')) do list[#list + 1] = { k, 'i' } end
+  for _, k in ipairs(redis.call('ZRANGE', key .. ':unsuccessful', 0, -1)) do list[#list + 1] = { k, 'f' } end
+  return list
+end
+
+local nodes = {}
+local truncated = false
+local stack = { { KEYS[1], 0, 0, '' } }
+while #stack > 0 do
+  local item = table.remove(stack)
+  if #nodes >= maxNodes then truncated = true break end
+  local key = item[1]
+  local q, id = split(key)
+  if q then
+    local base = prefix .. ':' .. q .. ':'
+    local h = redis.call('HMGET', key, 'name', 'timestamp', 'processedOn', 'finishedOn', 'atm', 'opts', 'failedReason', 'parent', 'delay')
+    local node = { k = key, q = q, id = id, d = item[2], pi = item[3], l = item[4] }
+    if not h[1] then
+      node.s = 'missing'
+      node.n = ''
+    else
+      local p, f = h[3] or '', h[4] or ''
+      node.n = h[1]
+      node.ts = tonumber(h[2]) or 0
+      node.p = tonumber(p) or 0
+      node.f = tonumber(f) or 0
+      node.a = tonumber(h[5]) or 0
+      node.dl = tonumber(h[9]) or 0
+      node.s = stateOf(base, id, p, f)
+      if h[7] and h[7] ~= '' then
+        local nl = string.find(h[7], '\\n', 1, true)
+        node.r = string.sub(h[7], 1, math.min(nl and nl - 1 or #h[7], 300))
+      end
+      if h[6] then
+        local ok, o = pcall(cjson.decode, h[6])
+        if ok and type(o) == 'table' and type(o.attempts) == 'number' then node.at = o.attempts end
+      end
+      if h[8] then
+        local ok, o = pcall(cjson.decode, h[8])
+        if ok and type(o) == 'table' then
+          local fl = ''
+          for _, flag in ipairs({ 'fpof', 'idof', 'rdof', 'cpof' }) do if o[flag] then fl = fl .. flag .. ' ' end end
+          node.fl = fl
+        end
+      end
+    end
+    nodes[#nodes + 1] = node
+    local index = #nodes
+    local kids = children(key)
+    if #kids > fanout then
+      local groups, order = {}, {}
+      for i = 1, #kids do
+        local ck, list = kids[i][1], kids[i][2]
+        local gname, st, cp, cf, cts = '', 'waiting', 0, 0, 0
+        if i <= groupMax then
+          local cq, cid = split(ck)
+          local ch = redis.call('HMGET', ck, 'name', 'processedOn', 'finishedOn', 'timestamp')
+          gname = ch[1] or '?'
+          cp, cf, cts = tonumber(ch[2]) or 0, tonumber(ch[3]) or 0, tonumber(ch[4]) or 0
+          if list == 'p' then st = 'completed'
+          elseif list == 'u' and cq then st = stateOf(prefix .. ':' .. cq .. ':', cid, ch[2] or '', ch[3] or '')
+          else st = 'failed' end
+        else
+          gname = '…'
+          if list == 'p' then st = 'completed' elseif list ~= 'u' then st = 'failed' end
+        end
+        local g = groups[gname]
+        if not g then
+          g = { n = gname, c = 0, done = 0, run = 0, fail = 0, s = 0, e = 0 }
+          groups[gname] = g
+          order[#order + 1] = gname
+        end
+        g.c = g.c + 1
+        if st == 'completed' then g.done = g.done + 1
+        elseif st == 'active' then g.run = g.run + 1
+        elseif st == 'failed' then g.fail = g.fail + 1 end
+        if cts > 0 and (g.s == 0 or cts < g.s) then g.s = cts end
+        if cf > g.e then g.e = cf end
+      end
+      local list = {}
+      for _, name in ipairs(order) do list[#list + 1] = groups[name] end
+      node.g = list
+    else
+      for i = #kids, 1, -1 do stack[#stack + 1] = { kids[i][1], item[2] + 1, index, kids[i][2] } end
+    end
+  end
+end
+return cjson.encode({ nodes = nodes, truncated = truncated })
+`

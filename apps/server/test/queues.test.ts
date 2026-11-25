@@ -4,9 +4,9 @@ import assert from 'node:assert/strict'
 import { after, before, describe, test } from 'node:test'
 import { Queue, Worker } from 'bullmq'
 import { Redis } from 'ioredis'
-import { LIMITS, QueueService, healthOf, upcomingRuns } from '../src/queues.ts'
+import { LIMITS, QueueService, healthOf, summarizeFlow, upcomingRuns } from '../src/queues.ts'
 import { RedisPool } from '../src/redis-pool.ts'
-import { DEFAULT_GROUPING, groupQueues, verdictOf } from '@bullship/shared'
+import { DEFAULT_GROUPING, groupQueues, verdictOf, type FlowNode } from '@bullship/shared'
 
 const url = process.env.REDIS_URL || 'redis://localhost:6379'
 const prefix = `bstest${process.pid}`
@@ -596,5 +596,35 @@ describe('queue grouping', () => {
       more[0].rows.map((r) => r.name),
       ['b.ok1', 'b.bad', 'b.ok2']
     )
+  })
+})
+
+describe('flows', () => {
+  const node = (over: Partial<FlowNode>): FlowNode => ({
+    queue: 'q',
+    id: '1',
+    name: 'n',
+    state: 'completed',
+    timestamp: 0,
+    attemptsMade: 1,
+    delay: 0,
+    depth: 1,
+    parent: 0,
+    failParent: false,
+    letsParentGoOn: false,
+    ...over,
+  })
+  const root = node({ id: 'root', state: 'waiting-children', depth: 0, parent: -1 })
+  test('a parent waiting on a child that is out of attempts is blocked, unless an option lets it go on', () => {
+    const failed = node({ id: 'c', state: 'failed', attemptsMade: 3, maxAttempts: 3 })
+    assert.equal(summarizeFlow([root, node({ id: 'a' }), failed]).status, 'blocked')
+    assert.equal(summarizeFlow([root, failed]).culprit?.id, 'c')
+    // Attempts left: BullMQ will retry it, so the flow is still running.
+    assert.equal(summarizeFlow([root, { ...failed, attemptsMade: 2 }]).status, 'running')
+    assert.equal(summarizeFlow([root, { ...failed, letsParentGoOn: true }]).status, 'running')
+    // A failed root names the child whose failParentOnFailure failed it.
+    const failedRoot = { ...root, state: 'failed' as const }
+    const out = summarizeFlow([failedRoot, { ...failed, failParent: true }])
+    assert.deepEqual([out.status, out.culprit?.id, out.children.failed], ['failed', 'c', 1])
   })
 })

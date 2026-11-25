@@ -28,6 +28,11 @@ import type {
   QueueSettings,
   SchedulerRow,
   SchedulersResponse,
+  FlowDetail,
+  FlowNode,
+  FlowStatus,
+  FlowSummary,
+  FlowsResponse,
   SortDir,
   TextField,
   WorkerInfo,
@@ -50,6 +55,8 @@ import {
   ERROR_GROUPS,
   ERROR_TAB,
   FILTER_JOBS,
+  FLOW_ROOTS,
+  FLOW_TREE,
   FRESH_JOBS,
   JOB_NAMES,
   JOB_DETAIL,
@@ -92,6 +99,15 @@ export const LIMITS = {
   schedulerRunScan: 5_000,
   /** Run times listed per scheduler for the next 24 h. */
   schedulerUpcoming: 300,
+  /** Flows: in-progress roots read in all, newest finished jobs read per queue and state to find
+   * finished roots, jobs walked per flow in the list and when one is opened, and children above
+   * which a parent's children are summed per job name. */
+  flowRunning: 200,
+  flowFinishedScan: 1_000,
+  flowListNodes: 300,
+  flowDetailNodes: 1_000,
+  flowFanout: 50,
+  flowGroupRead: 2_000,
 }
 
 const LIST_STATES = new Set<JobState>(['waiting', 'active', 'paused'])
@@ -121,6 +137,8 @@ type ScriptClient = Redis & {
   bsRuns(eventsKey: string, jobId: string, start: string, end: string, maxScan: number): Promise<number[]>
   bsWorkers(prefix: string, ...args: Array<string | number>): Promise<string>
   bsSchedulerRuns(prefix: string, ...args: Array<string | number>): Promise<string>
+  bsFlowRoots(prefix: string, ...args: Array<string | number>): Promise<string>
+  bsFlowTree(rootKey: string, ...args: Array<string | number>): Promise<string>
 }
 
 const withScripts = new WeakSet<Redis>()
@@ -138,6 +156,8 @@ function scripts(client: Redis): ScriptClient {
     client.defineCommand('bsRuns', { numberOfKeys: 1, lua: JOB_RUNS })
     client.defineCommand('bsWorkers', { numberOfKeys: 1, lua: WORKER_ACTIVITY })
     client.defineCommand('bsSchedulerRuns', { numberOfKeys: 1, lua: SCHEDULER_RUNS })
+    client.defineCommand('bsFlowRoots', { numberOfKeys: 1, lua: FLOW_ROOTS })
+    client.defineCommand('bsFlowTree', { numberOfKeys: 1, lua: FLOW_TREE })
     client.defineCommand('bsBacklog', { numberOfKeys: 1, lua: QUEUE_BACKLOG })
     withScripts.add(client)
   }
@@ -1342,6 +1362,125 @@ export class QueueService {
     return { now: Date.now(), schedulers, scanned: LIMITS.schedulerRunScan }
   }
 
+  /**
+   * The Flows page. Roots are parents with no parent: every one in waiting-children (up to
+   * flowRunning), and finished ones among each queue's newest completed and failed jobs. Each root
+   * sent is walked in Redis (FLOW_TREE) to sum its children and find a failed child it waits for.
+   * Finished flows come newest first, `limit` at a time.
+   */
+  async flows(connectionId: string, limit: number, only?: FlowStatus): Promise<FlowsResponse> {
+    const redis = await this.pool.get(connectionId)
+    const prefix = this.prefix(connectionId)
+    const { names } = await this.discover(connectionId)
+    const now = Date.now()
+    type Root = { queue: string; id: string; state: string; ts: number; fin: number }
+    const roots: Root[] = []
+    for (let i = 0; i < names.length; i += 16) {
+      const batch = names.slice(i, i + 16)
+      const found = await Promise.all(
+        batch.map((q) =>
+          scripts(redis).bsFlowRoots(this.queueKey(connectionId, q), LIMITS.flowRunning, LIMITS.flowFinishedScan)
+        )
+      )
+      found.forEach((json, j) => {
+        for (const [id, state, ts, fin] of JSON.parse(json) as Array<[string, string, number, number]>)
+          roots.push({ queue: batch[j], id, state, ts, fin })
+      })
+    }
+    const running = roots
+      .filter((r) => r.state === 'waiting-children')
+      .sort((a, b) => b.ts - a.ts)
+      .slice(0, LIMITS.flowRunning)
+    const finished = roots.filter((r) => r.state !== 'waiting-children').sort((a, b) => b.fin - a.fin)
+    const day = finished.filter((r) => r.fin >= now - 86_400_000)
+    const done = day
+      .filter((r) => r.state === 'completed')
+      .map((r) => r.fin - r.ts)
+      .sort((a, b) => a - b)
+    const wanted = only === 'completed' || only === 'failed' ? finished.filter((r) => r.state === only) : finished
+    const page = only === 'running' || only === 'blocked' ? [] : wanted.slice(0, limit)
+    const flows: FlowSummary[] = []
+    const picked = [...running, ...page]
+    for (let i = 0; i < picked.length; i += 16) {
+      const trees = await Promise.all(
+        picked
+          .slice(i, i + 16)
+          .map((r) => this.flowTree(redis, prefix, `${prefix}:${r.queue}:${r.id}`, LIMITS.flowListNodes))
+      )
+      for (const t of trees) if (t.nodes.length) flows.push(summarizeFlow(t.nodes))
+    }
+    const counts: Record<FlowStatus, number> = { running: 0, blocked: 0, failed: 0, completed: 0 }
+    for (const f of flows) if (f.status === 'running' || f.status === 'blocked') counts[f.status]++
+    const live = flows.filter((f) => f.status === 'running' || f.status === 'blocked')
+    const blockedNewest = live
+      .filter((f) => f.status === 'blocked')
+      .sort((a, b) => (b.culprit?.finishedOn ?? 0) - (a.culprit?.finishedOn ?? 0))[0]
+    for (const r of finished) counts[r.state === 'failed' ? 'failed' : 'completed']++
+    return {
+      now,
+      flows: only ? flows.filter((f) => f.status === only) : flows,
+      more: page.length < (only === 'running' || only === 'blocked' ? 0 : wanted.length),
+      counts,
+      liveChildren: live.reduce((n, f) => n + f.children.total, 0),
+      latestBlocked: blockedNewest && { name: blockedNewest.name, failedAt: blockedNewest.culprit?.finishedOn },
+      failed24h: day.length - done.length,
+      completed24h: done.length,
+      medianMs: done.length ? done[Math.floor(done.length / 2)] : undefined,
+      scanned: LIMITS.flowFinishedScan,
+    }
+  }
+
+  /** One flow with every job in it, for an opened row. */
+  async flow(connectionId: string, queue: string, id: string): Promise<FlowDetail> {
+    const redis = await this.pool.get(connectionId)
+    const prefix = this.prefix(connectionId)
+    const { nodes, truncated } = await this.flowTree(redis, prefix, `${prefix}:${queue}:${id}`, LIMITS.flowDetailNodes)
+    if (!nodes.length || nodes[0].state === 'missing') throw new NotFoundError(`Job not found: ${id}`)
+    const now = Date.now()
+    return { now, flow: summarizeFlow(nodes), nodes, truncated }
+  }
+
+  private async flowTree(redis: Redis, prefix: string, rootKey: string, max: number) {
+    const raw = JSON.parse(
+      await scripts(redis).bsFlowTree(rootKey, prefix, max, LIMITS.flowFanout, LIMITS.flowGroupRead)
+    ) as { nodes: Array<Record<string, unknown>> | Record<string, never>; truncated: boolean }
+    const list = Array.isArray(raw.nodes) ? raw.nodes : []
+    const num = (v: unknown) => (typeof v === 'number' && v > 0 ? v : undefined)
+    const nodes: FlowNode[] = list.map((n) => {
+      const flags = typeof n.fl === 'string' ? n.fl : ''
+      const groups = Array.isArray(n.g)
+        ? (n.g as Array<Record<string, number | string>>).map((g) => ({
+            name: String(g.n),
+            count: Number(g.c),
+            done: Number(g.done),
+            running: Number(g.run),
+            failed: Number(g.fail),
+            start: num(g.s),
+            end: num(g.e),
+          }))
+        : undefined
+      return {
+        queue: String(n.q),
+        id: String(n.id),
+        name: typeof n.n === 'string' ? n.n : '',
+        state: n.s as FlowNode['state'],
+        timestamp: Number(n.ts) || 0,
+        processedOn: num(n.p),
+        finishedOn: num(n.f),
+        attemptsMade: Number(n.a) || 0,
+        maxAttempts: num(n.at),
+        delay: Number(n.dl) || 0,
+        reason: typeof n.r === 'string' ? n.r : undefined,
+        depth: Number(n.d),
+        parent: Number(n.pi) - 1,
+        failParent: flags.includes('fpof'),
+        letsParentGoOn: /idof|rdof|cpof/.test(flags),
+        groups,
+      }
+    })
+    return { nodes, truncated: !!raw.truncated }
+  }
+
   /** Run now: adds one job from the scheduler's template, leaving the schedule as it is. */
   async runScheduler(connectionId: string, queue: string, id: string): Promise<string | undefined> {
     return this.mutate(connectionId, queue, async (q) => {
@@ -1669,4 +1808,67 @@ export function upcomingRuns(
     }
   }
   return { times, count }
+}
+
+/**
+ * A flow's row: its children by state, its queues and depth, and why it is stuck. A parent is
+ * blocked when it waits for children and one of them failed for good without an option that lets
+ * the parent go on: BullMQ never moves such a parent by itself.
+ */
+export function summarizeFlow(nodes: FlowNode[]): FlowSummary {
+  const root = nodes[0]
+  const children = { total: 0, done: 0, running: 0, failed: 0, waiting: 0 }
+  for (const n of nodes.slice(1)) {
+    children.total++
+    if (n.state === 'completed') children.done++
+    else if (n.state === 'active') children.running++
+    else if (n.state === 'failed') children.failed++
+    else children.waiting++
+  }
+  for (const n of nodes)
+    for (const g of n.groups ?? []) {
+      children.total += g.count
+      children.done += g.done
+      children.running += g.running
+      children.failed += g.failed
+      children.waiting += g.count - g.done - g.running - g.failed
+    }
+  const outOfAttempts = (n: FlowNode) => n.state === 'failed' && n.attemptsMade >= (n.maxAttempts ?? 1)
+  const blocker = nodes.find(
+    (n) =>
+      n.parent >= 0 &&
+      nodes[n.parent].state === 'waiting-children' &&
+      outOfAttempts(n) &&
+      !n.failParent &&
+      !n.letsParentGoOn
+  )
+  const failer =
+    root.state === 'failed' ? nodes.find((n) => n.parent >= 0 && n.failParent && n.state === 'failed') : undefined
+  const culprit = blocker ?? failer
+  const status: FlowStatus =
+    root.state === 'failed' ? 'failed' : root.state === 'completed' ? 'completed' : blocker ? 'blocked' : 'running'
+  return {
+    queue: root.queue,
+    id: root.id,
+    name: root.name,
+    status,
+    timestamp: root.timestamp,
+    finishedOn: root.state === 'failed' || root.state === 'completed' ? root.finishedOn : undefined,
+    children,
+    queues: [...new Set(nodes.map((n) => n.queue))],
+    levels: Math.max(...nodes.map((n) => n.depth + (n.groups?.length ? 1 : 0))) + 1,
+    pending:
+      nodes.filter((n) => n.parent === 0 && n.state !== 'completed').length +
+      (root.groups ?? []).reduce((a, g) => a + g.count - g.done, 0),
+    culprit: culprit && {
+      queue: culprit.queue,
+      id: culprit.id,
+      name: culprit.name,
+      attemptsMade: culprit.attemptsMade,
+      maxAttempts: culprit.maxAttempts,
+      finishedOn: culprit.finishedOn,
+      reason: culprit.reason,
+      parent: { queue: nodes[culprit.parent].queue, id: nodes[culprit.parent].id, name: nodes[culprit.parent].name },
+    },
+  }
 }

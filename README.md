@@ -17,6 +17,8 @@ rows. The job page shows when the job was added, started and finished, each atte
 one time bar (earlier attempts' times come from the queue's event stream), each attempt's stack
 trace, logs split by attempt, and the job's data, which you can edit or duplicate into a new job.
 The Schedulers page lists every job scheduler on the connection, filterable by queue.
+The Flows page lists parent jobs and their children across queues, says when a parent is stuck behind
+a child that is out of attempts, and draws each flow as a waterfall.
 
 ## Run it
 

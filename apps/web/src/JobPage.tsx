@@ -573,7 +573,7 @@ function Progress({ job }: { job: JobDetail }) {
 
 type Tab = 'error' | 'return' | 'progress' | 'logs' | 'data' | 'options'
 
-function JobMenu({
+export function JobMenu({
   items,
 }: {
   items: Array<{ label: string; icon: ReactNode; onClick: () => void; danger?: boolean; disabled?: string | false }>

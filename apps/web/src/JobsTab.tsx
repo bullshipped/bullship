@@ -653,7 +653,7 @@ export function JobsTab(props: {
         {/* Fixed widths, so a long ID, name or error truncates instead of widening the table. */}
         <colgroup>
           <col style={{ width: 36 }} />
-          <col style={{ width: 160 }} />
+          <col style={{ width: 200 }} />
           <col style={showError ? { width: 170 } : undefined} />
           {showState && <col style={{ width: 96 }} />}
           <col style={{ width: 76 }} />
@@ -861,12 +861,11 @@ function JobRow(props: {
           onClick={(e) => (e.stopPropagation(), props.onToggle())}
         />
       </td>
-      <td className="mono job-id" title={j.id}>
+      <td className="mono job-id" title={id.at ? `${j.id} · run at ${id.at}` : j.id}>
         <Dot tone={STATE_TONE[j.state]} />
-        {/* A scheduler run truncates its name and keeps its time: #trial-ending-sw… · 07:21 */}
+        {/* A scheduler run shows its scheduler's name in full; the run time is in the tooltip. */}
         <a className="plain" href={props.href} onClick={(e) => e.stopPropagation()}>
           <span className="job-id-name">#{id.name}</span>
-          {id.at && <span className="job-id-at"> · {id.at}</span>}
         </a>
       </td>
       <td className="mono" title={j.name}>

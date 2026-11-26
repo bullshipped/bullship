@@ -74,12 +74,15 @@ export function HomePage({
   const fleet = useRef<number | undefined>(undefined)
   const local = fleet.current !== undefined && fleet.current <= PAGE_SIZE
   const groupQuery = `&list=${listParam ?? 'auto'}&flip=${encList(flipped)}`
-  const { data, error } = usePolled<QueueListResponse>(
+  const { data: polled, error } = usePolled<QueueListResponse>(
     local
       ? `/c/${enc(conn)}/queues?pageSize=${PAGE_SIZE}&list=flat`
       : `/c/${enc(conn)}/queues?page=${page}&pageSize=${PAGE_SIZE}&sort=${sort}&dir=${dir}&filter=${show}&search=${enc(search)}${groupQuery}`,
     3_000
   )
+  // Switching to the local list keeps the last server response until the flat one arrives; a grouped
+  // response has no rows of its own, so filtering it here would read as "no queues". Wait instead.
+  const data = local && polled?.view === 'groups' ? undefined : polled
   if (data && (local || !search)) fleet.current = local ? data.total : data.filterCounts.all
   // Sorting a fleet that fits on one page happens here too, so it is instant and keeps the URL fixed.
   const view =
@@ -235,13 +238,13 @@ export function HomePage({
           </div>
           {!data &&
             Array.from({ length: 6 }, (_, i) => (
-              <div key={i} className="qrow">
-                <Skeleton width="60%" />
-                <Skeleton width="50%" />
-                <Skeleton />
-                <Skeleton />
-                <Skeleton />
-                <Skeleton />
+              <div key={i} className="qrow qrow-skel" aria-hidden="true">
+                <Skeleton width={`${[62, 48, 70, 55, 40, 58][i]}%`} />
+                <Skeleton width={56} />
+                {Array.from({ length: 5 }, (_, n) => (
+                  <Skeleton key={n} width={28} />
+                ))}
+                <span />
               </div>
             ))}
           {groups

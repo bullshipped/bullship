@@ -53,8 +53,12 @@ To build and run the image without Compose:
 
 ```sh
 docker build -t bullship .
-docker run -p 3200:3200 -e REDIS_URL=redis://your-redis:6379 bullship
+docker run -p 3200:3200 -v bullship-data:/data -e REDIS_URL=redis://your-redis:6379 bullship
 ```
+
+Keep the `-v`: accounts, saved connections, alerts and the activity log live in `/data`. To use
+a host directory instead (`-v ./data:/data`), make it writable by the container's user first:
+`mkdir data && sudo chown 1000 data`.
 
 The image is Node plus one bundled server file and the UI, with no `node_modules`; it runs as a
 non-root user and has a health check on `/api/health`.
@@ -83,12 +87,16 @@ All settings are environment variables:
 | `BULLSHIP_REDIS_URL_<NAME>_PREFIX` | `bull` | BullMQ key prefix for that connection |
 | `BULLSHIP_REDIS_URL_<NAME>_GROUP_SEP` | `.` | How the Queues page groups that connection's queues: `.` `:` `-` `_` `/`, or `off` (`BULLSHIP_GROUP_SEP` for `REDIS_URL`) |
 | `BULLSHIP_REDIS_URL_<NAME>_GROUP_DEPTH` | `1` | Group by the first 1 or 2 parts of the name (`BULLSHIP_GROUP_DEPTH` for `REDIS_URL`) |
-| `BULLSHIP_DATA_DIR` | `~/.bullship` (`/data` in the image) | Where accounts and connections added in the app are saved |
+| `BULLSHIP_DATA_DIR` | `~/.bullship` (`/data` in the image) | Where accounts, connections added in the app, alerts and the activity log are saved |
 | `BULLSHIP_SECRET_KEY` | | Encrypts the saved connection URLs |
 | `BULLSHIP_CONNECTIONS_EDITABLE` | `true` | `false` stops the app from adding or removing connections |
 | `BULLSHIP_AUTH` | `true` | `false` turns sign-in off: everyone who can open Bullship is an admin |
 | `BULLSHIP_AUTH_SECRET` | generated | Signs sessions; when unset, a random one is saved as `auth-secret` in the data directory |
-| `BULLSHIP_URL` | from each request | The address people open, such as `https://bullship.example.com`; an `https` URL makes session cookies `Secure` |
+| `BULLSHIP_URL` | from each request | The address people open, such as `https://bullship.example.com`; an `https` URL makes session cookies `Secure`. Links in alerts and password reset emails use it |
+| `BULLSHIP_TRUSTED_PROXIES` | | Addresses or CIDRs of your reverse proxies, comma-separated; sign-in rate limits then count the client address they forward (see [Behind a reverse proxy](#behind-a-reverse-proxy)) |
+| `BULLSHIP_SMTP_URL` | | An SMTP server, `smtp://user:pass@host:587` or `smtps://user:pass@host:465`: email alert destinations, and with `BULLSHIP_URL` password reset by email |
+| `BULLSHIP_SMTP_FROM` | `Bullship <bullship@<smtp host>>` | The From address of Bullship's email |
+| `BULLSHIP_LOG` | | `requests` prints one line per request |
 | `PORT` | `3200` | |
 | `HOST` | `0.0.0.0` | |
 
@@ -99,11 +107,69 @@ BULLSHIP_REDIS_URL_PROD=rediss://… BULLSHIP_REDIS_URL_PROD_PREFIX=bull \
 BULLSHIP_REDIS_URL_STAGING=redis://… pnpm start
 ```
 
+### Upgrading
+
+- Compose: `git pull && docker compose up -d`. Compose rebuilds the image on every `up`.
+- Docker: `git pull && docker build -t bullship . && docker rm -f bullship && docker run …` with
+  the same `-v bullship-data:/data` as before.
+- Node: `git pull && pnpm install && pnpm build`, then restart.
+
+Bullship upgrades its SQLite files when it starts, and there is no downgrade: back up first (below)
+if you may want to go back. [CHANGELOG.md](CHANGELOG.md) says what each version changed.
+
+### Backups
+
+Everything Bullship keeps is in the data directory: `auth.db` (accounts and sessions), `alerts.db`
+(alert rules, destinations, history), `audit.db` (activity), `connections.json` and `auth-secret`.
+Your queues stay in Redis. The `.db` files run in SQLite's WAL mode, so copy them with SQLite's
+backup command while Bullship runs, or stop Bullship and copy the directory:
+
+```sh
+for f in auth alerts audit; do sqlite3 /data/$f.db ".backup /backup/$f.db"; done
+cp /data/connections.json /data/auth-secret /backup/
+```
+
+Keep `BULLSHIP_SECRET_KEY` with the backup but not inside it: without it, encrypted connection
+URLs and destinations can't be read. When a file is damaged, Bullship stops at start and names
+the file; restore it, or move it aside to start without what it held.
+
+### Behind a reverse proxy
+
+Set `BULLSHIP_URL` to the address people open, and tell Bullship which proxies to believe for
+the client's address, so sign-in rate limits count each person and not the proxy:
+
+```sh
+BULLSHIP_URL=https://bullship.example.com BULLSHIP_TRUSTED_PROXIES=127.0.0.1,10.0.0.0/8
+```
+
+The proxy must pass `Host` and append to `X-Forwarded-For`. Bullship polls over plain HTTP, so
+no WebSocket settings are needed. With Caddy, `reverse_proxy localhost:3200` does all of this;
+with nginx:
+
+```nginx
+location / {
+  proxy_pass http://127.0.0.1:3200;
+  proxy_set_header Host $host;
+  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+  proxy_set_header X-Forwarded-Proto $scheme;
+}
+```
+
+### What Bullship needs from Redis
+
+Reads use `SCAN`, `EVALSHA` and the usual key commands; writes go through BullMQ's own scripts.
+`INFO` (memory and version on the Connections page, the Redis memory alert) and `CLIENT LIST`
+(worker counts) are optional: with an ACL user that lacks them, Bullship works and shows workers
+as unknown. For example: `ACL SETUSER bullship on >password ~bull:* ~bullship:* &* +@all -@dangerous +info +client|list`.
+
 ### Security
 
 Everyone signs in, with an email and password. The first account made on a new instance is the
 admin; nobody can sign themselves up after that, and admins add people in Settings › Users,
-setting a first password that they pass on themselves (Bullship sends no email). Anyone can change their own password from the menu under their name, which signs them
+setting a first password that they pass on themselves (Bullship emails nobody unless
+`BULLSHIP_SMTP_URL` is set). With `BULLSHIP_SMTP_URL` and `BULLSHIP_URL` set, the sign-in page
+offers "Forgot your password?": the link it emails works once, for 30 minutes, and using it signs
+the person out everywhere. Anyone can change their own password from the menu under their name, which signs them
 out on other devices; an admin can reset someone's password in Settings › Users, which signs
 that person out everywhere. Each person
 has one of three roles, the same on every connection:
@@ -117,12 +183,20 @@ has one of three roles, the same on every connection:
 The server checks the role on every request: reads need a viewer, any other request to a queue
 needs an operator, and connections, settings and users need an admin. Actions a role cannot
 take stay visible in the app, disabled, with the role they need. Bullship always keeps one admin:
-the last one cannot be demoted or removed. Sign-in is rate limited, and sessions are cookies
-that last 7 days. Accounts and sessions are in `auth.db` in the data directory (SQLite through
+the last one cannot be demoted or removed. Sign-in is rate limited per client address (a
+made-up `X-Forwarded-For` is ignored unless it comes from a proxy in
+`BULLSHIP_TRUSTED_PROXIES`), and sessions are cookies that last 7 days. Requests are capped at
+1 MB (16 MB for editing a job's data) before anything reads them. Writes must come from
+Bullship's own page: the server refuses ones a browser sends from another site and form or text
+bodies, and pages carry a Content-Security-Policy that also forbids framing them. Every change
+someone makes (job and queue actions, limits, alert rules, connections, people) is recorded with
+who made it in Settings › Activity, for admins, for 90 days. Accounts and sessions are in `auth.db` in the data directory (SQLite through
 Node's built-in `node:sqlite`, with Better Auth), and passwords are stored as scrypt hashes.
 
 Until the admin account exists, anyone who opens Bullship can create it, so create it right
-after the first start, before exposing Bullship beyond your network. If Bullship sits behind a
+after the first start, before exposing Bullship beyond your network. Keep the data directory on
+a volume: a container that loses it loses its accounts, and the next visitor could create the
+admin account again (Bullship warns at start when `/data` isn't a volume). If Bullship sits behind a
 proxy that already signs people in, set `BULLSHIP_AUTH=false` to turn sign-in off; everyone is
 then an admin, so keep it on a private network.
 

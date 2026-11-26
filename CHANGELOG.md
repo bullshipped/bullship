@@ -1,0 +1,45 @@
+# Changelog
+
+Bullship's releases, newest first. Upgrading is described in the README under **Upgrading**.
+
+## Unreleased
+
+### Security
+- Requests over 1 MB are refused before they are read (16 MB for editing a job's data). One
+  anonymous 150 MB request could previously exhaust a small container's memory.
+- The sign-in rate limit counts each client's address. A made-up `X-Forwarded-For` no longer
+  dodges it, and one client can no longer lock everyone else out. Behind a proxy, set
+  `BULLSHIP_TRUSTED_PROXIES`.
+- Writes must come from Bullship's own page: requests a browser sends from another site, and form
+  or text bodies, are refused. This mattered most with `BULLSHIP_AUTH=false`.
+- Pages carry a Content-Security-Policy, `X-Frame-Options: DENY`, `nosniff` and
+  `Referrer-Policy: no-referrer`, and HSTS when `BULLSHIP_URL` is https.
+
+### Redis
+- Scripts that read many jobs (payload filters, the Errors and Workers tabs, sorting) run one at a
+  time per connection, identical ones within 2 s share one run, and a payload filter stops after
+  reading 16 MB of payloads. Redis stays responsive to your workers while people use Bullship.
+
+### Alerts
+- Email destinations, through `BULLSHIP_SMTP_URL`. Without it they can't be added.
+- A notice a destination didn't accept is sent again, with backoff, and history says
+  "Delivered after retrying".
+- A new "Redis unreachable" rule.
+- A rule whose queues went away resolves (and closes its PagerDuty incident) instead of firing on.
+- Each connection's rules are checked on their own, so one hung Redis no longer delays the rest.
+
+### Accounts
+- "Forgot your password?" by email, when `BULLSHIP_SMTP_URL` and `BULLSHIP_URL` are set.
+- Settings › Activity: every change people made, with who and when, for admins.
+
+### Running it
+- `docker compose up -d` after `git pull` now rebuilds and runs the new version.
+- The README's `docker run` keeps `/data` on a volume, and Bullship warns at start when it isn't.
+- A data directory Bullship can't write, or a damaged `connections.json` or `.db` file, stops it
+  with one line naming the file and what to do. Stack traces name source files (source maps).
+- `BULLSHIP_LOG=requests` logs one line per request.
+- A request made while Redis reconnects answers 503 with `Retry-After`, not 500.
+
+## 0.1.0
+
+The first version: queues, jobs, errors, workers, schedulers, flows, alerts, sign-in with roles.

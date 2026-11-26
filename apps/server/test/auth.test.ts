@@ -194,3 +194,32 @@ test('behind a proxy, writes from its public address pass however it writes X-Fo
   })
   assert.equal(foreign.status, 403)
 })
+
+test('without BULLSHIP_URL, alerts link to where an admin last opened Bullship, across restarts', async () => {
+  const fresh = await AlertService.open(pool, new QueueService(pool), {
+    dataDir: mkdtempSync(join(tmpdir(), 'bullship-url-')),
+  })
+  assert.equal(fresh.url, undefined, 'no visit yet, so no link')
+  // Not from a trusted proxy, so a made-up X-Forwarded-Host is ignored and the request's own host counts.
+  const admin = await signIn('ada@example.com')
+  const forged = await app.request(`${base}/api/settings`, {
+    headers: { cookie: admin, 'x-forwarded-host': 'evil.example', 'x-forwarded-proto': 'https' },
+  })
+  assert.deepEqual(
+    await forged.json().then((b) => {
+      const { url, source } = b as { url?: string; source?: string }
+      return { url, source }
+    }),
+    { url: base, source: 'visit' }
+  )
+  // Nor does anyone else's visit: an operator's here.
+  const other = await app.request('http://elsewhere.test/api/settings', {
+    headers: { cookie: await signIn('operator@example.com') },
+  })
+  assert.equal(other.status, 200)
+  assert.equal(((await other.json()) as { url?: string }).url, base)
+  const restarted = await AlertService.open(pool, new QueueService(pool), { dataDir })
+  assert.equal(restarted.url, base)
+  const pinned = await AlertService.open(pool, new QueueService(pool), { dataDir, url: 'https://pinned.example' })
+  assert.equal(pinned.url, 'https://pinned.example', 'BULLSHIP_URL wins')
+})

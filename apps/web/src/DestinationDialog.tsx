@@ -109,12 +109,15 @@ export function DestinationDialog({ onClose, onAdded }: { onClose: () => void; o
             {error ? (
               <span className="danger-text">{error}</span>
             ) : test?.ok ? (
-              <span className="dl-ok">
-                <Check size={14} aria-hidden="true" />
-                Test sent · {SERVICE[test.kind]} answered {test.status} in {test.ms} ms
+              <span
+                className="dl-ok"
+                title={`Test sent · ${SERVICE[test.kind]} answered ${test.status} in ${test.ms} ms`}
+              >
+                <Check size={14} aria-label="Test sent:" />
+                {test.status} in {test.ms} ms
               </span>
             ) : test ? (
-              <span className="danger-text">
+              <span className="danger-text" title={test.error}>
                 Test failed · {test.error}
                 {test.status && !test.error?.startsWith(String(test.status)) ? ` (${test.status})` : ''}
               </span>
@@ -122,7 +125,6 @@ export function DestinationDialog({ onClose, onAdded }: { onClose: () => void; o
               <span className="muted">Sending…</span>
             ) : null}
           </span>
-          <span className="spacer" />
           <button type="button" onClick={onClose}>
             Cancel
           </button>

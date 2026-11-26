@@ -251,7 +251,15 @@ function GeneralSection() {
           />
         </Row>
         <Row label="Base URL" help="Used in links Bullship sends to Slack and PagerDuty.">
-          {s && (s.url ? <span className="mono">{s.url}</span> : <span className="muted">From the request</span>)}
+          {s &&
+            (s.url ? (
+              <span>
+                <span className="mono">{s.url}</span>
+                {s.source === 'visit' && <span className="muted"> · from the last visit</span>}
+              </span>
+            ) : (
+              <span className="cn-amber">Not set: alerts go out without a link</span>
+            ))}
           <EnvTag name="BULLSHIP_URL" />
         </Row>
         <Row label="Encryption" help="Saved Redis URLs and destination keys are encrypted at rest.">

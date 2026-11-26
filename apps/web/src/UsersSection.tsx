@@ -109,8 +109,8 @@ export function UsersSection() {
               <span className="who" role="cell">
                 <Avatar name={u.name || u.email} size="lg" />
                 <span className="who-text">
-                  <span className="who-name truncate">
-                    {u.name || u.email}
+                  <span className="who-name st-who-name">
+                    <span className="truncate">{u.name || u.email}</span>
                     {self && <span className="st-you">You</span>}
                   </span>
                   <span className="who-email truncate">{u.email}</span>

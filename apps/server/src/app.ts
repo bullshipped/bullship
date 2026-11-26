@@ -2,6 +2,7 @@ import { getConnInfo } from '@hono/node-server/conninfo'
 import { Hono } from 'hono'
 import type { Context, MiddlewareHandler } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
+import { BlockList } from 'node:net'
 import bullmqPkg from 'bullmq/package.json' with { type: 'json' }
 import bullshipPkg from '../package.json' with { type: 'json' }
 import type {
@@ -40,7 +41,14 @@ export function createApi(
   auth: Auth,
   alerts: AlertService,
   monitor: ConnectionMonitor,
-  general: { url?: string; dataDir: string; audit?: AuditLog; email?: boolean } = { dataDir: '' }
+  general: {
+    url?: string
+    dataDir: string
+    audit?: AuditLog
+    email?: boolean
+    /** BULLSHIP_TRUSTED_PROXIES: only these may set the origin alerts link to with X-Forwarded-*. */
+    trustedProxies?: string[]
+  } = { dataDir: '' }
 ) {
   const api = new Hono<AuthEnv>()
 
@@ -104,6 +112,22 @@ export function createApi(
 
   // Every other route needs a signed-in user with the role it calls for (see minimumRole).
   api.use('*', requireRole(auth))
+  // Alerts link back to where admins open Bullship, for when BULLSHIP_URL is unset. Only an admin's
+  // visit counts, and X-Forwarded-* only from a trusted proxy: otherwise anyone signed in could send
+  // a made-up X-Forwarded-Host and have every later alert link to their own site.
+  const proxies = blockList(general.trustedProxies ?? [])
+  api.use('*', async (c, next) => {
+    if (atLeast(c.get('user').role, 'admin')) {
+      const url = new URL(c.req.url)
+      const ip = clientIp(c)?.replace(/^::ffff:(?=\d+\.)/, '')
+      const forwarded = !!ip && proxies.check(ip, ip.includes(':') ? 'ipv6' : 'ipv4')
+      const first = (name: string) => (forwarded ? c.req.header(name)?.split(',')[0]?.trim() : undefined)
+      const proto = first('x-forwarded-proto') || url.protocol.slice(0, -1)
+      const host = first('x-forwarded-host') || c.req.header('host') || url.host
+      alerts.noteOrigin(`${proto}://${host}`)
+    }
+    await next()
+  })
 
   // Writes that succeed go in the activity log.
   api.use('*', async (c, next) => {
@@ -492,7 +516,7 @@ export function createApi(
     c.json<GeneralSettings>({
       version: bullshipPkg.version,
       bullmqVersion: bullmqPkg.version,
-      ...(general.url && { url: general.url }),
+      ...alerts.baseUrl(),
       encrypted: store.encrypted,
       connectionsEditable: store.editable,
       dataDir: general.dataDir,
@@ -628,6 +652,18 @@ function sameOrigin(url?: string): MiddlewareHandler {
       return c.json({ error: 'Cross-site request refused: open Bullship at its own address' }, 403)
     return next()
   }
+}
+
+/** BULLSHIP_TRUSTED_PROXIES as a lookup: addresses and CIDRs, IPv4 or IPv6. */
+function blockList(entries: string[]): BlockList {
+  const list = new BlockList()
+  for (const entry of entries) {
+    const [address = '', bits] = entry.split('/')
+    const type = address.includes(':') ? 'ipv6' : 'ipv4'
+    if (bits) list.addSubnet(address, Number(bits), type)
+    else list.addAddress(address, type)
+  }
+  return list
 }
 
 /** The address the request came from, when it came over a socket (not in tests). */

@@ -107,6 +107,7 @@ app.route(
     dataDir: config.dataDir,
     audit,
     email: !!mail,
+    trustedProxies: config.trustedProxies,
   })
 )
 

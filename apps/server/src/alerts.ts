@@ -103,7 +103,10 @@ export class AlertService {
   private readonly pool: RedisPool
   private readonly service: QueueService
   private readonly key?: Buffer
-  private readonly url?: string
+  /** BULLSHIP_URL, when set; links in alerts then always use it. */
+  private readonly envUrl?: string
+  /** The origin of the latest signed-in request, saved so the evaluator has a link without BULLSHIP_URL. */
+  private visitUrl?: string
   /** Sends email destinations; without BULLSHIP_SMTP_URL there are none. */
   private readonly mail?: Mailer
   /** The latest check of each rule; rebuilt within 30 s after a restart. */
@@ -122,8 +125,32 @@ export class AlertService {
     this.pool = pool
     this.service = service
     this.key = opts.secretKey ? scryptSync(opts.secretKey, 'bullship-destinations-v1', 32) : undefined
-    this.url = opts.url
+    this.envUrl = opts.url
     this.mail = opts.mail
+    const row = db.prepare("SELECT value FROM meta WHERE key = 'origin'").get() as { value: string } | undefined
+    this.visitUrl = row?.value
+  }
+
+  /** The base URL alert links use: BULLSHIP_URL, else the origin of the last visit. */
+  get url(): string | undefined {
+    return this.envUrl ?? this.visitUrl
+  }
+
+  /** Where Settings › General says the base URL comes from. */
+  baseUrl(): { url?: string; source?: 'env' | 'visit' } {
+    if (this.envUrl) return { url: this.envUrl, source: 'env' }
+    return this.visitUrl ? { url: this.visitUrl, source: 'visit' } : {}
+  }
+
+  /** Remembers the origin a signed-in person reached Bullship at; writes only when it changes. */
+  noteOrigin(origin: string) {
+    if (this.envUrl || origin === this.visitUrl) return
+    this.visitUrl = origin
+    this.db
+      .prepare(
+        "INSERT INTO meta (key, value) VALUES ('origin', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value"
+      )
+      .run(origin)
   }
 
   static async open(
@@ -143,6 +170,7 @@ export class AlertService {
       CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, conn TEXT NOT NULL, rule TEXT NOT NULL, at INTEGER NOT NULL, kind TEXT NOT NULL, json TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS events_rule ON events (rule, at);
       CREATE TABLE IF NOT EXISTS destinations (id TEXT PRIMARY KEY, kind TEXT NOT NULL, label TEXT NOT NULL, target TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     `)
     const cols = db.prepare('PRAGMA table_info(destinations)').all() as Array<{ name: string }>
     if (!cols.some((c) => c.name === 'extra'))

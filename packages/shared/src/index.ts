@@ -636,8 +636,9 @@ export interface ConnectionTest {
 export interface GeneralSettings {
   version: string
   bullmqVersion: string
-  /** BULLSHIP_URL; unset, links use each request's host. */
+  /** The base URL alert links use: BULLSHIP_URL, else the origin of the last signed-in visit. */
   url?: string
+  source?: 'env' | 'visit'
   encrypted: boolean
   connectionsEditable: boolean
   dataDir: string

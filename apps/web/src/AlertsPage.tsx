@@ -23,6 +23,7 @@ import {
   Webhook,
   X,
   type LucideIcon,
+  Unplug,
 } from 'lucide-react'
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
@@ -75,6 +76,7 @@ const METRIC_ICON: Record<AlertMetric, LucideIcon> = {
   stalled: RotateCcw,
   scheduler: Clock,
   memory: Database,
+  down: Unplug,
 }
 export const DEST_ICON: Record<DestinationKind, LucideIcon> = {
   slack: Hash,
@@ -639,11 +641,14 @@ function EventRow({ e, r, now }: { e: AlertEvent; r: AlertRuleView; now: number 
   } else if (e.kind === 'resolved') {
     title = 'Resolved'
     detail = `${resolvedText(r)}${on}${e.since ? ` after ${dur(e.at - e.since)}` : ''}`
+  } else if (e.kind === 'delivered') {
+    title = 'Delivered after retrying'
+    detail = on.trim()
   } else if (e.kind === 'muted') {
     title = `Muted by ${e.by ?? 'someone'}`
     detail = e.until ? `until ${untilText(e.until, now)}` : ''
   } else title = e.by ? `Unmuted by ${e.by}` : 'Mute ended'
-  const sends = e.kind === 'fired' || e.kind === 'resolved'
+  const sends = e.kind === 'fired' || e.kind === 'resolved' || e.kind === 'delivered'
   return (
     <li>
       <Dot tone={e.kind === 'fired' ? 'danger' : e.kind === 'resolved' ? 'success' : 'idle'} />

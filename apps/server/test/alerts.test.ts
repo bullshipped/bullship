@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { createHmac } from 'node:crypto'
 import { createServer } from 'node:http'
+import { createServer as createNetServer } from 'node:net'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -11,6 +12,7 @@ import { after, test } from 'node:test'
 import { Redis } from 'ioredis'
 import { replay, type AlertSeries, type WebhookBody } from '@bullship/shared'
 import { AlertService } from '../src/alerts.ts'
+import { createMailer } from '../src/mail.ts'
 import { QueueService } from '../src/queues.ts'
 import { RedisPool } from '../src/redis-pool.ts'
 
@@ -109,4 +111,198 @@ test('replaying a series counts rising crossings, not readings above the thresho
   const s: AlertSeries = { start: 0, hi: [0, 60, 70, 10, null, 80, 0], lo: [] }
   assert.deepEqual(replay(s, 'above', 50), { times: 2, last: 5 * 15 * 60_000 })
   assert.deepEqual(replay(s, 'above', 100), { times: 0, last: undefined })
+})
+
+test('a notice that could not be sent is sent again later; a rule whose queues went away resolves', async (t) => {
+  let failing = true
+  const got: WebhookBody[] = []
+  const flaky = createServer((req, res) => {
+    let body = ''
+    req.on('data', (c: Buffer) => (body += c))
+    req.on('end', () => {
+      if (failing) return res.writeHead(500).end()
+      got.push(JSON.parse(body) as WebhookBody)
+      res.end('ok')
+    })
+  })
+  await new Promise<void>((resolve) => flaky.listen(0, '127.0.0.1', resolve))
+  t.after(() => flaky.close())
+  const hook = alerts.addDestination({
+    kind: 'webhook',
+    target: `http://127.0.0.1:${(flaky.address() as AddressInfo).port}/`,
+  })
+  await redis.hset(`${prefix}:p.x:meta`, 'opts.maxLenEvents', '10000')
+  await redis.rpush(`${prefix}:p.x:wait`, '1', '2', '3')
+  const rule = alerts.create(
+    't',
+    {
+      name: 'Backlog',
+      metric: 'waiting',
+      scope: { kind: 'match', pattern: 'p.*' },
+      op: 'above',
+      threshold: 0,
+      windowMs: 0,
+      destinations: [hook.id],
+      repeatMs: 0,
+    },
+    'tester'
+  )
+  const kinds = () => alerts.detail('t', rule.id).events.map((e) => e.kind)
+
+  // Past the clock the test above left behind, so its cached queue list has expired.
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 60 * 60_000 })
+  await alerts.tick()
+  assert.deepEqual(kinds(), ['fired'])
+  assert.equal(alerts.detail('t', rule.id).events[0].failed.length, 1)
+
+  // The endpoint recovers. The retry waits for its backoff (30 s), then goes out once.
+  failing = false
+  await alerts.tick()
+  assert.equal(got.length, 0)
+  t.mock.timers.setTime(Date.now() + 31_000)
+  await alerts.tick()
+  assert.deepEqual(
+    got.map((b) => [b.event, b.queue]),
+    [['alert.fired', 'p.x']]
+  )
+  assert.deepEqual(kinds(), ['delivered', 'fired'])
+  await alerts.tick()
+  assert.equal(got.length, 1)
+
+  // The only matching queue is removed: the rule resolves and says so, instead of firing forever.
+  await redis.del(`${prefix}:p.x:meta`, `${prefix}:p.x:wait`)
+  t.mock.timers.setTime(Date.now() + 15_000)
+  await alerts.tick()
+  assert.equal(alerts.list('t').rules.find((r) => r.id === rule.id)!.status, 'ok')
+  assert.deepEqual(
+    got.map((b) => b.event),
+    ['alert.fired', 'alert.resolved']
+  )
+  assert.equal(kinds()[0], 'resolved')
+  t.mock.timers.reset()
+  alerts.remove('t', rule.id)
+})
+
+test('a Redis that does not answer fires the unreachable rule', async () => {
+  pool.add({ id: 'gone', name: 'Gone', url: 'redis://127.0.0.1:1', prefix })
+  const hook = alerts.addDestination({ kind: 'webhook', target: 'http://127.0.0.1:1/', label: 'nowhere' })
+  const rule = alerts.create(
+    'gone',
+    {
+      name: 'Down',
+      metric: 'down',
+      scope: { kind: 'connection' },
+      op: 'above',
+      threshold: 0,
+      windowMs: 0,
+      destinations: [hook.id],
+      repeatMs: 0,
+    },
+    'tester'
+  )
+  await alerts.tick()
+  const view = alerts.list('gone').rules.find((r) => r.id === rule.id)!
+  assert.deepEqual([view.status, view.value], ['firing', 1])
+  alerts.remove('gone', rule.id)
+  await pool.remove('gone')
+})
+
+test('email destinations send through BULLSHIP_SMTP_URL, and are refused without it', async (t) => {
+  // A minimal SMTP server that keeps what it is sent.
+  const mails: string[] = []
+  const smtp = createNetServer((sock) => {
+    let data = false
+    let msg = ''
+    sock.write('220 test\r\n')
+    sock.on('data', (chunk: Buffer) => {
+      for (const line of chunk.toString().split('\r\n').slice(0, -1)) {
+        if (data && line === '.') {
+          data = false
+          mails.push(msg)
+          msg = ''
+          sock.write('250 OK\r\n')
+        } else if (data) msg += `${line}\n`
+        else if (/^DATA/i.test(line)) {
+          data = true
+          sock.write('354 go\r\n')
+        } else if (/^QUIT/i.test(line)) sock.end('221 bye\r\n')
+        else sock.write('250 OK\r\n')
+      }
+    })
+  })
+  await new Promise<void>((resolve) => smtp.listen(0, '127.0.0.1', resolve))
+  t.after(() => smtp.close())
+  const mail = createMailer(`smtp://127.0.0.1:${(smtp.address() as AddressInfo).port}`, 'Bullship <alerts@example.com>')
+  const withMail = await AlertService.open(pool, new QueueService(pool), { dataDir, mail })
+
+  const dest = withMail.addDestination({ kind: 'email', target: 'oncall@example.com', label: 'On-call' })
+  const res = await withMail.testDestination(dest.id)
+  assert.deepEqual(res.sent, ['On-call'])
+  assert.match(mails[0], /^To: oncall@example\.com$/m)
+  assert.match(mails[0], /^Subject: Test from Bullship$/m)
+
+  // The same Bullship without SMTP neither adds email destinations nor lets rules use one.
+  assert.throws(() => alerts.addDestination({ kind: 'email', target: 'a@example.com' }), /BULLSHIP_SMTP_URL/)
+  assert.throws(
+    () =>
+      alerts.create(
+        't',
+        {
+          name: 'Mail me',
+          metric: 'waiting',
+          scope: { kind: 'all' },
+          op: 'above',
+          threshold: 1,
+          windowMs: 0,
+          destinations: [dest.id],
+          repeatMs: 0,
+        },
+        'tester'
+      ),
+    /BULLSHIP_SMTP_URL/
+  )
+  withMail.removeDestination(dest.id)
+})
+
+test('a notice owed to a destination taken off the rule is not sent to it', async (t) => {
+  let failing = true
+  const got: string[] = []
+  const hooks = createServer((req, res) => {
+    req.resume()
+    req.on('end', () => {
+      if (req.url === '/a' && failing) return res.writeHead(500).end()
+      got.push(req.url!)
+      res.end('ok')
+    })
+  })
+  await new Promise<void>((resolve) => hooks.listen(0, '127.0.0.1', resolve))
+  t.after(() => hooks.close())
+  const at = `http://127.0.0.1:${(hooks.address() as AddressInfo).port}`
+  const a = alerts.addDestination({ kind: 'webhook', target: `${at}/a`, label: 'A' })
+  const b = alerts.addDestination({ kind: 'webhook', target: `${at}/b`, label: 'B' })
+  await redis.hset(`${prefix}:o.x:meta`, 'opts.maxLenEvents', '10000')
+  await redis.rpush(`${prefix}:o.x:wait`, '1')
+  const input = {
+    name: 'Backlog',
+    metric: 'waiting' as const,
+    scope: { kind: 'queue' as const, queue: 'o.x' },
+    op: 'above' as const,
+    threshold: 0,
+    windowMs: 0,
+    destinations: [a.id, b.id],
+    repeatMs: 0,
+  }
+  const rule = alerts.create('t', input, 'tester')
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 2 * 60 * 60_000 })
+  await alerts.tick()
+  assert.deepEqual(got, ['/b'])
+
+  // A is taken off the rule (same condition, so it keeps firing), then starts answering.
+  alerts.update('t', rule.id, { ...input, destinations: [b.id] })
+  failing = false
+  t.mock.timers.setTime(Date.now() + 31_000)
+  await alerts.tick()
+  assert.deepEqual(got, ['/b'])
+  t.mock.timers.reset()
+  alerts.remove('t', rule.id)
 })

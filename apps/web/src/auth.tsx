@@ -5,7 +5,7 @@ import { createContext, useContext, useEffect, useRef, useState, type ReactNode 
 import { atLeast, type MeResponse, type Role } from '@bullship/shared'
 import { api, formatAgo, usePolled } from './api.ts'
 import { Dialog, Field, InputBox } from './Dialog.tsx'
-import { SignInPage } from './SignInPage.tsx'
+import { ResetPasswordPage, SignInPage } from './SignInPage.tsx'
 
 export const SIGNED_OUT = 'bullship:signed-out'
 
@@ -14,6 +14,12 @@ const Me = createContext<MeResponse>({ auth: false, setup: false, user: null })
 export function AuthGate({ children }: { children: ReactNode }) {
   const [me, setMe] = useState<MeResponse>()
   const [error, setError] = useState<string>()
+  const [hash, setHash] = useState(location.hash)
+  useEffect(() => {
+    const onHash = () => setHash(location.hash)
+    window.addEventListener('hashchange', onHash)
+    return () => window.removeEventListener('hashchange', onHash)
+  }, [])
   const load = () =>
     api<MeResponse>('/me').then(
       (m) => (setMe(m), setError(undefined)),
@@ -25,9 +31,14 @@ export function AuthGate({ children }: { children: ReactNode }) {
     window.addEventListener(SIGNED_OUT, reload)
     return () => window.removeEventListener(SIGNED_OUT, reload)
   }, [])
+  const resetToken = /^#\/reset-password\?(.*)$/.exec(hash)?.[1]
+  if (resetToken !== undefined) {
+    const token = new URLSearchParams(resetToken).get('token') ?? ''
+    return <ResetPasswordPage token={token} onDone={() => ((location.hash = '#/'), void load())} />
+  }
   if (error && !me) return <div className="error">{error}</div>
   if (!me) return null
-  if (me.auth && !me.user) return <SignInPage setup={me.setup} onSignedIn={() => void load()} />
+  if (me.auth && !me.user) return <SignInPage setup={me.setup} reset={me.reset} onSignedIn={() => void load()} />
   return <Me.Provider value={me}>{children}</Me.Provider>
 }
 

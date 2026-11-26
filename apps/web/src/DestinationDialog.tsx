@@ -3,21 +3,26 @@
 // webhook URL is caught here rather than when the first alert fires.
 import { Check, Eye, EyeOff, Hash, Mail, RefreshCw, Siren, Webhook, type LucideIcon } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
-import type { Destination, DestinationTest, NewDestination, PagerDutySeverity } from '@bullship/shared'
-import { api } from './api.ts'
+import type { Destination, DestinationTest, GeneralSettings, NewDestination, PagerDutySeverity } from '@bullship/shared'
+import { api, usePolled } from './api.ts'
 import { Dialog, Field, InputBox } from './Dialog.tsx'
 import { Logo } from './Logo.tsx'
 import { hm } from './AlertChart.tsx'
 
-type Kind = 'slack' | 'pagerduty' | 'webhook'
+type Kind = 'slack' | 'pagerduty' | 'webhook' | 'email'
 
-const TILES: Array<{ kind: Kind | 'email'; label: string; Icon: LucideIcon }> = [
+const TILES: Array<{ kind: Kind; label: string; Icon: LucideIcon }> = [
   { kind: 'slack', label: 'Slack', Icon: Hash },
   { kind: 'pagerduty', label: 'PagerDuty', Icon: Siren },
   { kind: 'webhook', label: 'Webhook', Icon: Webhook },
   { kind: 'email', label: 'Email', Icon: Mail },
 ]
-const SERVICE: Record<Kind, string> = { slack: 'Slack', pagerduty: 'PagerDuty', webhook: 'Webhook' }
+const SERVICE: Record<Kind, string> = {
+  slack: 'Slack',
+  pagerduty: 'PagerDuty',
+  webhook: 'Webhook',
+  email: 'The mail server',
+}
 const SLACK_URL = /^https:\/\/hooks\.slack\.com\/services\/\S+$/
 const randomSecret = () =>
   Array.from(crypto.getRandomValues(new Uint8Array(24)), (b) => b.toString(16).padStart(2, '0')).join('')
@@ -35,6 +40,7 @@ function maskUrl(url: string): string {
 }
 
 export function DestinationDialog({ onClose, onAdded }: { onClose: () => void; onAdded: (d: Destination) => void }) {
+  const { data: general } = usePolled<GeneralSettings>('/settings')
   const [kind, setKind] = useState<Kind>('slack')
   const [name, setName] = useState('')
   const [channel, setChannel] = useState('')
@@ -63,7 +69,9 @@ export function DestinationDialog({ onClose, onAdded }: { onClose: () => void; o
       ? SLACK_URL.test(target.trim())
       : kind === 'pagerduty'
         ? /^[\w-]{20,64}$/.test(target.trim())
-        : /^https?:\/\/\S+$/.test(target.trim())
+        : kind === 'email'
+          ? /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(target.trim())
+          : /^https?:\/\/\S+$/.test(target.trim())
   const named = kind !== 'slack' || !!(name.trim() || channel.trim())
 
   const sendTest = async () => {
@@ -129,7 +137,7 @@ export function DestinationDialog({ onClose, onAdded }: { onClose: () => void; o
     >
       <div className="dl-tiles" role="radiogroup" aria-label="Type">
         {TILES.map(({ kind: k, label, Icon }) =>
-          k === 'email' ? (
+          k === 'email' && !general?.email ? (
             <span
               key={k}
               className="dl-tile"
@@ -181,7 +189,7 @@ export function DestinationDialog({ onClose, onAdded }: { onClose: () => void; o
           <InputBox>
             <input
               value={name}
-              placeholder={kind === 'pagerduty' ? 'Payments escalation' : 'Ops webhook'}
+              placeholder={kind === 'pagerduty' ? 'Payments escalation' : kind === 'email' ? 'On-call' : 'Ops webhook'}
               onChange={(e) => setName(e.target.value)}
             />
           </InputBox>
@@ -254,6 +262,24 @@ export function DestinationDialog({ onClose, onAdded }: { onClose: () => void; o
             </Field>
           </div>
         </>
+      )}
+
+      {kind === 'email' && (
+        <Field
+          label="Address"
+          hint="Bullship emails it when an alert fires and when it resolves, through BULLSHIP_SMTP_URL."
+        >
+          <InputBox mono>
+            <input
+              type="email"
+              value={target}
+              spellCheck={false}
+              autoComplete="off"
+              placeholder="oncall@example.com"
+              onChange={(e) => (setTarget(e.target.value), reset())}
+            />
+          </InputBox>
+        </Field>
       )}
 
       {kind === 'webhook' && (

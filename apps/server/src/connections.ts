@@ -168,14 +168,18 @@ export class ConnectionStore {
     return config
   }
 
-  async remove(id: string) {
+  /** Throws the error remove() would, without removing anything. */
+  assertRemovable(id: string) {
     this.assertEditable()
+    if (this.saved.some((c) => c.id === id)) return
+    if (this.env.some((c) => c.id === id))
+      throw new ConnectionInputError('This connection is set by an environment variable; remove it there', 400)
+    throw new ConnectionInputError(`Unknown connection: ${id}`, 404)
+  }
+
+  async remove(id: string) {
+    this.assertRemovable(id)
     const index = this.saved.findIndex((c) => c.id === id)
-    if (index === -1) {
-      if (this.env.some((c) => c.id === id))
-        throw new ConnectionInputError('This connection is set by an environment variable; remove it there', 400)
-      throw new ConnectionInputError(`Unknown connection: ${id}`, 404)
-    }
     this.saved.splice(index, 1)
     this.save()
     await this.pool.remove(id)

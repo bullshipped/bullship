@@ -655,6 +655,8 @@ input[aria-invalid='true']:focus-visible { box-shadow: 0 0 0 1px var(--red), 0 0
 .form-error svg { flex: none; }
 button.signin-submit { height: 36px; width: 100%; margin-top: 4px; }
 .signin-foot { margin: 0; padding-top: 20px; border-top: 1px solid var(--border); text-align: center; color: var(--muted); font-size: var(--text-sm); }
+.signin-foot .signin-forgot { display: block; height: auto; margin: var(--space-2) auto 0; padding: 0; background: none; box-shadow: none; color: var(--fg); font: inherit; text-decoration: underline; text-underline-offset: 3px; }
+.signin-foot .signin-forgot:hover { text-decoration-thickness: 2px; }
 
 /* Signed-in user, bottom left of the sidebar; the footer's icons stay on the right. */
 .user { position: relative; flex: 1; min-width: 0; margin-left: -8px; }
@@ -1160,6 +1162,7 @@ button.cn-more { width: 28px; padding: 0; }
 .st-tr:last-child { border-bottom: 0; }
 .st-th { padding-top: 10px; padding-bottom: 10px; color: var(--muted); font-size: 12.5px; }
 .st-td-muted { color: var(--muted); }
+.st-tr.st-act { grid-template-columns: 110px minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1.2fr); }
 .st-tr .row-end { display: flex; justify-content: flex-end; gap: 6px; }
 .st-tr .avatar.lg { width: 30px; height: 30px; }
 .st-you { margin-left: 8px; padding: 1px 6px; border-radius: 4px; background: var(--hover); color: var(--muted); font-size: 11px; font-weight: 500; }
@@ -1281,3 +1284,17 @@ input[type='checkbox']:focus-visible { outline: 2px solid var(--blue); outline-o
 .table.jobs td.job-id > a { display: inline-flex; max-width: calc(100% - 16px); vertical-align: middle; }
 .table.jobs .job-id-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .table.jobs .job-id-at { flex: none; white-space: pre; color: var(--muted); }
+
+/* The error boundary's page. */
+.crash {
+  max-width: 640px;
+  margin: 15vh auto;
+  padding: 0 var(--space-6);
+}
+.crash pre {
+  white-space: pre-wrap;
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--code);
+}

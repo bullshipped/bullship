@@ -1,7 +1,7 @@
 // Settings, in sections: General (this server and your display preferences), Members (admins),
 // Alert destinations, Queue grouping for the current connection, and Your account. Each section is
 // a card of rows: the label and help on the left, the control on the right.
-import { Bell, Check, Pencil, Plus, Send, Server, Settings, Trash2, User, Users, Layers } from 'lucide-react'
+import { Bell, Check, History, Pencil, Plus, Send, Server, Settings, Trash2, User, Users, Layers } from 'lucide-react'
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import {
   assignGroups,
@@ -15,6 +15,7 @@ import {
 import { api, formatAgo, formatCount, usePolled } from './api.ts'
 import { browserOf, ChangePasswordDialog, reloadMe, useDenied, useMe, useSessions } from './auth.tsx'
 import { UsersSection } from './UsersSection.tsx'
+import { ActivitySection } from './ActivitySection.tsx'
 import { DEST_ICON } from './AlertsPage.tsx'
 import { DestinationDialog } from './DestinationDialog.tsx'
 import { Frame, RowMenu, useConfirm, useFlash } from './components.tsx'
@@ -59,6 +60,7 @@ export function SettingsPage({
                   icon: <Users size={15} aria-hidden="true" />,
                   count: people?.users.length,
                 },
+                { id: 'activity', label: 'Activity', icon: <History size={15} aria-hidden="true" /> },
               ]
             : []),
           {
@@ -121,6 +123,8 @@ export function SettingsPage({
           <div className="st-main">
             {current === 'members' ? (
               <UsersSection />
+            ) : current === 'activity' ? (
+              <ActivitySection />
             ) : current === 'destinations' ? (
               <DestinationsSection />
             ) : current === 'grouping' ? (

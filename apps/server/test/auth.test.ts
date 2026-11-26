@@ -20,7 +20,6 @@ const auth = await createAuth({ enabled: true, dataDir })
 const service = new QueueService(pool)
 const alerts = await AlertService.open(pool, service, { dataDir })
 const app = new Hono()
-app.on(['GET', 'POST'], '/api/auth/*', (c) => auth.handler(c.req.raw))
 app.route(
   '/api',
   createApi(
@@ -153,4 +152,45 @@ test('people change their own password; an admin reset signs the person out ever
   assert.equal((await call('/me', { cookie: fresh })).body.user, null, 'old sessions end')
   const back = await call('/auth/sign-in/email', { body: { email: 'viewer@example.com', password: 'reset by admin' } })
   assert.equal(back.status, 200)
+})
+
+test('a huge body is refused unread, and another site cannot make the browser write', async () => {
+  const big = await app.request(`${base}/api/auth/sign-in/email`, {
+    method: 'POST',
+    headers: { origin: base, 'content-type': 'application/json' },
+    body: JSON.stringify({ email: 'x'.repeat(2 * 1024 * 1024), password: 'x' }),
+  })
+  assert.equal(big.status, 413)
+  const cookie = await signIn('ada@example.com')
+  // What a hidden form on another site sends: a text body, the other site's Origin.
+  const form = await app.request(`${base}/api/c/x/queues/q/obliterate`, {
+    method: 'POST',
+    headers: { origin: 'https://evil.example', 'content-type': 'text/plain', cookie },
+    body: '{"confirm":"q"}',
+  })
+  assert.equal(form.status, 415)
+  const bodiless = await app.request(`${base}/api/c/x/queues/q/pause`, {
+    method: 'POST',
+    headers: { origin: 'https://evil.example', cookie },
+  })
+  assert.equal(bodiless.status, 403)
+  // From Bullship's own page the same write gets through to the route (an unknown connection here).
+  const own = await call('/c/x/queues/q/pause', { cookie, body: {} })
+  assert.equal(own.status, 404)
+})
+
+test('behind a proxy, writes from its public address pass however it writes X-Forwarded-Host', async () => {
+  const cookie = await signIn('ada@example.com')
+  for (const forwarded of ['bullship.example.com', 'Bullship.Example.com:443', 'bullship.example.com, 10.0.0.5:3200']) {
+    const res = await app.request('http://127.0.0.1:3200/api/c/x/queues/q/pause', {
+      method: 'POST',
+      headers: { origin: 'https://bullship.example.com', 'x-forwarded-host': forwarded, cookie },
+    })
+    assert.equal(res.status, 404, forwarded)
+  }
+  const foreign = await app.request('http://127.0.0.1:3200/api/c/x/queues/q/pause', {
+    method: 'POST',
+    headers: { origin: 'https://evil.example', 'x-forwarded-host': 'bullship.example.com', cookie },
+  })
+  assert.equal(foreign.status, 403)
 })

@@ -10,6 +10,9 @@ export class RedisUnavailableError extends Error {
   }
 }
 
+/** A connection id that isn't configured; the API answers 404. */
+export class UnknownConnectionError extends Error {}
+
 const IDLE_CLOSE_MS = 10 * 60_000
 const FAILURE_BACKOFF_BASE_MS = 2_000
 const FAILURE_BACKOFF_MAX_MS = 60_000
@@ -73,7 +76,7 @@ export class RedisPool {
 
   get(id: string): Promise<Redis> {
     const config = this.connections.get(id)
-    if (!config) return Promise.reject(new Error(`Unknown connection: ${id}`))
+    if (!config) return Promise.reject(new UnknownConnectionError(`Unknown connection: ${id}`))
     let slot = this.slots.get(id)
     if (!slot) {
       slot = { lastUsedAt: Date.now(), failures: 0, retryAt: 0 }
@@ -99,6 +102,8 @@ export class RedisPool {
       lazyConnect: true,
       connectionName: 'bullship',
       enableOfflineQueue: false,
+      // The ready check needs INFO, which ACL-limited users may lack; ioredis then logs on every connect.
+      enableReadyCheck: false,
       maxRetriesPerRequest: 1,
       connectTimeout: 5_000,
       commandTimeout: 30_000,

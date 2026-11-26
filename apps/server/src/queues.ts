@@ -93,6 +93,8 @@ export const LIMITS = {
   backlogSample: 50,
   /** Job filters BullMQ can't index read at most this many of a tab's newest jobs. */
   filterScan: 5_000,
+  /** A payload text filter stops after reading this many bytes of payloads (about 25 ms of Redis time). */
+  filterBytes: 16 * 1024 * 1024,
   /** Newest jobs per state read to count new arrivals for the "N new jobs" pill. */
   freshScan: 1_000,
   /** Newest failed jobs the Errors tab groups (it reads each job's reason, finish time and name). */
@@ -186,9 +188,30 @@ export class QueueService {
   private readonly queueNames = new SharedResults<{ names: string[]; truncated: boolean }>({ max: 64, ttlMs: 10_000 })
   private readonly counts = new SharedResults<QueueSummary[]>({ max: 64, ttlMs: 2_000 })
   private readonly clients = new SharedResults<string | null>({ max: 64, ttlMs: 5_000 })
+  // Scripts that read many jobs: identical calls within 2 s share one run, and see heavy().
+  private readonly heavyResults = new SharedResults<unknown>({ max: 128, ttlMs: 2_000 })
+  private readonly heavyQueue = new Map<string, Promise<unknown>>()
 
   constructor(pool: RedisPool) {
     this.pool = pool
+  }
+
+  /**
+   * Runs a script that reads many jobs. Redis runs one script at a time and answers nobody else
+   * meanwhile, workers included, so a connection's heavy scripts run one after another, never
+   * together: other clients get Redis between them. Identical calls (same key) within 2 s share
+   * one run, so many people polling one view cost one script.
+   */
+  private heavy<T>(connectionId: string, key: string, run: () => Promise<T>): Promise<T> {
+    return this.heavyResults.run(`${connectionId}\u0000${key}`, () => {
+      const next = (this.heavyQueue.get(connectionId) ?? Promise.resolve()).then(run)
+      const tail = next.catch(() => undefined)
+      this.heavyQueue.set(connectionId, tail)
+      void tail.then(() => {
+        if (this.heavyQueue.get(connectionId) === tail) this.heavyQueue.delete(connectionId)
+      })
+      return next
+    }) as Promise<T>
   }
 
   cacheSizes(): Record<string, number> {
@@ -456,9 +479,9 @@ export class QueueService {
   async errorGroups(connectionId: string, queue: string, since?: number): Promise<QueueErrorsResponse> {
     const redis = scripts(await this.pool.get(connectionId))
     const base = this.queueKey(connectionId, queue)
-    const row = (await redis.bsErrors(`${base}failed`, base, LIMITS.errorSample, ...(since ? [since] : []))) as Array<
-      string | number
-    >
+    const row = (await this.heavy(connectionId, `errors|${base}|${since ?? ''}`, () =>
+      redis.bsErrors(`${base}failed`, base, LIMITS.errorSample, ...(since ? [since] : []))
+    )) as Array<string | number>
     const groups: ErrorGroup[] = []
     for (let i = 1; i < row.length; i += 5) {
       groups.push({
@@ -572,7 +595,13 @@ export class QueueService {
     const { slotMs, slots } = ERROR_SLOTS[window]
     const off = tzOffset * 60_000
     const slotStart = Math.floor((now - off) / slotMs) * slotMs + off - (slots - 1) * slotMs
-    const [rawState, failed] = await Promise.all([redis.hgetall(stateKey), redis.zcard(`${base}failed`)])
+    const [rawState, failed, top] = await Promise.all([
+      redis.hgetall(stateKey),
+      redis.zcard(`${base}failed`),
+      redis.zrange(`${base}failed`, -1, -1, 'WITHSCORES'),
+    ])
+    // In the shared result's key, so a new failure is never hidden by it.
+    const newest = top[1] ?? ''
     const entries = new Map<string, ErrorStateEntry>()
     for (const [fp, json] of Object.entries(rawState)) {
       try {
@@ -582,16 +611,22 @@ export class QueueService {
     const resolvedAt = Object.fromEntries(
       [...entries].filter(([, e]) => e.state === 'resolved').map(([fp, e]) => [fp, e.at])
     )
-    const [sampled, oldest, json] = await scripts(redis).bsErrorTab(
-      `${base}failed`,
-      base,
-      LIMITS.errorTabSample,
-      window === 'all' ? 0 : slotStart,
-      slotStart,
-      slotMs,
-      slots,
-      now,
-      JSON.stringify(Object.keys(resolvedAt).length ? resolvedAt : { '': 0 })
+    const resolved = JSON.stringify(Object.keys(resolvedAt).length ? resolvedAt : { '': 0 })
+    const [sampled, oldest, json] = await this.heavy(
+      connectionId,
+      `errtab|${base}|${window}|${slotStart}|${resolved}|${failed}|${newest}`,
+      () =>
+        scripts(redis).bsErrorTab(
+          `${base}failed`,
+          base,
+          LIMITS.errorTabSample,
+          window === 'all' ? 0 : slotStart,
+          slotStart,
+          slotMs,
+          slots,
+          now,
+          resolved
+        )
     )
     const parsed = JSON.parse(json) as unknown
     const raw = (Array.isArray(parsed) ? parsed : []) as Array<Record<string, any>>
@@ -688,6 +723,7 @@ export class QueueService {
     }
     if (entry) await redis.hset(key, body.fp, JSON.stringify(entry))
     else await redis.hdel(key, body.fp)
+    this.heavyResults.invalidate(`${connectionId}\u0000`)
     return entry
   }
 
@@ -725,15 +761,17 @@ export class QueueService {
     const stripFrom = Math.floor(now / slotMs) * slotMs - (slots - 1) * slotMs
     const [list, json] = await Promise.all([
       this.clientList(connectionId),
-      scripts(redis).bsWorkers(
-        this.queueKey(connectionId, queue),
-        now - 3_600_000,
-        stripFrom,
-        slotMs,
-        slots,
-        LIMITS.workerScan,
-        LIMITS.workerActive,
-        6
+      this.heavy(connectionId, `workers|${queue}|${stripFrom}`, () =>
+        scripts(redis).bsWorkers(
+          this.queueKey(connectionId, queue),
+          now - 3_600_000,
+          stripFrom,
+          slotMs,
+          slots,
+          LIMITS.workerScan,
+          LIMITS.workerActive,
+          6
+        )
       ),
     ])
     const act = JSON.parse(json) as {
@@ -1064,8 +1102,8 @@ export class QueueService {
     const from = Math.max(0, Math.floor(opts.start) || 0)
     const filter = opts.filter ?? {}
     const filtering = Object.keys(filter).length > 0
-    const spec = JSON.stringify(filter)
-    const fresh = opts.since ? this.freshCount(redis, base, opts.tab, opts.since, spec) : undefined
+    const spec = filterSpec(filter)
+    const fresh = opts.since ? this.freshCount(connectionId, redis, base, opts.tab, opts.since, spec) : undefined
     const now = Date.now()
     let sortNote: string | undefined
 
@@ -1082,7 +1120,11 @@ export class QueueService {
       spec,
     ]
     for (const state of states) args.push(state, STATE_KEY[state], LIST_STATES.has(state) ? 'l' : 'z')
-    const row = (await scripts(redis).bsSort(base, ...args)) as Array<string | number>
+    const row = await this.heavy(
+      connectionId,
+      `sort|${base}|${args.join('|')}`,
+      () => scripts(redis).bsSort(base, ...args) as Promise<Array<string | number>>
+    )
     if (Number(row[0]) !== -1) {
       const stateOf = new Map<string, JobState>()
       const ids: string[] = []
@@ -1125,6 +1167,7 @@ export class QueueService {
 
   /** Jobs in the tab that arrived after `since` and match the filter; see FRESH_JOBS. */
   private async freshCount(
+    connectionId: string,
     redis: Redis,
     base: string,
     tab: JobTab,
@@ -1136,7 +1179,9 @@ export class QueueService {
     const args: Array<string | number> = [field, since, LIMITS.freshScan, spec]
     for (const state of JOB_TABS[tab])
       args.push(STATE_KEY[state], LIST_STATES.has(state) ? 'l' : 'z', ORDERED_STATES.has(state) ? '1' : '0')
-    return Number(await scripts(redis).bsFresh(base, ...args))
+    return Number(
+      await this.heavy(connectionId, `fresh|${base}|${args.join('|')}`, () => scripts(redis).bsFresh(base, ...args))
+    )
   }
 
   /** Job names among the tab's newest jobs with their counts, most common first (at most 50). */
@@ -1144,7 +1189,10 @@ export class QueueService {
     const redis = await this.pool.get(connectionId)
     const args: Array<string | number> = [LIMITS.filterScan]
     for (const state of JOB_TABS[tab]) args.push(STATE_KEY[state], LIST_STATES.has(state) ? 'l' : 'z')
-    const row = await scripts(redis).bsNames(this.queueKey(connectionId, queue), ...args)
+    const key = this.queueKey(connectionId, queue)
+    const row = await this.heavy(connectionId, `names|${key}|${args.join('|')}`, () =>
+      scripts(redis).bsNames(key, ...args)
+    )
     const out: Array<{ name: string; count: number }> = []
     for (let i = 0; i < row.length; i += 2) out.push({ name: String(row[i]), count: Number(row[i + 1]) })
     return out.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)).slice(0, 50)
@@ -1166,10 +1214,14 @@ export class QueueService {
       LIMITS.maxBulk,
       LIMITS.maxSortJobs,
       LIMITS.filterScan,
-      JSON.stringify(filter),
+      filterSpec(filter),
     ]
     for (const state of JOB_TABS[tab]) args.push(state, STATE_KEY[state], LIST_STATES.has(state) ? 'l' : 'z')
-    const row = (await scripts(redis).bsSort(base, ...args)) as Array<string | number>
+    const row = await this.heavy(
+      connectionId,
+      `sort|${base}|${args.join('|')}`,
+      () => scripts(redis).bsSort(base, ...args) as Promise<Array<string | number>>
+    )
     const out: Array<{ id: string; state: JobState }> = []
     for (let i = 2; i < row.length; i += 2) out.push({ id: String(row[i]), state: row[i + 1] as JobState })
     return out
@@ -1402,6 +1454,17 @@ export class QueueService {
     targets: string[],
     windowMs: number
   ): Promise<{ values: Map<string, number>; problem?: string }> {
+    if (metric === 'down') {
+      // 1 when the connection can't be opened or doesn't answer a PING within 5 s.
+      const up = await this.pool
+        .get(connectionId)
+        .then((r) => Promise.race([r.ping(), new Promise((_, no) => setTimeout(no, 5_000))]))
+        .then(
+          () => 0,
+          () => 1
+        )
+      return { values: new Map([['', up]]) }
+    }
     const redis = await this.pool.get(connectionId)
     const values = new Map<string, number>()
     const now = Date.now()
@@ -1684,12 +1747,14 @@ export class QueueService {
     } finally {
       await q.close().catch(() => {})
       this.counts.invalidate(connectionId)
+      this.heavyResults.invalidate(`${connectionId}\u0000`)
     }
   }
 
   forgetQueues(connectionId: string) {
     this.queueNames.invalidate(connectionId)
     this.counts.invalidate(connectionId)
+    this.heavyResults.invalidate(`${connectionId}\u0000`)
   }
 }
 
@@ -2004,4 +2069,9 @@ export function summarizeFlow(nodes: FlowNode[]): FlowSummary {
       parent: { queue: nodes[culprit.parent].queue, id: nodes[culprit.parent].id, name: nodes[culprit.parent].name },
     },
   }
+}
+
+/** The filter as the Lua scripts take it; a payload search carries its byte budget. */
+function filterSpec(filter: JobFilter): string {
+  return JSON.stringify(filter.data ? { ...filter, maxBytes: LIMITS.filterBytes } : filter)
 }

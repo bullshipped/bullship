@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import type { BetterAuthOptions } from 'better-auth'
 import type { Context, MiddlewareHandler } from 'hono'
 import { atLeast, ROLES, type MeResponse, type Role } from '@bullship/shared'
+import type { Mailer } from './mail.ts'
 
 export type User = NonNullable<MeResponse['user']>
 export type AuthEnv = { Variables: { user: User } }
@@ -15,11 +16,16 @@ export type AuthEnv = { Variables: { user: User } }
 export interface Auth {
   /** False with BULLSHIP_AUTH=false: nobody signs in and everyone is an admin. */
   enabled: boolean
-  /** Answers /api/auth/*: sign-in, sign-out, and the admin endpoints for users. */
-  handler(request: Request): Promise<Response>
+  /**
+   * Answers /api/auth/*: sign-in, sign-out, and the admin endpoints for users. clientIp is the
+   * socket's address; the sign-in rate limit counts per address, so give it whenever there is one.
+   */
+  handler(request: Request, clientIp?: string): Promise<Response>
   user(headers: Headers): Promise<User | null>
   /** True until the first account exists. */
   setup(): boolean
+  /** True when a forgotten password can be reset by email. */
+  reset: boolean
   /** When each person was last active (their newest session) and who created this Bullship. */
   activity(): { lastActive: Record<string, number>; firstUser?: string }
   /** When the person last changed their password. */
@@ -42,6 +48,10 @@ export async function createAuth(opts: {
   dataDir: string
   secret?: string
   url?: string
+  /** Proxies whose X-Forwarded-For is believed (BULLSHIP_TRUSTED_PROXIES); without them it is ignored. */
+  trustedProxies?: string[]
+  /** Sends password reset links. They point at `url`, so both are needed. */
+  mail?: Mailer
 }): Promise<Auth> {
   if (!opts.enabled) {
     return {
@@ -49,6 +59,7 @@ export async function createAuth(opts: {
       handler: async () => Response.json({ error: 'Sign-in is off (BULLSHIP_AUTH=false)' }, { status: 404 }),
       user: async () => NOBODY,
       setup: () => false,
+      reset: false,
       activity: () => ({ lastActive: {} }),
       passwordChangedAt: () => undefined,
     }
@@ -80,6 +91,8 @@ export async function createAuth(opts: {
     }
   }
 
+  const trusted = opts.trustedProxies ?? []
+  const reset = !!(opts.mail && opts.url)
   const ac = createAccessControl(defaultStatements)
   const roles = {
     viewer: ac.newRole({ user: [], session: [] }),
@@ -97,8 +110,33 @@ export async function createAuth(opts: {
       // Behind a TLS-terminating proxy the request arrives as http://, so without this the
       // browser's https:// Origin fails the check. A cross-site page can't set these headers.
       trustedProxyHeaders: !opts.url,
+      // The rate limit counts per client address. Without trusted proxies that is the socket's
+      // address only (withClientIp puts it in CLIENT_IP), so a made-up X-Forwarded-For can neither
+      // dodge the limit nor push someone else's address over it. With trusted proxies, the
+      // address the nearest untrusted hop reported counts.
+      ipAddress: trusted.length
+        ? { ipAddressHeaders: ['x-forwarded-for'], trustedProxies: trusted }
+        : { ipAddressHeaders: [CLIENT_IP] },
     },
-    emailAndPassword: { enabled: true, minPasswordLength: 8 },
+    emailAndPassword: {
+      enabled: true,
+      minPasswordLength: 8,
+      // A reset link must point at BULLSHIP_URL: one built from the request's Host header would let
+      // anyone send a victim a link to their own site, carrying the victim's token.
+      ...(reset && {
+        resetPasswordTokenExpiresIn: 30 * 60,
+        revokeSessionsOnPasswordReset: true,
+        sendResetPassword: async ({ user, token }) => {
+          const link = `${opts.url!.replace(/\/$/, '')}/#/reset-password?token=${encodeURIComponent(token)}`
+          // Not awaited: how long the answer takes must not say whether the address has an account.
+          void opts.mail!(
+            user.email,
+            'Reset your Bullship password',
+            `Someone asked to reset the password of ${user.email} on Bullship.\n\nSet a new one within 30 minutes:\n${link}\n\nIf it wasn't you, ignore this email; your password stays as it is.\n`
+          ).catch((e: Error) => console.error(`Password reset email to ${user.email} failed: ${e.message}`))
+        },
+      }),
+    },
     // Bullship sends no email, so accounts are never verified and people change their own email directly.
     user: { changeEmail: { enabled: true, updateEmailWithoutVerification: true } },
     rateLimit: { enabled: true },
@@ -126,6 +164,7 @@ export async function createAuth(opts: {
   return {
     enabled: true,
     setup: () => userCount() === 0,
+    reset,
     activity() {
       const rows = db.prepare('SELECT userId, max(updatedAt) AS at FROM session GROUP BY userId').all() as Array<{
         userId: string
@@ -151,7 +190,8 @@ export async function createAuth(opts: {
       const { id, name, email, role } = session.user as typeof session.user & { role?: string }
       return { id, name, email, role: (ROLES as readonly string[]).includes(role ?? '') ? (role as Role) : 'viewer' }
     },
-    async handler(request) {
+    async handler(original, clientIp) {
+      const request = withClientIp(original, clientIp, trusted.length > 0)
       const path = new URL(request.url).pathname
       if (path.startsWith('/api/auth/sign-up/')) {
         // Only the first account signs itself up; one at a time, so two people opening a new
@@ -197,6 +237,22 @@ export async function createAuth(opts: {
   }
 }
 
+const CLIENT_IP = 'x-bullship-client-ip'
+
+/** The request as Better Auth should see it: a client-supplied CLIENT_IP is dropped, and the
+ * socket's address is added, as CLIENT_IP or, behind trusted proxies, as the last X-Forwarded-For hop. */
+function withClientIp(request: Request, ip: string | undefined, behindProxies: boolean): Request {
+  const headers = new Headers(request.headers)
+  headers.delete(CLIENT_IP)
+  if (!behindProxies) headers.delete('x-forwarded-for')
+  if (ip) {
+    const forwarded = headers.get('x-forwarded-for')
+    if (behindProxies) headers.set('x-forwarded-for', forwarded ? `${forwarded}, ${ip}` : ip)
+    else headers.set(CLIENT_IP, ip)
+  }
+  return new Request(request, { headers })
+}
+
 /** Requires a signed-in user with the role the route needs, and puts the user on the context. */
 export function requireRole(auth: Auth): MiddlewareHandler<AuthEnv> {
   return async (c, next) => {
@@ -211,7 +267,12 @@ export function requireRole(auth: Auth): MiddlewareHandler<AuthEnv> {
 }
 
 export async function me(auth: Auth, c: Context): Promise<MeResponse> {
-  return { auth: auth.enabled, setup: auth.setup(), user: await auth.user(c.req.raw.headers) }
+  return {
+    auth: auth.enabled,
+    setup: auth.setup(),
+    ...(auth.reset && { reset: true }),
+    user: await auth.user(c.req.raw.headers),
+  }
 }
 
 const article = (role: Role) => (role === 'viewer' ? 'a' : 'an')

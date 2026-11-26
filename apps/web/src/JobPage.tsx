@@ -196,14 +196,21 @@ function Timeline({ job, now }: { job: JobDetail; now: number }) {
             <i className="ji-dot hollow" />
             Added
           </span>
-          <b className="ji-time">{clock(job.timestamp)}</b>
+          {/* A job hash written by hand or damaged can lack its timestamp: don't show 1 Jan 1970. */}
+          <b className="ji-time">{job.timestamp ? clock(job.timestamp) : 'Unknown'}</b>
           <span className="ji-sub">
-            {day(job.timestamp)}
+            {job.timestamp ? day(job.timestamp) : 'no timestamp'}
             {job.parent ? ' · by parent' : ''}
           </span>
         </div>
         <Gap
-          label={started ? `waited ${dur(started - job.timestamp)}` : job.state === 'delayed' ? 'delayed' : 'waiting'}
+          label={
+            started && job.timestamp
+              ? `waited ${dur(started - job.timestamp)}`
+              : job.state === 'delayed'
+                ? 'delayed'
+                : 'waiting'
+          }
         />
         <div className="ji-cell">
           <span className="ji-label">

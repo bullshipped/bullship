@@ -1,8 +1,11 @@
+import { getConnInfo } from '@hono/node-server/conninfo'
 import { Hono } from 'hono'
-import type { Context } from 'hono'
+import type { Context, MiddlewareHandler } from 'hono'
+import { bodyLimit } from 'hono/body-limit'
 import bullmqPkg from 'bullmq/package.json' with { type: 'json' }
 import bullshipPkg from '../package.json' with { type: 'json' }
 import type {
+  ActivityResponse,
   GeneralSettings,
   MembersActivity,
   AlertOperator,
@@ -18,13 +21,17 @@ import type {
 } from '@bullship/shared'
 import { atLeast, ERROR_WINDOWS, JOB_SORTS, JOB_STATES, JOB_TABS, QUEUE_FILTERS, QUEUE_SORTS } from '@bullship/shared'
 import type { AlertService } from './alerts.ts'
+import { describeWrite, type AuditLog } from './audit.ts'
 import { testConnection, type ConnectionMonitor } from './connection-health.ts'
 import { me, requireRole, type Auth, type AuthEnv } from './auth.ts'
 import { ConnectionInputError, connectionPrefix, connectionUrl, type ConnectionStore } from './connections.ts'
 import { LIMITS, NotFoundError, type JobFilter, type QueueService } from './queues.ts'
-import { RedisUnavailableError, type RedisPool } from './redis-pool.ts'
+import { RedisUnavailableError, UnknownConnectionError, type RedisPool } from './redis-pool.ts'
 
 const RETRYABLE = new Set<JobState>(['failed', 'completed'])
+/** Request bodies are small JSON; job data can be edited up to JOB_DATA_MAX. */
+const BODY_MAX = 1024 * 1024
+const JOB_DATA_MAX = 16 * 1024 * 1024
 
 export function createApi(
   pool: RedisPool,
@@ -33,20 +40,53 @@ export function createApi(
   auth: Auth,
   alerts: AlertService,
   monitor: ConnectionMonitor,
-  general: { url?: string; dataDir: string } = { dataDir: '' }
+  general: { url?: string; dataDir: string; audit?: AuditLog; email?: boolean } = { dataDir: '' }
 ) {
   const api = new Hono<AuthEnv>()
 
   api.onError((error, c) => {
-    if (error instanceof NotFoundError) return c.json({ error: error.message }, 404)
+    if (error instanceof NotFoundError || error instanceof UnknownConnectionError)
+      return c.json({ error: error.message }, 404)
     if (error instanceof BadRequest) return c.json({ error: error.message }, 400)
     if (error instanceof ConnectionInputError) return c.json({ error: error.message }, error.status)
     if (error instanceof RedisUnavailableError) {
       c.header('Retry-After', String(Math.max(1, Math.ceil((error.retryAt - Date.now()) / 1000))))
       return c.json({ error: error.message }, 503)
     }
+    // The socket dropped between commands (Redis restarted): ioredis reconnects on its own.
+    if (/Stream isn't writeable|Connection is closed/.test(error.message)) {
+      c.header('Retry-After', '5')
+      return c.json({ error: `Redis is reconnecting: ${error.message}` }, 503)
+    }
     console.error(error)
     return c.json({ error: error.message || 'Internal error' }, 500)
+  })
+
+  // Before anything reads a body, signed in or not: a huge body is refused unread.
+  api.use('*', (c, next) => {
+    const max = c.req.method === 'PUT' && /\/jobs\/[^/]+\/data$/.test(c.req.path) ? JOB_DATA_MAX : BODY_MAX
+    return bodyLimit({
+      maxSize: max,
+      onError: (c) => c.json({ error: `The request is over ${max / 1024 / 1024} MB` }, 413),
+    })(c, next)
+  })
+  api.use('*', sameOrigin(general.url))
+  api.on(['GET', 'POST'], '/auth/*', async (c) => {
+    // Admin changes to people are recorded with who made them.
+    const admin = general.audit && c.req.method === 'POST' && c.req.path.startsWith('/api/auth/admin/')
+    const input = admin
+      ? ((await c.req.raw
+          .clone()
+          .json()
+          .catch(() => undefined)) as Record<string, unknown>)
+      : undefined
+    const res = await auth.handler(c.req.raw, clientIp(c))
+    if (admin && res.ok) {
+      const what = describeWrite('POST', c.req.path, input)
+      const user = await auth.user(c.req.raw.headers)
+      if (what && user) general.audit!.record({ who: user.name || user.email, ...what })
+    }
+    return res
   })
 
   api.get('/health', (c) => {
@@ -64,6 +104,20 @@ export function createApi(
 
   // Every other route needs a signed-in user with the role it calls for (see minimumRole).
   api.use('*', requireRole(auth))
+
+  // Writes that succeed go in the activity log.
+  api.use('*', async (c, next) => {
+    const write = general.audit && c.req.method !== 'GET' && c.req.method !== 'HEAD' && c.req.method !== 'OPTIONS'
+    const input = write
+      ? ((await c.req.json().catch(() => undefined)) as Record<string, unknown> | undefined)
+      : undefined
+    await next()
+    if (!write || c.res.status >= 400) return
+    const what = describeWrite(c.req.method, c.req.path, input)
+    const user = c.get('user')
+    if (what)
+      general.audit!.record({ who: user.id === 'anonymous' ? 'Admin (sign-in off)' : user.name || user.email, ...what })
+  })
 
   api.get('/connections', (c) =>
     c.json<ConnectionsResponse>({
@@ -114,8 +168,10 @@ export function createApi(
 
   api.delete('/connections/:id', async (c) => {
     const id = c.req.param('id')
-    await store.remove(id)
+    // Alert data first: if removing the connection then fails, it still works, minus its alerts.
+    store.assertRemovable(id)
     alerts.removeConnection(id)
+    await store.remove(id)
     service.forgetQueues(id)
     monitor.forget(id)
     return c.json({ ok: true })
@@ -440,12 +496,20 @@ export function createApi(
       encrypted: store.encrypted,
       connectionsEditable: store.editable,
       dataDir: general.dataDir,
+      email: !!general.email,
     })
   )
   /** Settings › Members: last active per person, for admins (it reads every session). */
   api.get('/members/activity', (c) => {
     if (!atLeast(c.get('user').role, 'admin')) return c.json({ error: 'This needs the admin role' }, 403)
     return c.json<MembersActivity>(auth.activity())
+  })
+  /** Settings › Activity: the writes people made, newest first, for admins. */
+  api.get('/activity', (c) => {
+    if (!atLeast(c.get('user').role, 'admin')) return c.json({ error: 'This needs the admin role' }, 403)
+    return c.json<ActivityResponse>(
+      general.audit?.list(num(c, 'before', 0) || undefined) ?? { entries: [], more: false }
+    )
   })
   /** Settings › Your account: what Better Auth's session doesn't say. */
   api.get('/account', (c) => c.json({ passwordChangedAt: auth.passwordChangedAt(c.get('user').id) ?? null }))
@@ -528,6 +592,52 @@ export function createApi(
 }
 
 class BadRequest extends Error {}
+
+/**
+ * Refuses writes a browser sends on another site's behalf. A page elsewhere can make the browser
+ * POST here (a form, or fetch without CORS), with the session cookie when the site counts as the
+ * same site. Such a request names its site in Sec-Fetch-Site and Origin, and a form can only send
+ * form or text bodies. So writes must be JSON or bodiless, and when the browser says where they
+ * come from, it must be this host. Scripts that send neither header (curl, the bench) are not a
+ * browser acting for someone, and pass.
+ */
+function sameOrigin(url?: string): MiddlewareHandler {
+  const pinned = url ? new URL(url).host : undefined
+  return async (c, next) => {
+    if (c.req.method === 'GET' || c.req.method === 'HEAD' || c.req.method === 'OPTIONS') return next()
+    const type = c.req.header('content-type')
+    if (type && !/^application\/json\s*(;|$)/i.test(type))
+      return c.json({ error: 'Send JSON, with content-type: application/json' }, 415)
+    const site = c.req.header('sec-fetch-site')
+    const origin = c.req.header('origin')
+    let host: string | undefined
+    let forwarded: string | undefined
+    if (origin !== undefined) {
+      try {
+        const o = new URL(origin)
+        host = o.host
+        // A proxy may list several hosts, or keep the case and default port the browser sent.
+        const proxied = c.req.header('x-forwarded-host')?.split(',')[0].trim()
+        if (proxied) forwarded = new URL(`${o.protocol}//${proxied}`).host
+      } catch {
+        forwarded = undefined
+      }
+    }
+    const hosts = [pinned, forwarded, new URL(c.req.url).host]
+    if (site === 'cross-site' || site === 'same-site' || (origin !== undefined && !(host && hosts.includes(host))))
+      return c.json({ error: 'Cross-site request refused: open Bullship at its own address' }, 403)
+    return next()
+  }
+}
+
+/** The address the request came from, when it came over a socket (not in tests). */
+function clientIp(c: Context): string | undefined {
+  try {
+    return getConnInfo(c).remote.address
+  } catch {
+    return undefined
+  }
+}
 
 async function body<T>(c: Context): Promise<T> {
   return (await c.req.json().catch(() => {

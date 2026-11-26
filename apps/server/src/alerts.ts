@@ -32,6 +32,7 @@ import {
   type WebhookBody,
 } from '@bullship/shared'
 import { ConnectionInputError, decrypt, encrypt, hostOf } from './connections.ts'
+import type { Mailer } from './mail.ts'
 import type { QueueService } from './queues.ts'
 import type { RedisPool } from './redis-pool.ts'
 
@@ -70,7 +71,18 @@ interface TargetState {
   firedAt?: number
   notifiedAt?: number
   value?: number
+  /** A notice some destinations didn't get, tried again from retryAt. */
+  owed?: { action: 'fired' | 'resolved'; ids: string[]; tries: number; retryAt: number }
 }
+
+const NOT_SENT = {
+  sent: [] as string[],
+  failed: [] as Array<{ label: string; error: string }>,
+  failedIds: [] as string[],
+}
+/** Failed sends are tried again after 30 s, then 1, 2, 4 … minutes, at most every 10 minutes. */
+const RETRY_BASE_MS = 30_000
+const RETRY_MAX_MS = 10 * 60_000
 
 interface Reading {
   at: number
@@ -92,28 +104,32 @@ export class AlertService {
   private readonly service: QueueService
   private readonly key?: Buffer
   private readonly url?: string
+  /** Sends email destinations; without BULLSHIP_SMTP_URL there are none. */
+  private readonly mail?: Mailer
   /** The latest check of each rule; rebuilt within 30 s after a restart. */
   private readonly latest = new Map<string, Reading>()
   private timer?: ReturnType<typeof setInterval>
-  private running = false
+  /** Connections whose rules are being checked now. */
+  private readonly busy = new Set<string>()
 
   private constructor(
     db: DatabaseSync,
     pool: RedisPool,
     service: QueueService,
-    opts: { secretKey?: string; url?: string }
+    opts: { secretKey?: string; url?: string; mail?: Mailer }
   ) {
     this.db = db
     this.pool = pool
     this.service = service
     this.key = opts.secretKey ? scryptSync(opts.secretKey, 'bullship-destinations-v1', 32) : undefined
     this.url = opts.url
+    this.mail = opts.mail
   }
 
   static async open(
     pool: RedisPool,
     service: QueueService,
-    opts: { dataDir: string; secretKey?: string; url?: string }
+    opts: { dataDir: string; secretKey?: string; url?: string; mail?: Mailer }
   ): Promise<AlertService> {
     const { DatabaseSync } = await import('node:sqlite')
     mkdirSync(opts.dataDir, { recursive: true, mode: 0o700 })
@@ -206,7 +222,7 @@ export class AlertService {
     const checked = this.checkDestination(input)
     const started = Date.now()
     try {
-      const { status } = await post(input.kind, checked.target, checked.extra, this.sample())
+      const { status } = await post(input.kind, checked.target, checked.extra, this.sample(), this.mail)
       return { ok: true, status, ms: Date.now() - started }
     } catch (error) {
       const e = error as Error & { status?: number }
@@ -255,7 +271,9 @@ export class AlertService {
     let label = String(input.label ?? '').trim()
     const extra: Extra = {}
     if (input.kind === 'email') {
-      if (!/^[^\s@]+@[^\s@]+$/.test(target)) throw new ConnectionInputError('Enter an email address')
+      // Without SMTP, a saved email destination would look like it works and notify nobody.
+      if (!this.mail) throw new ConnectionInputError(NO_SMTP)
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(target)) throw new ConnectionInputError('Enter an email address')
       label ||= target
     } else if (input.kind === 'pagerduty') {
       if (!/^[\w-]{20,64}$/.test(target))
@@ -369,6 +387,9 @@ export class AlertService {
     if (!destinations.length) throw new ConnectionInputError('Pick at least one destination')
     if (destinations.some((d) => !known.has(d)))
       throw new ConnectionInputError('One of the destinations no longer exists')
+    const email = this.destinations().filter((d) => d.kind === 'email' && destinations.includes(d.id))
+    if (email.length && !this.mail)
+      throw new ConnectionInputError(`${email[0].label} is an email destination. ${NO_SMTP}`)
     const repeatMs = Number(input.repeatMs)
     if (!REPEATS.includes(repeatMs)) throw new ConnectionInputError('Repeat every 30 min, every hour, or once')
     return { name, metric, scope, op: def.threshold ? op : 'above', threshold, windowMs, destinations, repeatMs }
@@ -555,23 +576,30 @@ export class AlertService {
 
   // Evaluation
 
-  /** Checks every rule once. Rules on one connection that watch the same series share a reading. */
+  /**
+   * Checks every rule once. Each connection's rules run on their own, so a Redis that hangs delays
+   * only its own rules; a connection still checking from the last tick is skipped this time.
+   */
   async tick() {
-    if (this.running) return
-    this.running = true
-    try {
-      const now = Date.now()
-      for (const rule of this.allRules()) {
-        if (!this.pool.connection(rule.conn)) continue
-        await this.evaluate(rule, now).catch((error: Error) => {
-          this.latest.set(rule.id, { at: now, problem: error.message })
-        })
-      }
-      this.db.prepare('DELETE FROM samples WHERE bucket < ?').run(now - DAY - ALERT_STEP_MS)
-      this.db.prepare('DELETE FROM events WHERE at < ?').run(now - KEEP_EVENTS_MS)
-    } finally {
-      this.running = false
-    }
+    const now = Date.now()
+    const byConn = new Map<string, Array<AlertRule & { conn: string }>>()
+    for (const rule of this.allRules()) byConn.set(rule.conn, [...(byConn.get(rule.conn) ?? []), rule])
+    this.db.prepare('DELETE FROM samples WHERE bucket < ?').run(now - DAY - ALERT_STEP_MS)
+    this.db.prepare('DELETE FROM events WHERE at < ?').run(now - KEEP_EVENTS_MS)
+    await Promise.all(
+      [...byConn].map(async ([conn, rules]) => {
+        if (this.busy.has(conn) || !this.pool.connection(conn)) return
+        this.busy.add(conn)
+        try {
+          for (const rule of rules)
+            await this.evaluate(rule, now).catch((error: Error) => {
+              this.latest.set(rule.id, { at: now, problem: error.message })
+            })
+        } finally {
+          this.busy.delete(conn)
+        }
+      })
+    )
   }
 
   private async evaluate(rule: AlertRule & { conn: string }, now: number) {
@@ -590,7 +618,9 @@ export class AlertService {
         )
         .run(conn, seriesKey(rule), bucket, r.hi, r.lo)
     }
-    if (r.problem && !r.values.size) return
+    // A metric that can't be read leaves things as they are. No targets at all (a pattern that
+    // matches nothing now) is a reading: every queue it fired on went away.
+    if (targets.length && r.problem && !r.values.size) return
 
     const muted = !!rule.mutedUntil && rule.mutedUntil > now
     if (rule.mutedUntil && !muted) {
@@ -602,53 +632,97 @@ export class AlertService {
     }
     const hold = ALERT_METRICS[rule.metric].kind === 'level' ? rule.windowMs : 0
     const states = new Map(this.targetStates(rule.id).map((t) => [t.target, t]))
-    const save = (target: string, s: TargetState) =>
-      this.db
-        .prepare(
-          'INSERT INTO state (rule, target, json) VALUES (?, ?, ?) ON CONFLICT (rule, target) DO UPDATE SET json = excluded.json'
-        )
-        .run(rule.id, target, JSON.stringify(s))
+    const save = (target: string, s: TargetState) => {
+      if (s.firing || s.since !== undefined || s.owed)
+        this.db
+          .prepare(
+            'INSERT INTO state (rule, target, json) VALUES (?, ?, ?) ON CONFLICT (rule, target) DO UPDATE SET json = excluded.json'
+          )
+          .run(rule.id, target, JSON.stringify(s))
+      else this.db.prepare('DELETE FROM state WHERE rule = ? AND target = ?').run(rule.id, target)
+    }
+    /** Remembers the destinations a notice didn't reach, to try again later with backoff. */
+    const owe = (s: TargetState, action: 'fired' | 'resolved', ids: string[]) => {
+      if (!ids.length) delete s.owed
+      else {
+        const tries = s.owed?.action === action ? s.owed.tries + 1 : 1
+        s.owed = { action, ids, tries, retryAt: now + Math.min(RETRY_BASE_MS * 2 ** (tries - 1), RETRY_MAX_MS) }
+      }
+    }
+    /** Sends what is owed when it is due; records it once it reaches somebody. */
+    const retry = async (target: string, s: TargetState, value: number | undefined) => {
+      const o = s.owed
+      if (!o || muted || now < o.retryAt) return
+      // A destination taken off the rule since is owed nothing.
+      const ids = o.ids.filter((id) => rule.destinations.includes(id))
+      const res = ids.length
+        ? await this.send(rule, conn, target, o.action, value ?? s.value ?? 0, s.firedAt, ids)
+        : NOT_SENT
+      if (res.sent.length)
+        this.event(conn, rule.id, { at: now, kind: 'delivered', target, value, sent: res.sent, failed: res.failed })
+      owe(s, o.action, res.failedIds)
+    }
+    const resolve = async (target: string, s: TargetState, v: number | undefined) => {
+      if (s.firing) {
+        const told = s.notifiedAt !== undefined && !muted
+        const res = told ? await this.send(rule, conn, target, 'resolved', v ?? 0, s.firedAt) : NOT_SENT
+        this.event(conn, rule.id, {
+          at: now,
+          kind: 'resolved',
+          target,
+          value: v,
+          since: s.firedAt,
+          sent: res.sent,
+          failed: res.failed,
+        })
+        owe(s, 'resolved', res.failedIds)
+      } else if (s.owed?.action === 'resolved') await retry(target, s, v)
+      else delete s.owed
+      s.firing = false
+      delete s.since
+      delete s.firedAt
+      delete s.notifiedAt
+    }
 
     for (const [target, v] of r.values) {
       const s: TargetState = states.get(target) ?? { firing: false }
       states.delete(target)
-      const on = holds(rule.op, v, rule.threshold)
       s.value = v
-      if (on) {
+      if (holds(rule.op, v, rule.threshold)) {
         s.since ??= now
+        if (s.owed?.action === 'resolved') delete s.owed
         if (!s.firing && now - s.since >= hold) {
           s.firing = true
           s.firedAt = now
           delete s.notifiedAt
-          const sent = muted ? { sent: [], failed: [] } : await this.send(rule, conn, target, 'fired', v)
-          if (!muted) s.notifiedAt = now
-          this.event(conn, rule.id, { at: now, kind: 'fired', target, value: v, ...sent })
+          const res = muted ? NOT_SENT : await this.send(rule, conn, target, 'fired', v)
+          if (!muted) {
+            s.notifiedAt = now
+            owe(s, 'fired', res.failedIds)
+          }
+          this.event(conn, rule.id, { at: now, kind: 'fired', target, value: v, sent: res.sent, failed: res.failed })
         } else if (
           s.firing &&
           !muted &&
           (s.notifiedAt === undefined || (rule.repeatMs && now - s.notifiedAt >= rule.repeatMs))
         ) {
           // A reminder while it keeps firing, or the first notice after a mute ended.
-          await this.send(rule, conn, target, 'fired', v)
+          const res = await this.send(rule, conn, target, 'fired', v)
           s.notifiedAt = now
-        }
-      } else {
-        if (s.firing) {
-          const told = s.notifiedAt !== undefined && !muted
-          const sent = told ? await this.send(rule, conn, target, 'resolved', v, s.firedAt) : { sent: [], failed: [] }
-          this.event(conn, rule.id, { at: now, kind: 'resolved', target, value: v, since: s.firedAt, ...sent })
-        }
-        s.firing = false
-        delete s.since
-        delete s.firedAt
-        delete s.notifiedAt
-      }
-      if (s.firing || s.since !== undefined) save(target, s)
-      else this.db.prepare('DELETE FROM state WHERE rule = ? AND target = ?').run(rule.id, target)
+          owe(s, 'fired', res.failedIds)
+        } else if (s.firing) await retry(target, s, v)
+      } else await resolve(target, s, v)
+      save(target, s)
     }
-    // Queues that went away (obliterated, or no longer matching) stop firing quietly.
-    for (const target of states.keys())
-      this.db.prepare('DELETE FROM state WHERE rule = ? AND target = ?').run(rule.id, target)
+    // Queues that went away (obliterated, or no longer matching): what fired there resolves. When
+    // the connection has more queues than Bullship lists, a missing queue may just be unlisted.
+    const partial =
+      (rule.scope.kind === 'all' || rule.scope.kind === 'match') && (await this.service.listNames(conn)).truncated
+    if (!partial)
+      for (const [target, s] of states) {
+        await resolve(target, s, undefined)
+        save(target, s)
+      }
   }
 
   private event(conn: string, rule: string, e: AlertEvent) {
@@ -680,7 +754,8 @@ export class AlertService {
     target: string,
     kind: 'fired' | 'resolved',
     value: number,
-    since?: number
+    since?: number,
+    only?: string[]
   ) {
     const connName = this.pool.connection(conn)?.name ?? conn
     const where = target ? `${target} (${connName})` : connName
@@ -690,7 +765,7 @@ export class AlertService {
       : def.label
     const link = this.url ? `${this.url.replace(/\/$/, '')}/#/c/${encodeURIComponent(conn)}/alerts` : undefined
     const window = def.kind === 'count' ? windowText(rule.windowMs) : null
-    return this.deliver(rule.destinations, {
+    return this.deliver(only ?? rule.destinations, {
       title: `${rule.name} ${kind} on ${where}`,
       detail:
         kind === 'fired'
@@ -716,7 +791,7 @@ export class AlertService {
   private async deliver(
     ids: string[],
     msg: Message
-  ): Promise<{ sent: string[]; failed: Array<{ label: string; error: string }> }> {
+  ): Promise<{ sent: string[]; failed: Array<{ label: string; error: string }>; failedIds: string[] }> {
     const rows = ids
       .map(
         (id) =>
@@ -733,16 +808,17 @@ export class AlertService {
             throw new Error('BULLSHIP_SECRET_KEY changed, so the destination cannot be read')
           const extra = JSON.parse(d.extra) as Extra
           if (extra.secret) extra.secret = this.plain(extra.secret)
-          await post(d.kind, target, extra, msg)
-          return { label: d.label }
+          await post(d.kind, target, extra, msg, this.mail)
+          return { id: d.id, label: d.label }
         } catch (error) {
-          return { label: d.label, error: (error as Error).message }
+          return { id: d.id, label: d.label, error: (error as Error).message }
         }
       })
     )
     return {
       sent: results.filter((r) => !r.error).map((r) => r.label),
       failed: results.filter((r) => r.error).map((r) => ({ label: r.label, error: r.error! })),
+      failedIds: results.filter((r) => r.error).map((r) => r.id),
     }
   }
 }
@@ -764,7 +840,21 @@ function maskTarget(kind: DestinationKind, target: string): string {
 }
 
 /** Sends one message. Answers the HTTP status, or throws with the status or network error. */
-async function post(kind: DestinationKind, target: string, extra: Extra, msg: Message): Promise<{ status: number }> {
+const NO_SMTP = 'Email needs an SMTP server: set BULLSHIP_SMTP_URL, or use Slack, PagerDuty or a webhook'
+
+async function post(
+  kind: DestinationKind,
+  target: string,
+  extra: Extra,
+  msg: Message,
+  mail?: Mailer
+): Promise<{ status: number }> {
+  if (kind === 'email') {
+    if (!mail) throw new Error(NO_SMTP)
+    await mail(target, msg.title, `${msg.detail}${msg.link ? `\n\nOpen in Bullship: ${msg.link}` : ''}\n`)
+    // SMTP has no HTTP status; 250 is its "accepted".
+    return { status: 250 }
+  }
   let url = target
   let body: unknown
   const headers: Record<string, string> = { 'content-type': 'application/json' }
@@ -795,7 +885,7 @@ async function post(kind: DestinationKind, target: string, extra: Extra, msg: Me
       }),
       ...(msg.link && { links: [{ href: msg.link, text: 'Open in Bullship' }] }),
     }
-  } else throw new Error("Email needs an SMTP server, which Bullship can't send through yet")
+  } else throw new Error(`Unknown destination kind: ${String(kind)}`)
   const json = JSON.stringify(body)
   if (kind === 'webhook' && extra.secret)
     headers['x-bullship-signature'] = `sha256=${createHmac('sha256', extra.secret).update(json).digest('hex')}`

@@ -279,6 +279,8 @@ end
  */
 const MATCH_LUA = `${SIGNATURE_LUA}
 local function prepare(spec)
+  spec.left = spec.maxBytes
+  spec.maxBytes = nil
   if spec.names then
     local set = {}
     for _, n in ipairs(spec.names) do set[n] = true end
@@ -314,6 +316,15 @@ local function matches(jk, id, spec)
   end
   if spec.err and (not f[7] or signature(f[7]) ~= spec.err) then return false end
   if spec.data then
+    -- Payloads are the big reads: stop (spec.out) once spec.left bytes are used up.
+    if spec.left then
+      local n = redis.call('HSTRLEN', jk, 'data')
+      if n > spec.left then
+        spec.out = true
+        return false
+      end
+      spec.left = spec.left - n
+    end
     local data = redis.call('HGET', jk, 'data')
     if not data or not string.find(data, spec.data, 1, true) then return false end
   end
@@ -328,8 +339,9 @@ end
  * Fields: id, name, state, timestamp, processedOn, finishedOn, duration, atm, priority,
  * failedReason. Jobs without a value sort last in both directions.
  * Without a filter: returns {-1, total} when the states hold more than cap jobs. With a filter:
- * reads only the newest `scan limit` jobs (by add time) and filters those.
- * Returns {matched, scanned, id, state, ...}.
+ * reads only the newest `scan limit` jobs (by add time) and filters those, and a payload filter
+ * stops early once the spec's maxBytes of payloads are read.
+ * Returns {matched, jobs read, id, state, ...}.
  */
 export const SORT_JOBS = `${MATCH_LUA}
 local base = KEYS[1]
@@ -362,10 +374,14 @@ if filtering and #cand > limit then
 end
 
 local rows = {}
+local read = 0
 for _, c in ipairs(cand) do
   local id, state = c[1], c[2]
   local jk = base .. id
-  if not filtering or matches(jk, id, spec) then
+  local hit = not filtering or matches(jk, id, spec)
+  if spec.out then break end
+  read = read + 1
+  if hit then
     local v
     if field == 'id' then v = tonumber(id) or id
     elseif field == 'state' then v = state
@@ -404,7 +420,7 @@ table.sort(rows, function(a, b)
   return a[2] < b[2]
 end)
 
-local out = {#rows, #cand}
+local out = {#rows, read}
 for i = start + 1, math.min(#rows, start + count) do
   out[#out + 1] = rows[i][2]
   out[#out + 1] = rows[i][3]
@@ -433,6 +449,7 @@ for i = 5, #ARGV, 3 do
     local v = tonumber(redis.call('HGET', jk, field) or '')
     if v and v > after then
       if not filtering or matches(jk, id, spec) then n = n + 1 end
+      if spec.out then return n end
     elseif ordered and (kind == 'l' or field ~= 'timestamp') then
       break
     end

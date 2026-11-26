@@ -6,7 +6,7 @@ export const ALERT_INTERVAL_MS = 30_000
 export const ALERT_STEP_MS = 15 * 60_000
 export const ALERT_POINTS = 96
 
-export type AlertMetric = 'failed' | 'waiting' | 'oldest' | 'workers' | 'stalled' | 'scheduler' | 'memory'
+export type AlertMetric = 'failed' | 'waiting' | 'oldest' | 'workers' | 'stalled' | 'scheduler' | 'memory' | 'down'
 export type AlertOperator = 'above' | 'below' | 'equals'
 export const ALERT_OPERATORS: Record<AlertOperator, { label: string; sign: string }> = {
   above: { label: 'is above', sign: '>' },
@@ -112,6 +112,17 @@ export const ALERT_METRICS: Record<AlertMetric, AlertMetricDef> = {
     threshold: true,
     connection: true,
     reads: 'Reads used_memory and maxmemory from INFO memory.',
+  },
+  down: {
+    label: 'Redis unreachable',
+    description: "Bullship can't reach this Redis",
+    unit: '',
+    kind: 'level',
+    windows: holdWindows,
+    defaults: { op: 'above', threshold: 0, windowMs: min(2) },
+    threshold: false,
+    connection: true,
+    reads: 'PINGs the connection every 30 seconds; 1 when it does not answer.',
   },
 }
 export const ALERT_METRIC_IDS = Object.keys(ALERT_METRICS) as AlertMetric[]
@@ -234,7 +245,8 @@ export interface AlertsResponse {
 
 export interface AlertEvent {
   at: number
-  kind: 'fired' | 'resolved' | 'muted' | 'unmuted'
+  /** delivered: a fired or resolved notice that failed reached its destinations on a later try. */
+  kind: 'fired' | 'resolved' | 'delivered' | 'muted' | 'unmuted'
   /** The queue it fired or resolved on; "" for the connection. */
   target: string
   value?: number
@@ -308,5 +320,7 @@ export function valuePhrase(metric: AlertMetric, value: number, windowMs: number
       return `${n} scheduler${value === 1 ? '' : 's'} failed last run`
     case 'memory':
       return `memory at ${n}%`
+    case 'down':
+      return value ? 'Redis does not answer' : 'Redis answers'
   }
 }

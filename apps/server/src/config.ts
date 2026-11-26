@@ -33,6 +33,14 @@ export interface Config {
   authSecret?: string
   /** The public URL, such as https://bullship.example.com; unset, it comes from each request. */
   url?: string
+  /** Proxies (addresses or CIDRs) whose X-Forwarded-For is believed for the sign-in rate limit. */
+  trustedProxies: string[]
+  /** SMTP server for email alerts and password resets: smtp://user:pass@host:587 or smtps://…:465. */
+  smtpUrl?: string
+  /** The From address, such as "Bullship <alerts@example.com>". */
+  smtpFrom?: string
+  /** BULLSHIP_LOG=requests: one line per request on stdout. */
+  logRequests: boolean
 }
 
 const URL_VAR = /^BULLSHIP_REDIS_URL_([A-Z0-9_]+)$/
@@ -82,6 +90,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     auth: env.BULLSHIP_AUTH !== 'false',
     authSecret: env.BULLSHIP_AUTH_SECRET || undefined,
     url: env.BULLSHIP_URL || undefined,
+    trustedProxies: (env.BULLSHIP_TRUSTED_PROXIES ?? '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean),
+    logRequests: (env.BULLSHIP_LOG ?? '').split(',').includes('requests'),
+    smtpUrl: env.BULLSHIP_SMTP_URL || undefined,
+    smtpFrom: env.BULLSHIP_SMTP_FROM || undefined,
   }
 }
 

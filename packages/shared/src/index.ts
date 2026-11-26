@@ -476,6 +476,8 @@ export interface MeResponse {
   auth: boolean
   /** True until the first account exists; that account becomes admin. */
   setup: boolean
+  /** True when people can reset a forgotten password by email (BULLSHIP_SMTP_URL and BULLSHIP_URL set). */
+  reset?: boolean
   user: { id: string; name: string; email: string; role: Role } | null
 }
 
@@ -639,10 +641,32 @@ export interface GeneralSettings {
   encrypted: boolean
   connectionsEditable: boolean
   dataDir: string
+  /** True when BULLSHIP_SMTP_URL is set, so email destinations can send. */
+  email: boolean
 }
 
 /** Settings › Members: when each person was last active, and who created this Bullship. */
 export interface MembersActivity {
   lastActive: Record<string, number>
   firstUser?: string
+}
+
+/** One write someone made, for Settings › Activity (admins). */
+export interface ActivityEntry {
+  id: number
+  at: number
+  /** The person's name or email; "Admin (sign-in off)" with BULLSHIP_AUTH=false. */
+  who: string
+  /** What they did, such as "obliterate queue" or "retry jobs". */
+  action: string
+  conn?: string
+  queue?: string
+  /** More about it: job ids, how many jobs, a limit's value. */
+  detail?: string
+}
+
+export interface ActivityResponse {
+  entries: ActivityEntry[]
+  /** More, older entries: ask again with ?before=<last id>. */
+  more: boolean
 }

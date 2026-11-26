@@ -22,4 +22,4 @@ USER node
 EXPOSE 3200
 HEALTHCHECK --interval=30s --timeout=3s CMD wget -qO /dev/null "http://127.0.0.1:$PORT/api/health" || exit 1
 # A small young generation keeps peak memory down; see rolldown.config.ts.
-CMD ["node", "--max-semi-space-size=1", "server.js"]
+CMD ["node", "--max-semi-space-size=1", "--enable-source-maps", "server.js"]

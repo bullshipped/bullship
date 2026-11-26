@@ -1,9 +1,11 @@
 // Copies the built UI next to the bundled server and writes brotli and gzip copies of every
-// text file, so the server sends compressed files without compressing per request.
+// text file, so the server sends compressed files without compressing per request. Also puts
+// Bullship's LICENSE next to the server, so the npm package and the image carry it.
 import { cpSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { brotliCompressSync, constants, gzipSync } from 'node:zlib'
 
+cpSync(join(import.meta.dirname, '../../LICENSE'), join(import.meta.dirname, 'dist/LICENSE'))
 const out = join(import.meta.dirname, 'dist/public')
 cpSync(join(import.meta.dirname, '../web/dist'), out, { recursive: true })
 for (const file of readdirSync(out, { recursive: true, encoding: 'utf8' })) {

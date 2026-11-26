@@ -5,6 +5,8 @@
 services:
   bullship:
     build: .
+    # Build on every `up`, so `git pull && docker compose up -d` runs the new version.
+    pull_policy: build
     ports: ["3200:3200"]
     env_file:
       - path: .env

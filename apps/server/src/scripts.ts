@@ -379,14 +379,20 @@ for _, c in ipairs(cand) do
       v = tonumber(redis.call('HGET', jk, field) or '')
       if v == nil and (field == 'atm' or field == 'priority') then v = 0 end
     end
-    rows[#rows + 1] = {v, id, state}
+    -- Jobs without a value go last in either direction, newest added first.
+    local added = 0
+    if v == nil then added = tonumber(redis.call('HGET', jk, 'timestamp') or '') or 0 end
+    rows[#rows + 1] = {v, id, state, added}
   end
 end
 
 table.sort(rows, function(a, b)
   local x, y = a[1], b[1]
   if x == nil or y == nil then
-    if x == nil and y == nil then return a[2] < b[2] end
+    if x == nil and y == nil then
+      if a[4] ~= b[4] then return a[4] > b[4] end
+      return a[2] < b[2]
+    end
     return y == nil
   end
   if x ~= y then

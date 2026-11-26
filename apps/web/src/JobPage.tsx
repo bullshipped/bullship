@@ -132,10 +132,25 @@ function parseFrame(line: string): Frame | undefined {
   return { fn: m[1] ?? '<anonymous>', file, lib }
 }
 
+/** The error message with its class ("SMTPError:") in red. */
+function ErrorMessage({ text }: { text: string }) {
+  const cls = /^\w*Error:/.exec(text)?.[0]
+  return (
+    <p className="ji-msg">
+      {cls && <span className="err-class">{cls}</span>}
+      {cls ? text.slice(cls.length) : text}
+    </p>
+  )
+}
+
 function splitTrace(text: string) {
   const lines = text.split('\n')
   const at = lines.findIndex((l) => /^\s*at /.test(l))
-  const head = (at < 0 ? lines : lines.slice(0, at)).join('\n').trim()
+  // A stack starts "Error: <message>"; when the message names its own class, drop the extra "Error: ".
+  const head = (at < 0 ? lines : lines.slice(0, at))
+    .join('\n')
+    .trim()
+    .replace(/^Error: (?=\w*Error:)/, '')
   const frames = at < 0 ? [] : lines.slice(at).flatMap((l) => parseFrame(l) ?? [])
   return { head, frames }
 }
@@ -363,7 +378,7 @@ function ErrorView({
     <div className="ji-error">
       <div className="ji-error-head">
         <div>
-          <p className="ji-msg">{head || attempt.reason?.value || 'Failed'}</p>
+          <ErrorMessage text={head || attempt.reason?.value || 'Failed'} />
           {mine && (
             <p className="ji-thrown">
               Thrown in <code>{mine.fn}</code> · {mine.file.replace(/:\d+$/, '')}

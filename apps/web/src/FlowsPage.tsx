@@ -13,7 +13,7 @@ import type {
   QueueListResponse,
 } from '@bullship/shared'
 import { verdictOf } from '@bullship/shared'
-import { formatCount, post, usePolled } from './api.ts'
+import { formatCount, post, shortId, usePolled } from './api.ts'
 import { useDenied } from './auth.tsx'
 import { Dot, Frame } from './components.tsx'
 import { JobMenu } from './JobPage.tsx'
@@ -291,7 +291,10 @@ export function FlowsPage({ conn, connName, params }: { conn: string; connName: 
                           <ChevronRight size={14} className="sc-chev" aria-hidden="true" />
                           <div>
                             <div className="one-line">
-                              <span className="mono">{f.name}</span> <span className="faint">#{f.id}</span>
+                              <span className="mono">{f.name}</span>{' '}
+                              <span className="faint" title={f.id}>
+                                #{shortId(f.id)}
+                              </span>
                             </div>
                             <QueueLink conn={conn} queue={f.queue} tone={tones[f.queue]} />
                           </div>
@@ -307,15 +310,15 @@ export function FlowsPage({ conn, connName, params }: { conn: string; connName: 
                       </td>
                       <td>
                         <div className="fl-queues">
-                          {f.queues.slice(0, 2).map((q) => (
+                          {f.queues.slice(0, fitQueues(f.queues)).map((q) => (
                             <span key={q} className="fl-q">
                               <Dot tone={tones[q] ?? 'idle'} />
                               <span className="mono">{q}</span>
                             </span>
                           ))}
-                          {f.queues.length > 2 && (
-                            <span className="faint" title={f.queues.slice(2).join(', ')}>
-                              +{f.queues.length - 2}
+                          {f.queues.length > fitQueues(f.queues) && (
+                            <span className="faint" title={f.queues.slice(fitQueues(f.queues)).join(', ')}>
+                              +{f.queues.length - fitQueues(f.queues)}
                             </span>
                           )}
                         </div>
@@ -469,7 +472,7 @@ function FlowSheet(props: {
                   {c.id} on <code>{c.queue}</code> failed after {c.attemptsMade} of {c.maxAttempts ?? 1} attempts.
                 </p>
                 <p className="muted">
-                  The parent <code>{c.parent.name}</code> #{c.parent.id} waits for every child, so it stays in
+                  The parent <code>{c.parent.name}</code> #{shortId(c.parent.id)} waits for every child, so it stays in
                   waiting-children until this job is retried or removed. Set <code>failParentOnFailure</code> or{' '}
                   <code>ignoreDependencyOnFailure</code> on the child to avoid this.
                 </p>
@@ -478,9 +481,9 @@ function FlowSheet(props: {
               <>
                 <p>
                   <b>
-                    {d.name} #{d.id} failed because a child failed.
+                    {d.name} #{shortId(d.id)} failed because a child failed.
                   </b>{' '}
-                  <code>{c.name}</code> #{c.id} on <code>{c.queue}</code> has <code>failParentOnFailure</code>.
+                  <code>{c.name}</code> #{shortId(c.id)} on <code>{c.queue}</code> has <code>failParentOnFailure</code>.
                 </p>
                 {c.reason && <p className="mono fl-reason">{c.reason}</p>}
               </>
@@ -591,7 +594,7 @@ function Waterfall({ conn, detail, now }: { conn: string; detail: FlowDetail; no
 
   const hover = (n: FlowNode) => (
     <div className="fl-hover">
-      <b className="mono">{n.name}</b> <span className="faint">#{n.id}</span>
+      <b className="mono">{n.name}</b> <span className="faint">#{shortId(n.id)}</span>
       <div className="mono muted">{n.queue}</div>
       <dl>
         <dt>Waited</dt>
@@ -752,7 +755,9 @@ function Waterfall({ conn, detail, now }: { conn: string; detail: FlowDetail; no
                   <a className="mono fl-name" href={jobHref(conn, r.node.queue, r.node.id)}>
                     {r.node.name || '(removed)'}
                   </a>
-                  <span className="faint">#{r.node.id}</span>
+                  <span className="faint" title={r.node.id}>
+                    #{shortId(r.node.id)}
+                  </span>
                   {i === 0 && <span className="fl-parent-tag">parent</span>}
                 </>
               ) : (
@@ -782,4 +787,16 @@ function Waterfall({ conn, detail, now }: { conn: string; detail: FlowDetail; no
       )}
     </div>
   )
+}
+
+/** How many queue chips fit whole in the Queues column (mono names, about 30 characters), at least one. */
+function fitQueues(queues: string[]): number {
+  let chars = 0
+  let n = 0
+  for (const q of queues.slice(0, 2)) {
+    chars += q.length + 4
+    if (n > 0 && chars > 30) break
+    n++
+  }
+  return n
 }

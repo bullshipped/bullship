@@ -141,10 +141,13 @@ describe('queue page jobs', () => {
     const t = 1_700_000_000_000
     await failedJob(queue, 'a', { processedOn: String(t), finishedOn: String(t + 300) }, t + 300)
     await failedJob(queue, 'b', { processedOn: String(t), finishedOn: String(t + 100) }, t + 100)
-    await redis.hset(`${base}c`, { name: 'job', data: '{}', opts: '{}', timestamp: String(t) })
+    await redis.hset(`${base}c`, { name: 'job', data: '{}', opts: '{}', timestamp: String(t + 50) })
     await redis.lpush(`${base}wait`, 'c')
     await redis.hset(`${base}d`, { name: 'job', data: '{}', opts: '{}', timestamp: String(t), processedOn: String(t) })
     await redis.lpush(`${base}active`, 'd')
+    // Delayed jobs score by when they run, not when they were added.
+    await redis.hset(`${base}e`, { name: 'job', data: '{}', opts: '{}', timestamp: String(t + 20) })
+    await redis.zadd(`${base}delayed`, t + 9_000_000, 'e')
 
     const ids = async (dir: 'asc' | 'desc', sort: 'finished' | 'duration' = 'finished') =>
       (await service.jobs('t', queue, { tab: 'all', sort, dir, start: 0, pageSize: 10 })).jobs.map(
@@ -152,16 +155,28 @@ describe('queue page jobs', () => {
       )
     assert.deepEqual((await ids('asc')).slice(0, 2), ['b:failed', 'a:failed'])
     assert.deepEqual((await ids('desc')).slice(0, 2), ['a:failed', 'b:failed'])
-    assert.deepEqual((await ids('desc')).slice(2).sort(), ['c:waiting', 'd:active'])
+    // Unfinished jobs follow by Added, newest first, whichever way Finished sorts.
+    assert.deepEqual((await ids('desc')).slice(2), ['c:waiting', 'e:delayed', 'd:active'])
+    assert.deepEqual((await ids('asc')).slice(2), ['c:waiting', 'e:delayed', 'd:active'])
+    // With no sort chosen, the tab reads as Finished, newest first.
+    const plain = await service.jobs('t', queue, { tab: 'all', dir: 'desc', start: 0, pageSize: 10 })
+    assert.deepEqual(plain.sort, { by: 'finished', dir: 'desc' })
+    assert.deepEqual(
+      plain.jobs.map((j) => j.id),
+      ['a', 'b', 'c', 'e', 'd']
+    )
     assert.deepEqual((await ids('asc', 'duration')).slice(0, 2), ['b:failed', 'a:failed'])
 
     const cap = LIMITS.maxSortJobs
-    LIMITS.maxSortJobs = 3
+    LIMITS.maxSortJobs = 4
     try {
       const res = await service.jobs('t', queue, { tab: 'all', sort: 'finished', dir: 'asc', start: 0, pageSize: 10 })
       assert.equal(res.sort, null)
       assert.match(res.sortNote ?? '', /queue order/)
-      assert.equal(res.jobs.length, 4)
+      assert.equal(res.jobs.length, 5)
+      // The default order falls back quietly; only a sort the user picked explains itself.
+      const plain = await service.jobs('t', queue, { tab: 'all', dir: 'desc', start: 0, pageSize: 10 })
+      assert.equal(plain.sortNote, undefined)
     } finally {
       LIMITS.maxSortJobs = cap
     }

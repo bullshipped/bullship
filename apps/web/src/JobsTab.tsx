@@ -11,7 +11,7 @@ import { ArrowUp, ChevronLeft, ChevronRight, ListFilter, Search, X } from 'lucid
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import type { JobListResponse, JobSort, JobState, JobSummary, JobTab, QueueDetail, SortDir } from '@bullship/shared'
 import { JOB_SORTS, JOB_TABS } from '@bullship/shared'
-import { api, formatCount, formatTime } from './api.ts'
+import { api, formatCount, formatTime, idParts } from './api.ts'
 import { Dot, SortHeader } from './components.tsx'
 import { FilterChips, FilterPopover } from './JobFilters.tsx'
 import { activeFields, filterBody, filterQuery, formatMs, hhmm, readFilters, type FilterField } from './jobFilters.ts'
@@ -57,7 +57,7 @@ const FIRST_DIR: Record<JobSort, SortDir> = {
   priority: 'desc',
   error: 'asc',
 }
-/** The order SORT_JOBS gives in Redis: missing values last either way, then the id. */
+/** The order SORT_JOBS gives in Redis: missing values last either way, newest added first. */
 function sortJobs(rows: JobSummary[], sort: JobSort, dir: SortDir): JobSummary[] {
   const value = (j: JobSummary): number | string | undefined => {
     switch (sort) {
@@ -87,7 +87,8 @@ function sortJobs(rows: JobSummary[], sort: JobSort, dir: SortDir): JobSummary[]
   return rows
     .map((j) => [value(j), j] as const)
     .sort(([x, a], [y, b]) => {
-      if (x === undefined || y === undefined) return x === y ? byId(a, b) : x === undefined ? 1 : -1
+      if (x === undefined || y === undefined)
+        return x !== y ? (x === undefined ? 1 : -1) : b.timestamp - a.timestamp || byId(a, b)
       if (x === y) return byId(a, b)
       if (typeof x !== typeof y) return typeof x === 'number' ? -1 : 1
       const lt = x < y
@@ -143,9 +144,10 @@ export function JobsTab(props: {
   const { conn, queue, base, params, detail, set, ask } = props
   const tab = (params.get('tab') as JobTab) in JOB_TABS ? (params.get('tab') as JobTab) : 'all'
   const sortParam = params.get('sort') as JobSort | null
-  const sort = sortParam && (JOB_SORTS as readonly string[]).includes(sortParam) ? sortParam : null
-  const dir: SortDir =
-    params.get('dir') === 'asc' ? 'asc' : params.get('dir') === 'desc' ? 'desc' : sort ? FIRST_DIR[sort] : 'desc'
+  const picked = sortParam && (JOB_SORTS as readonly string[]).includes(sortParam) ? sortParam : null
+  // The server's default order when none is picked: Finished, newest first.
+  const sort: JobSort = picked ?? 'finished'
+  const dir: SortDir = params.get('dir') === 'asc' ? 'asc' : params.get('dir') === 'desc' ? 'desc' : FIRST_DIR[sort]
   const start = Math.max(0, Number(params.get('start')) || 0)
   const q = params.get('q') ?? ''
   const filters = readFilters(params)
@@ -159,6 +161,8 @@ export function JobsTab(props: {
   const [total, setTotal] = useState(0)
   const [scanned, setScanned] = useState<number>()
   const [sortNote, setSortNote] = useState<string>()
+  // False when the tab was too big to sort and came back in queue order.
+  const [sorted, setSorted] = useState(true)
   const [counts, setCounts] = useState<Record<JobTab, number> | null>(null)
   const [since, setSince] = useState<number>()
   const [fresh, setFresh] = useState(0)
@@ -203,8 +207,8 @@ export function JobsTab(props: {
     const after = view.split('|')
     const sortOnly = before[0] === after[0] && before[3] === '0' && after[3] === '0' && before[4] === after[4]
     loaded.current = null
-    instant.current = rows && sortOnly && sort && rows.length >= total ? view : null
-    if (instant.current && sort) setRows(sortJobs(rows!, sort, dir))
+    instant.current = rows && sortOnly && rows.length >= total ? view : null
+    if (instant.current) setRows(sortJobs(rows!, sort, dir))
     setSince(undefined)
     setFresh(0)
     setPageSize(PAGE_SIZE)
@@ -220,7 +224,7 @@ export function JobsTab(props: {
   }, [searchInput])
 
   const listPath = (size: number, withSince: boolean) =>
-    `${base}/jobs?tab=${tab}&pageSize=${size}&start=${start}${sort ? `&sort=${sort}&dir=${dir}` : ''}${fq}${withSince && since ? `&since=${since}` : ''}`
+    `${base}/jobs?tab=${tab}&pageSize=${size}&start=${start}${picked ? `&sort=${picked}&dir=${dir}` : ''}${fq}${withSince && since ? `&since=${since}` : ''}`
 
   const onData = useRef<(res: JobListResponse, forView: string) => void>(() => {})
   onData.current = (res, forView) => {
@@ -231,6 +235,7 @@ export function JobsTab(props: {
       setTotal(res.total)
       setScanned(res.scanned)
       setSortNote(res.sortNote)
+      setSorted(res.sort !== null)
       setSince(res.now)
       setCounts(countsNow())
       return
@@ -645,6 +650,20 @@ export function JobsTab(props: {
         onPointerEnter={() => setHovering(true)}
         onPointerLeave={() => setHovering(false)}
       >
+        {/* Fixed widths, so a long ID, name or error truncates instead of widening the table. */}
+        <colgroup>
+          <col style={{ width: 36 }} />
+          <col style={{ width: 160 }} />
+          <col style={showError ? { width: 170 } : undefined} />
+          {showState && <col style={{ width: 96 }} />}
+          <col style={{ width: 76 }} />
+          {showStarted && <col style={{ width: 76 }} />}
+          <col style={{ width: 84 }} />
+          <col style={{ width: 112 }} />
+          <col style={{ width: 88 }} />
+          <col style={{ width: 76 }} />
+          {showError && <col />}
+        </colgroup>
         <thead>
           <tr>
             <th className="check">
@@ -684,7 +703,7 @@ export function JobsTab(props: {
                   column={column}
                   label={label}
                   numeric={numeric}
-                  sort={sort}
+                  sort={sorted ? sort : null}
                   dir={dir}
                   firstDir={FIRST_DIR[column]}
                   onSort={(c, d) => set({ sort: c, dir: d, start: undefined })}
@@ -821,6 +840,7 @@ function JobRow(props: {
   onToggle: () => void
 }) {
   const { j } = props
+  const id = idParts(j.id)
   const ran = j.processedOn && j.finishedOn ? j.finishedOn - j.processedOn : undefined
   const made = j.state === 'active' ? Math.max(1, j.attemptsMade) : j.attemptsMade
   const retriedOk = j.state === 'completed' && j.attemptsMade > 1
@@ -841,13 +861,17 @@ function JobRow(props: {
           onClick={(e) => (e.stopPropagation(), props.onToggle())}
         />
       </td>
-      <td className="mono">
+      <td className="mono job-id" title={j.id}>
         <Dot tone={STATE_TONE[j.state]} />
+        {/* A scheduler run truncates its name and keeps its time: #trial-ending-sw… · 07:21 */}
         <a className="plain" href={props.href} onClick={(e) => e.stopPropagation()}>
-          #{j.id}
+          <span className="job-id-name">#{id.name}</span>
+          {id.at && <span className="job-id-at"> · {id.at}</span>}
         </a>
       </td>
-      <td className="mono">{j.name}</td>
+      <td className="mono" title={j.name}>
+        {j.name}
+      </td>
       {props.showState && (
         <td className={j.state === 'failed' ? 'danger-text' : 'muted'}>
           {j.state[0].toUpperCase() + j.state.slice(1)}

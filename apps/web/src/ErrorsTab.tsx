@@ -155,6 +155,13 @@ export function ErrorsTab(props: {
     .sort((a, b) =>
       sort === 'latest' ? b.lastAt - a.lastAt : sort === 'oldest' ? a.firstAt - b.firstAt : b.count - a.count
     )
+  // The top error opens once when the tab loads, to show its stack; after that rows stay as the user leaves them.
+  const openedTop = useRef(false)
+  useEffect(() => {
+    if (openedTop.current || !shown.length) return
+    openedTop.current = true
+    setOpenRows(new Set([shown[0]!.fp]))
+  }, [shown.length])
 
   const changeState = async (g: ErrorTabGroup, action: 'resolve' | 'reopen' | 'mute' | 'unmute', mode?: MuteMode) => {
     const previous = g.entry ?? null
@@ -403,7 +410,7 @@ function ErrorRow(props: {
   const actions = (
     <div className="err-actions" onClick={(e) => e.stopPropagation()}>
       <a className="btn sm" href={viewHref}>
-        View {n} jobs
+        View {n} job{g.count === 1 ? '' : 's'}
       </a>
       <button
         type="button"

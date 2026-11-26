@@ -520,9 +520,11 @@ button.above-chip:hover:not(:disabled) { background: var(--fg); opacity: 0.9; }
 @media (prefers-reduced-motion: reduce) { .nj-dot { animation: none; } .nj-auto { transition: none; } }
 
 /* Jobs table */
-.table.jobs { overflow-anchor: none; }
-.table.jobs th.check, .table.jobs td.check { width: 1px; padding-right: 0; }
-.table.jobs input[type='checkbox'] { height: auto; box-shadow: none; margin: 0; accent-color: var(--fg); vertical-align: middle; cursor: pointer; }
+.table.jobs { overflow-anchor: none; table-layout: fixed; }
+.table.jobs td { overflow: hidden; text-overflow: ellipsis; }
+.table.jobs .error-cell { max-width: none; }
+.table.jobs th.check, .table.jobs td.check { padding-right: 0; }
+.table.jobs input[type='checkbox'] { vertical-align: middle; cursor: pointer; }
 .table.jobs tbody tr.cursor td { background: var(--hover); }
 .table.jobs .error-cell { color: var(--muted); }
 .table.jobs .err-class { color: var(--red); }
@@ -848,6 +850,7 @@ button.st-drain { box-shadow: 0 0 0 1px var(--border); }
 .stat-value.fl-amber { color: color-mix(in oklab, var(--amber) 80%, var(--fg)); }
 .fl-table td { padding-top: 14px; padding-bottom: 14px; white-space: nowrap; }
 .fl-queues { display: flex; align-items: center; gap: 12px; min-width: 0; overflow: hidden; }
+.fl-queues .fl-q { flex: none; }
 .fl-q { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
 .fl-q .mono { font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
 .fl-q .dot { width: 6px; height: 6px; }
@@ -1202,7 +1205,7 @@ button.dl-icon:hover:not(:disabled) { background: var(--hover); color: var(--fg)
 .dl-tick { flex: none; margin-right: 6px; color: var(--green); }
 .dl-two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; }
 .dl-check { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
-.dl-check input { width: 14px; height: 14px; margin: 2px 0 0; padding: 0; box-shadow: none; accent-color: var(--fg); }
+.dl-check input { margin-top: 2px; }
 .dl-check span { display: grid; gap: 2px; font-size: 13px; }
 .dl-check small { color: var(--muted); font-size: 12px; }
 .dl-strength { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) auto; align-items: center; gap: 4px; }
@@ -1261,3 +1264,20 @@ span.dl-tile { color: var(--faint); cursor: not-allowed; }
 button.dl-remove { background: var(--red); color: #fff; box-shadow: none; }
 button.dl-remove:hover:not(:disabled) { background: var(--red); opacity: 0.9; }
 button.dl-remove:disabled { opacity: 0.4; }
+
+/* Checkboxes drawn from the tokens, so they follow the theme: a ring when off, filled var(--fg) with a var(--bg) tick when on, a dash when mixed. */
+:root[data-theme='dark'] { color-scheme: dark; }
+input[type='checkbox'] { appearance: none; position: relative; flex: none; width: 14px; height: 14px; margin: 0; padding: 0; border: 0; border-radius: 4px; background: transparent; box-shadow: inset 0 0 0 1px var(--border); accent-color: var(--fg); cursor: pointer; }
+input[type='checkbox']:hover { box-shadow: inset 0 0 0 1px var(--faint); }
+input[type='checkbox']:checked, input[type='checkbox']:indeterminate { background: var(--fg); box-shadow: none; }
+input[type='checkbox']:checked::before { content: ''; position: absolute; left: 4.5px; top: 2px; width: 3.5px; height: 7px; border: solid var(--bg); border-width: 0 1.75px 1.75px 0; transform: rotate(45deg); }
+input[type='checkbox']:indeterminate::before { content: ''; position: absolute; left: 3px; right: 3px; top: 6.25px; height: 1.5px; border-radius: 1px; background: var(--bg); }
+input[type='checkbox']:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme='light']) { color-scheme: dark; } }
+.ji-msg .err-class { color: var(--red); }
+.live { display: inline-flex; align-items: center; gap: 6px; margin-left: 12px; color: var(--muted); font-size: 12.5px; white-space: nowrap; }
+.live i { width: 6px; height: 6px; border-radius: 50%; background: var(--green); }
+.live[data-paused] i { background: var(--amber); }
+.table.jobs td.job-id > a { display: inline-flex; max-width: calc(100% - 16px); vertical-align: middle; }
+.table.jobs .job-id-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.table.jobs .job-id-at { flex: none; white-space: pre; color: var(--muted); }

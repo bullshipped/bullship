@@ -24,12 +24,8 @@ export function Sparkline({
   height?: number
   fill?: boolean
 }) {
-  if (!spark)
-    return (
-      <span className="caption" title="No finished jobs recorded with BullMQ worker metrics">
-        no data
-      </span>
-    )
+  // No BullMQ worker metrics: the cell stays blank.
+  if (!spark) return null
   const n = spark.completed.length
   const max = Math.max(1, ...spark.completed.map((c, i) => c + spark.failed[i]))
   const w = width / n
@@ -308,7 +304,7 @@ export const openPalette = () => window.dispatchEvent(new Event('bullship:palett
 /**
  * A page beside the sidebar: the top bar (breadcrumb and search) over the content.
  */
-export function Frame({ crumbs, children }: { crumbs: ReactNode[]; children: ReactNode }) {
+export function Frame({ crumbs, after, children }: { crumbs: ReactNode[]; after?: ReactNode; children: ReactNode }) {
   return (
     <div className="layout">
       <div className="layout-main">
@@ -320,6 +316,7 @@ export function Frame({ crumbs, children }: { crumbs: ReactNode[]; children: Rea
                 {c}
               </span>
             ))}
+            {after}
           </nav>
           <button type="button" className="search" onClick={openPalette}>
             <Search size={14} aria-hidden="true" />
@@ -425,4 +422,31 @@ export function useFlash(ms = 3000): [string | undefined, (note: string) => void
     return () => clearTimeout(t)
   }, [note, ms])
   return [note, setNote]
+}
+
+/** "● Live" after the breadcrumb while a page polls; amber "Paused" when the tab is hidden or a request fails. */
+export function LiveDot({ failed }: { failed?: boolean }) {
+  const [hidden, setHidden] = useState(document.visibilityState !== 'visible')
+  useEffect(() => {
+    const sync = () => setHidden(document.visibilityState !== 'visible')
+    document.addEventListener('visibilitychange', sync)
+    return () => document.removeEventListener('visibilitychange', sync)
+  }, [])
+  const paused = hidden || failed
+  return (
+    <span
+      className="live"
+      data-paused={paused || undefined}
+      title={
+        paused
+          ? failed
+            ? 'The last refresh failed; retrying'
+            : 'Updates pause while this tab is hidden'
+          : 'Updates every 3 s'
+      }
+    >
+      <i aria-hidden="true" />
+      {paused ? 'Paused' : 'Live'}
+    </span>
+  )
 }

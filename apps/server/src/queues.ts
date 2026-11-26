@@ -1037,11 +1037,11 @@ export class QueueService {
 
   /**
    * The queue page's jobs: one tab (a set of states), optionally filtered and sorted.
-   * - Unsorted, unfiltered pages read only the requested range from Redis.
    * - Sorts run inside Redis (SORT_JOBS) and send back one page of ids, for tabs of up to
-   *   LIMITS.maxSortJobs jobs; larger tabs fall back to Redis order and say so in sortNote.
+   *   LIMITS.maxSortJobs jobs. The default is Finished newest first. Larger tabs read only the
+   *   requested range in Redis order, and say so in sortNote when the user picked the sort.
    * - Filters read the tab's newest LIMITS.filterScan jobs (BullMQ can't index job fields) and
-   *   report how many they read in `scanned`; filtered results are newest first unless sorted.
+   *   report how many they read in `scanned`.
    * - With `since`, `fresh` counts jobs that arrived in the tab after it and match the filter.
    */
   async jobs(
@@ -1069,40 +1069,40 @@ export class QueueService {
     const now = Date.now()
     let sortNote: string | undefined
 
-    if (opts.sort || filtering) {
-      const sort = opts.sort ?? 'added'
-      const dir = opts.sort ? opts.dir : 'desc'
-      const args: Array<string | number> = [
-        SORT_FIELD[sort],
-        dir,
-        from,
-        size,
-        LIMITS.maxSortJobs,
-        LIMITS.filterScan,
-        spec,
-      ]
-      for (const state of states) args.push(state, STATE_KEY[state], LIST_STATES.has(state) ? 'l' : 'z')
-      const row = (await scripts(redis).bsSort(base, ...args)) as Array<string | number>
-      if (Number(row[0]) !== -1) {
-        const stateOf = new Map<string, JobState>()
-        const ids: string[] = []
-        for (let i = 2; i < row.length; i += 2) {
-          ids.push(String(row[i]))
-          stateOf.set(String(row[i]), row[i + 1] as JobState)
-        }
-        return {
-          jobs: await this.summarize(redis, base, ids, (id) => stateOf.get(id)!),
-          total: Number(row[0]),
-          start: from,
-          pageSize: size,
-          sort: opts.sort ? { by: opts.sort, dir: opts.dir } : null,
-          scanned: filtering ? Number(row[1]) : undefined,
-          fresh: await fresh,
-          now,
-        }
+    // With no sort chosen, jobs read Finished newest first, unfinished ones after by Added.
+    const sort = opts.sort ?? 'finished'
+    const dir = opts.sort ? opts.dir : 'desc'
+    const args: Array<string | number> = [
+      SORT_FIELD[sort],
+      dir,
+      from,
+      size,
+      LIMITS.maxSortJobs,
+      LIMITS.filterScan,
+      spec,
+    ]
+    for (const state of states) args.push(state, STATE_KEY[state], LIST_STATES.has(state) ? 'l' : 'z')
+    const row = (await scripts(redis).bsSort(base, ...args)) as Array<string | number>
+    if (Number(row[0]) !== -1) {
+      const stateOf = new Map<string, JobState>()
+      const ids: string[] = []
+      for (let i = 2; i < row.length; i += 2) {
+        ids.push(String(row[i]))
+        stateOf.set(String(row[i]), row[i + 1] as JobState)
       }
-      sortNote = `Sorting works on up to ${LIMITS.maxSortJobs.toLocaleString('en-US')} jobs; this tab has ${Number(row[1]).toLocaleString('en-US')}, so it is shown in queue order.`
+      return {
+        jobs: await this.summarize(redis, base, ids, (id) => stateOf.get(id)!),
+        total: Number(row[0]),
+        start: from,
+        pageSize: size,
+        sort: { by: sort, dir },
+        scanned: filtering ? Number(row[1]) : undefined,
+        fresh: await fresh,
+        now,
+      }
     }
+    if (opts.sort)
+      sortNote = `Sorting works on up to ${LIMITS.maxSortJobs.toLocaleString('en-US')} jobs; this tab has ${Number(row[1]).toLocaleString('en-US')}, so it is shown in queue order.`
 
     const { rows, total } = await this.concatenatedPage(redis, base, states, from, size)
     const stateOf = new Map(rows.map((r) => [r.id, r.state]))

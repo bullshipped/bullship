@@ -73,6 +73,26 @@ export function usePolled<T>(path: string | null, intervalMs = 0) {
   return { data, error, reload: () => setTick((t) => t + 1) }
 }
 
+/**
+ * A job ID short enough for a table cell; show the full ID in a tooltip. A job scheduler's run
+ * (repeat:<scheduler>:<ms>) reads as its scheduler and the run's HH:MM, a UUID as its first 8
+ * characters.
+ */
+export function idParts(id: string): { name: string; at?: string } {
+  const run = /^repeat:(.+):(\d{10,})$/.exec(id)
+  if (run) {
+    const at = wall(Number(run[2]))
+    const pad = (n: number) => String(n).padStart(2, '0')
+    return { name: run[1]!, at: `${pad(at.getHours())}:${pad(at.getMinutes())}` }
+  }
+  return { name: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-/i.test(id) ? id.slice(0, 8) : id }
+}
+
+export function shortId(id: string): string {
+  const { name, at } = idParts(id)
+  return at ? `${name} · ${at}` : name
+}
+
 export function formatTime(ms?: number): string {
   if (!ms) return '—'
   return wall(ms).toLocaleString()

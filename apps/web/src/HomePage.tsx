@@ -12,7 +12,7 @@ import type {
 import { QUEUE_FILTERS, QUEUE_SORTS } from '@bullship/shared'
 import { OTHER_GROUP, QUEUE_FILTER_MATCH, groupQueues, sortQueues, verdictOf, type QueueGroup } from '@bullship/shared'
 import { formatCount, post, usePolled } from './api.ts'
-import { Dot, Frame, Pager, Skeleton, SortHeader, Sparkline, StepChart, useConfirm } from './components.tsx'
+import { Dot, Frame, LiveDot, Pager, Skeleton, SortHeader, Sparkline, StepChart, useConfirm } from './components.tsx'
 import { verdict } from './QueueHealth.tsx'
 import { go, homeHref, isTyping, queueHref, settingsHref, withParams } from './router.ts'
 
@@ -29,8 +29,7 @@ const FIRST_DIR: Record<QueueSort, SortDir> = {
   workers: 'desc',
   throughput: 'desc',
 }
-const COMPLETED_HELP =
-  'Completed jobs Redis still keeps. BullMQ deletes older ones past each job\u2019s removeOnComplete, so this is not a total.'
+const COMPLETED_HELP = 'Completed jobs BullMQ still keeps (removeOnComplete may drop older ones)'
 const FILTER_LABEL: Record<QueueFilter, string> = {
   all: 'All',
   attention: 'Needs attention',
@@ -153,6 +152,7 @@ export function HomePage({
           Queues
         </span>,
       ]}
+      after={<LiveDot failed={!!error} />}
     >
       <div className="page home">
         <h1>Queues</h1>
@@ -208,7 +208,7 @@ export function HomePage({
                 ['health', 'Status'],
                 ['waiting', 'Waiting', true],
                 ['active', 'Active', true],
-                ['completed', 'Completed, kept', true, COMPLETED_HELP],
+                ['completed', 'Completed', true, COMPLETED_HELP],
                 ['failed', 'Failed', true, 'Failed jobs kept in Redis'],
                 ['workers', 'Workers', true],
                 ['throughput', 'Last 30 min', false, 'Jobs finished per minute in the last 30 minutes'],

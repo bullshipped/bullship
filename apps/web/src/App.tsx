@@ -194,7 +194,7 @@ function Sidebar({
 }) {
   const base = conn ? `/c/${enc(conn)}/queues?list=flat&sort=health&dir=asc` : null
   // Up to 20 queues, worst first: all of them when that is every queue. The server caches the list.
-  const { data } = usePolled<QueueListResponse>(base && `${base}&pageSize=${SIDEBAR_ALL}`, 10_000)
+  const { data, status: listStatus } = usePolled<QueueListResponse>(base && `${base}&pageSize=${SIDEBAR_ALL}`, 10_000)
   const { data: alerts } = usePolled<{ firing: number }>(conn ? `/c/${enc(conn)}/alerts?summary=1` : null, 15_000)
   const many = !!data && data.total > SIDEBAR_ALL
   const { data: attention } = usePolled<QueueListResponse>(
@@ -285,7 +285,7 @@ function Sidebar({
         </div>
       )}
       {conn && many && (
-        <div className="queue-list">
+        <div className={`queue-list${listStatus === 503 ? ' stale' : ''}`}>
           {attention && attention.total > 0 && (
             <div className="nav">
               <h2 className="nav-label">

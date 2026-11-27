@@ -12,7 +12,7 @@ import type {
 import { QUEUE_FILTERS, QUEUE_SORTS } from '@bullship/shared'
 import { OTHER_GROUP, QUEUE_FILTER_MATCH, groupQueues, sortQueues, verdictOf, type QueueGroup } from '@bullship/shared'
 import { formatCount, post, usePolled } from './api.ts'
-import { Dot, Frame, LiveDot, Pager, Skeleton, SortHeader, Sparkline, StepChart, useConfirm } from './components.tsx'
+import { Dot, Frame, LiveDot, LoadError, Pager, Skeleton, SortHeader, Sparkline, StepChart, useConfirm } from './components.tsx'
 import { verdict } from './QueueHealth.tsx'
 import { go, homeHref, isTyping, queueHref, settingsHref, withParams } from './router.ts'
 
@@ -74,7 +74,7 @@ export function HomePage({
   const fleet = useRef<number | undefined>(undefined)
   const local = fleet.current !== undefined && fleet.current <= PAGE_SIZE
   const groupQuery = `&list=${listParam ?? 'auto'}&flip=${encList(flipped)}`
-  const { data: polled, error } = usePolled<QueueListResponse>(
+  const { data: polled, error, status: httpStatus, updatedAt } = usePolled<QueueListResponse>(
     local
       ? `/c/${enc(conn)}/queues?pageSize=${PAGE_SIZE}&list=flat`
       : `/c/${enc(conn)}/queues?page=${page}&pageSize=${PAGE_SIZE}&sort=${sort}&dir=${dir}&filter=${show}&search=${enc(search)}${groupQuery}`,
@@ -157,10 +157,10 @@ export function HomePage({
       ]}
       after={<LiveDot failed={!!error} />}
     >
-      <div className="page home">
+      <div className={`page home${httpStatus === 503 ? ' stale' : ''}`}>
         <h1>Queues</h1>
+        <LoadError error={error} status={httpStatus} since={updatedAt} />
         <AttentionBar conn={conn} />
-        {error && <div className="error">{error}</div>}
         {data?.truncated && (
           <div className="notice">Showing the first {formatCount(data.filterCounts.all)} queues found.</div>
         )}

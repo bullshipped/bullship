@@ -62,7 +62,11 @@ export function createApi(
       return c.json({ error: error.message }, 503)
     }
     // The socket dropped between commands (Redis restarted): ioredis reconnects on its own.
-    if (/Stream isn't writeable|Connection is closed/.test(error.message)) {
+    if (
+      /Stream isn't writeable|Connection is closed|max retries per request|ECONNREFUSED|ECONNRESET|ETIMEDOUT/.test(
+        error.message
+      )
+    ) {
       c.header('Retry-After', '5')
       return c.json({ error: `Redis is reconnecting: ${error.message}` }, 503)
     }

@@ -48,6 +48,7 @@ export function usePolled<T>(path: string | null, intervalMs = 0) {
   const [data, setData] = useState<T | undefined>(() => (path ? (lastData.get(path) as T | undefined) : undefined))
   const [error, setError] = useState<string | undefined>()
   const [status, setStatus] = useState<number | undefined>()
+  const [updatedAt, setUpdatedAt] = useState<number | undefined>()
   const [tick, setTick] = useState(0)
   const pathRef = useRef(path)
   pathRef.current = path
@@ -67,6 +68,7 @@ export function usePolled<T>(path: string | null, intervalMs = 0) {
             setData(res)
             setError(undefined)
             setStatus(undefined)
+            setUpdatedAt(Date.now())
           }
         } catch (e) {
           if (!stopped && !controller.signal.aborted) {
@@ -85,7 +87,7 @@ export function usePolled<T>(path: string | null, intervalMs = 0) {
     }
   }, [path, intervalMs, tick])
 
-  return { data, error, status, reload: () => setTick((t) => t + 1) }
+  return { data, error, status, updatedAt, reload: () => setTick((t) => t + 1) }
 }
 
 /**

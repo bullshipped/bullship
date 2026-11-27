@@ -11,7 +11,7 @@ import { ArrowUp, ChevronLeft, ChevronRight, ListFilter, Search, X } from 'lucid
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import type { JobListResponse, JobSort, JobState, JobSummary, JobTab, QueueDetail, SortDir } from '@bullship/shared'
 import { JOB_SORTS, JOB_TABS } from '@bullship/shared'
-import { api, formatCount, formatTime, idParts } from './api.ts'
+import { api, ApiError, formatCount, formatTime, idParts } from './api.ts'
 import { Dot, SortHeader } from './components.tsx'
 import { FilterChips, FilterPopover } from './JobFilters.tsx'
 import { activeFields, filterBody, filterQuery, formatMs, hhmm, readFilters, type FilterField } from './jobFilters.ts'
@@ -261,7 +261,9 @@ export function JobsTab(props: {
             setError(undefined)
           }
         } catch (e) {
-          if (!stopped && !controller.signal.aborted) setError((e as Error).message)
+          // While Redis is unreachable the queue page says so once, above the tabs.
+          if (!stopped && !controller.signal.aborted)
+            setError(e instanceof ApiError && e.status === 503 ? undefined : (e as Error).message)
         }
       }
       if (!stopped) timer = setTimeout(load, POLL_MS)

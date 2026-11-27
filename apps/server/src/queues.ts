@@ -176,6 +176,17 @@ function scripts(client: Redis): ScriptClient {
 export class NotFoundError extends Error {}
 
 /**
+ * The connection dropped mid-command, as opposed to an error Redis answered with (a ReplyError
+ * such as NOPERM). A dropped connection must fail the request, never read as zero or "not allowed".
+ */
+const lost = (error: unknown): error is Error => error instanceof Error && error.name !== 'ReplyError'
+
+function throwIfLost(results: Array<[Error | null, unknown]>) {
+  const error = results.find(([e]) => lost(e))?.[0]
+  if (error) throw error
+}
+
+/**
  * Reads BullMQ data straight from Redis over the connection's single shared client.
  *
  * Nothing here holds per-queue objects: queue names, counts and worker lists live in
@@ -281,6 +292,7 @@ export class QueueService {
       pipeline.hexists(`${base}meta`, 'paused')
     }
     const results = (await pipeline.exec()) ?? []
+    throwIfLost(results)
     const per = JOB_STATES.length + 1
     return names.map((name, i) => {
       const counts = {} as JobCounts
@@ -316,6 +328,7 @@ export class QueueService {
       )
     }
     const results = (await pipeline.exec()) ?? []
+    throwIfLost(results)
     return results.map(([error, value]) => {
       if (error) return null
       const [
@@ -426,7 +439,8 @@ export class QueueService {
       const redis = await this.pool.get(connectionId)
       try {
         return (await redis.client('LIST')) as string
-      } catch {
+      } catch (error) {
+        if (lost(error)) throw error
         return null
       }
     })
@@ -991,7 +1005,9 @@ export class QueueService {
       if (LIST_STATES.has(state)) pipeline.llen(base + STATE_KEY[state])
       else pipeline.zcard(base + STATE_KEY[state])
     }
-    return ((await pipeline.exec()) ?? []).map(([, n]) => Number(n) || 0)
+    const results = (await pipeline.exec()) ?? []
+    throwIfLost(results)
+    return results.map(([, n]) => Number(n) || 0)
   }
 
   /**
@@ -1104,6 +1120,9 @@ export class QueueService {
     const filtering = Object.keys(filter).length > 0
     const spec = filterSpec(filter)
     const fresh = opts.since ? this.freshCount(connectionId, redis, base, opts.tab, opts.since, spec) : undefined
+    // Awaited only after the page reads; if one of those throws first (Redis dropped), this one's
+    // rejection must not go unhandled and take the server down.
+    fresh?.catch(() => undefined)
     const now = Date.now()
     let sortNote: string | undefined
 
@@ -1235,6 +1254,7 @@ export class QueueService {
       else pipeline.zscore(key, id)
     }
     const results = (await pipeline.exec()) ?? []
+    throwIfLost(results)
     const index = results.findIndex(([, value]) => value !== null && value !== undefined)
     return index === -1 ? 'unknown' : JOB_STATES[index]
   }
@@ -1366,6 +1386,7 @@ export class QueueService {
       )
     }
     const rows = (await pipeline.exec()) ?? []
+    throwIfLost(rows)
     const runs = JSON.parse(runsJson) as Record<string, Array<[string, number, number, number, string]>>
     const num = (v: string | null | undefined) => (v ? Number(v) : undefined)
     const json = (v: string | null | undefined, fallback: unknown) => {
@@ -1426,6 +1447,7 @@ export class QueueService {
     const pipeline = redis.pipeline()
     for (const name of names) pipeline.zcard(`${this.queueKey(connectionId, name)}repeat`)
     const counts = (await pipeline.exec()) ?? []
+    throwIfLost(counts)
     const withAny = names.filter((_, i) => Number(counts[i]?.[1]) > 0)
     const schedulers: SchedulersResponse['schedulers'] = []
     for (let i = 0; i < withAny.length; i += 8) {

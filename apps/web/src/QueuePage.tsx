@@ -4,7 +4,7 @@ import { useState } from 'react'
 import type { ErrorTabResponse, QueueDetail } from '@bullship/shared'
 import { verdictOf } from '@bullship/shared'
 import { formatCount, post, usePolled } from './api.ts'
-import { Action, Frame, NotFound, useConfirm } from './components.tsx'
+import { Action, Frame, LoadError, NotFound, useConfirm } from './components.tsx'
 import { ErrorsTab } from './ErrorsTab.tsx'
 import { JobsTab } from './JobsTab.tsx'
 import { usePins } from './pins.ts'
@@ -45,7 +45,7 @@ export function QueuePage({
     go(queueHref(conn, queue, withParams(params, changes)), replace)
 
   const base = `/c/${enc(conn)}/queues/${enc(queue)}`
-  const { data: detail, error, status: httpStatus, reload } = usePolled<QueueDetail>(base, 3_000)
+  const { data: detail, error, status: httpStatus, updatedAt, reload } = usePolled<QueueDetail>(base, 3_000)
   // The Errors tab count: open error types in the last 24 hours.
   const { data: errorTab } = usePolled<ErrorTabResponse>(`${base}/error-groups?window=24h&tz=${tzOffset()}`, 15_000)
   const openErrors = errorTab?.groups.filter((g) => g.status === 'open').length
@@ -156,17 +156,24 @@ export function QueuePage({
         </code>,
       ]}
     >
-      <div className="page queue">
+      <div className={`page queue${httpStatus === 503 ? ' stale' : ''}`}>
         {confirmDialog}
         {detail ? (
-          <QueueHealth q={detail} base={base} actions={actions} />
+          <QueueHealth
+            q={detail}
+            base={base}
+            actions={actions}
+            notice={<LoadError error={error} status={httpStatus} since={updatedAt} />}
+          />
         ) : (
-          <div className="qh-head">
-            <h1 className="mono qh-title">{queue}</h1>
-            {actions}
-          </div>
+          <>
+            <div className="qh-head">
+              <h1 className="mono qh-title">{queue}</h1>
+              {actions}
+            </div>
+            <LoadError error={error} status={httpStatus} since={updatedAt} />
+          </>
         )}
-        {error && <div className="error">{error}</div>}
         {note && (
           <p className="caption" role="status">
             {note}

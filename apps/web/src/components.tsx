@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { ChevronRight, Ellipsis, Search, SearchX } from 'lucide-react'
 import { createPortal } from 'react-dom'
 import type { HealthTone } from '@bullship/shared'
+import { wall } from './prefs.ts'
 
 export function Dot({ tone }: { tone?: HealthTone | 'info' | 'idle' }) {
   return <span className="dot" data-tone={tone ?? 'idle'} aria-hidden="true" />
@@ -326,6 +327,24 @@ export function Frame({ crumbs, after, children }: { crumbs: ReactNode[]; after?
         </header>
         {children}
       </div>
+    </div>
+  )
+}
+
+/**
+ * A failed poll. While Redis is unreachable (503) the page keeps its last numbers, dimmed by the
+ * caller, and says when they're from, so nothing on screen reads as zero.
+ */
+export function LoadError({ error, status, since }: { error?: string; status?: number; since?: number }) {
+  if (!error) return null
+  if (status !== 503) return <div className="error">{error}</div>
+  const at = since ? wall(since) : undefined
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return (
+    <div className="error" role="status">
+      {at
+        ? `Can't reach Redis. Showing what it reported at ${pad(at.getHours())}:${pad(at.getMinutes())}; retrying in the background.`
+        : "Can't reach Redis. Retrying in the background."}
     </div>
   )
 }

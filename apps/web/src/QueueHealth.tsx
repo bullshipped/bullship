@@ -142,7 +142,18 @@ function throughput(q: QueueDetail): { value: ReactNode; sub: string } {
   return { value, sub: `${change < 0 ? 'down' : 'up'} ${Math.round(Math.abs(change) * 100)}% vs 1 h ago` }
 }
 
-export function QueueHealth({ q, base, actions }: { q: QueueDetail; base: string; actions: ReactNode }) {
+export function QueueHealth({
+  q,
+  base,
+  actions,
+  notice,
+}: {
+  q: QueueDetail
+  base: string
+  actions: ReactNode
+  /** Shown under the title, such as a banner saying Redis is unreachable. */
+  notice?: ReactNode
+}) {
   const { data: errors } = usePolled<QueueErrorsResponse>(
     (q.recent?.failed ?? 0) > 0 ? `${base}/errors?minutes=30` : null,
     10_000
@@ -170,6 +181,7 @@ export function QueueHealth({ q, base, actions }: { q: QueueDetail; base: string
         </div>
         {actions}
       </div>
+      {notice}
       {v.why && <p className="qh-why">{v.why}</p>}
       <div className="card">
         <div className="stats">

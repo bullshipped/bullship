@@ -301,7 +301,7 @@ export function SchedulerList(props: {
                 </div>
               </td>
               <td>
-                <div>
+                <div className="one-line" title={limit ? `${repeats(s)} · ${limit}` : undefined}>
                   {repeats(s)}
                   {limit && <span className="muted"> · {limit}</span>}
                 </div>

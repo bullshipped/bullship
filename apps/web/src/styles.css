@@ -754,7 +754,8 @@ tr.sc-row.open .sc-chev { transform: rotate(90deg); }
 .one-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sc-sub { font-size: 12px; color: var(--muted); }
 .sc-sub.mono, .sc-sub .mono { font-size: 12px; }
-.sc-mini { position: relative; height: 22px; border-radius: 4px; background: var(--hover); overflow: hidden; }
+/* Scheduler tracks and empty run pills are a tint of the text colour, so they stay visible on a hovered row. */
+.sc-mini { position: relative; height: 22px; border-radius: 4px; background: color-mix(in oklab, var(--fg) 7%, transparent); overflow: hidden; }
 .sc-mini i { position: absolute; top: 5px; bottom: 5px; width: 2px; margin-left: -1px; background: color-mix(in oklab, var(--blue) 55%, transparent); }
 .sc-mini i.next { top: 2px; bottom: 2px; background: var(--blue); }
 .sc-mini.band { display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 0 3px; }
@@ -762,9 +763,9 @@ tr.sc-row.open .sc-chev { transform: rotate(90deg); }
 .sc-mini.band i { position: static; height: 12px; margin: 0; }
 .sc-mini.band i.next { height: 16px; }
 .sc-mini.band .lbl { min-width: 0; color: var(--muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.sc-later { display: inline-flex; align-items: center; gap: 2px; max-width: 100%; height: 22px; padding: 0 8px; border-radius: 4px; background: var(--hover); color: var(--muted); font-size: 11.5px; white-space: nowrap; overflow: hidden; }
+.sc-later { display: inline-flex; align-items: center; gap: 2px; max-width: 100%; height: 22px; padding: 0 8px; border-radius: 4px; background: color-mix(in oklab, var(--fg) 7%, transparent); color: var(--muted); font-size: 11.5px; white-space: nowrap; overflow: hidden; }
 .sc-ticks { display: flex; gap: 3px; height: 20px; }
-.sc-ticks i { flex: 1; max-width: 8px; border-radius: 2px; background: var(--hover); }
+.sc-ticks i { flex: 1; max-width: 8px; border-radius: 2px; background: color-mix(in oklab, var(--fg) 7%, transparent); }
 .sc-ticks i.ok { background: color-mix(in oklab, var(--green) 55%, transparent); }
 .sc-ticks i.fail { background: var(--red); }
 :root[data-theme='dark'] .sc-ticks i.ok { background: color-mix(in oklab, var(--green) 80%, transparent); }
@@ -780,7 +781,7 @@ tr.sc-row.open .sc-chev { transform: rotate(90deg); }
 .sc-fact > span:first-child { color: var(--muted); }
 .sc-fact .mono { font-size: 12px; }
 .sc-h { font-weight: 500; }
-.sc-track { position: relative; height: 32px; margin-top: 24px; border-radius: 6px; background: var(--hover); }
+.sc-track { position: relative; height: 32px; margin-top: 24px; border-radius: 6px; background: color-mix(in oklab, var(--fg) 7%, transparent); }
 .sc-track .grid { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--border); }
 .sc-track .tick { position: absolute; top: 8px; bottom: 8px; width: 2px; margin-left: -1px; background: color-mix(in oklab, var(--blue) 55%, transparent); }
 .sc-track .tick.next { top: 4px; bottom: 4px; background: var(--blue); }

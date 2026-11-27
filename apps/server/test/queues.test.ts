@@ -570,6 +570,13 @@ describe('health', () => {
     assert.equal(healthOf(q({ recent: { completed: 40, failed: 10 } })).tone, 'warning')
     assert.equal(healthOf(q({ recent: { completed: 0, failed: 9 } })).tone, 'warning')
   })
+
+  test('a queue already in a spike leaves it only below 15%, so it does not flicker at the line', () => {
+    const nearLine = q({ recent: { completed: 45, failed: 10 } }) // 18%
+    assert.equal(healthOf(nearLine).tone, 'warning')
+    assert.equal(healthOf(nearLine, true).tone, 'danger')
+    assert.equal(healthOf(q({ recent: { completed: 60, failed: 10 } }), true).tone, 'warning') // 14%
+  })
 })
 
 describe('queue grouping', () => {

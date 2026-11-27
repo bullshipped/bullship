@@ -202,6 +202,8 @@ export class QueueService {
   // Scripts that read many jobs: identical calls within 2 s share one run, and see heavy().
   private readonly heavyResults = new SharedResults<unknown>({ max: 128, ttlMs: 2_000 })
   private readonly heavyQueue = new Map<string, Promise<unknown>>()
+  /** Queues in a failure spike on their last read, by connection and name; see healthOf. */
+  private readonly spiking = new Set<string>()
 
   constructor(pool: RedisPool) {
     this.pool = pool
@@ -223,6 +225,14 @@ export class QueueService {
       })
       return next
     }) as Promise<T>
+  }
+
+  private health(connectionId: string, q: Parameters<typeof healthOf>[0]): QueueHealth {
+    const key = `${connectionId}\u0000${q.name}`
+    const health = healthOf(q, this.spiking.has(key))
+    if (health.label.startsWith('Failure spike')) this.spiking.add(key)
+    else this.spiking.delete(key)
+    return health
   }
 
   cacheSizes(): Record<string, number> {
@@ -367,7 +377,7 @@ export class QueueService {
         // 24-hour totals read up to 1,440 points per queue, so only the single-queue view has them.
         day: null,
       }
-      return { ...withStats, health: healthOf(withStats), spark: metrics[i]?.spark }
+      return { ...withStats, health: this.health(connectionId, withStats), spark: metrics[i]?.spark }
     })
   }
 
@@ -910,7 +920,7 @@ export class QueueService {
     }
     return {
       ...withStats,
-      health: healthOf(withStats),
+      health: this.health(connectionId, withStats),
       spark: metrics?.spark,
       hourAgo: metrics?.hourAgo ?? null,
       backlog,
@@ -1942,7 +1952,12 @@ export interface JobFilter {
  * - any failures in 30 minutes (or, with worker metrics off, any failed jobs kept in Redis).
  * A paused queue is reported as paused instead of warnings, since it is not processing by choice.
  */
-export function healthOf(q: Omit<QueueSummary, 'health' | 'spark' | 'day'>): QueueHealth {
+/**
+ * A queue's health. `wasSpiking` says it was in a failure spike on the last read: it then stays
+ * there until failures fall clearly below the line (15%, not 20%), so a queue near the line
+ * doesn't flip between Failing and Degraded on every poll.
+ */
+export function healthOf(q: Omit<QueueSummary, 'health' | 'spark' | 'day'>, wasSpiking = false): QueueHealth {
   const backlog = q.counts.waiting + q.counts.prioritized
   if (q.workers === 0 && backlog > 0 && !q.isPaused) {
     return { tone: 'danger', label: `No workers, ${backlog.toLocaleString('en-US')} waiting` }
@@ -1950,7 +1965,8 @@ export function healthOf(q: Omit<QueueSummary, 'health' | 'spark' | 'day'>): Que
   if (q.recent) {
     const { failed, completed } = q.recent
     const n = failed.toLocaleString('en-US')
-    if (failed >= 50 || (failed >= 10 && failed / (failed + completed) > 0.2)) {
+    const [atLeast, rate] = wasSpiking ? [40, 0.15] : [50, 0.2]
+    if (failed >= atLeast || (failed >= 10 && failed / (failed + completed) > rate)) {
       return { tone: 'danger', label: `Failure spike, ${n} failed in 30 min` }
     }
     if (q.isPaused) return { tone: 'paused', label: 'Paused' }

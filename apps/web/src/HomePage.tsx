@@ -92,7 +92,7 @@ export function HomePage({
     : local
       ? (listParam ?? (view.grouping.on && view.groupCount >= 2 ? 'groups' : 'flat')) === 'groups'
       : view.view === 'groups'
-  const groups =
+  const liveGroups =
     view && grouped
       ? local
         ? groupQueues(
@@ -103,9 +103,13 @@ export function HomePage({
           )
         : (view.groups ?? [])
       : null
-  // Live refreshes keep rows in place under the pointer; a sort, filter or page the user picks applies at once.
-  const flatRows = useStableOrder(groups ? undefined : view?.queues, `${sort}:${dir}:${show}:${search}:${page}`)
-  const rows = groups ? groups.flatMap((g) => g.rows) : flatRows
+  // Live refreshes keep rows in place under the pointer; a sort, filter, page or group the user picks applies at once.
+  const stable = useStableOrder<Pick<QueueGroup, 'key' | 'open' | 'rows'>>(
+    liveGroups ?? (view ? [{ key: null, open: true, rows: view.queues }] : undefined),
+    `${sort}:${dir}:${show}:${search}:${page}:${grouped}:${encList(flipped)}`
+  )
+  const groups = liveGroups && (stable as QueueGroup[])
+  const rows = stable.flatMap((g) => g.rows)
 
   // "/" focuses the name filter.
   const filterRef = useRef<HTMLInputElement>(null)
@@ -620,39 +624,56 @@ function Stat({ label, value, sub }: { label: string; value: ReactNode; sub: str
 }
 
 /**
- * Keeps the previous row order while the pointer is over the table, so a 3-second refresh
- * never moves the row you are about to click. New rows are appended; gone rows dropped.
+ * Keeps the rows where they are while the pointer is over the table or a row has focus, so a
+ * 3-second refresh never moves the row you are about to click. Rows take their new numbers in
+ * place; new rows are appended to their group, and rows that left stay until the pointer does.
+ * Takes the flat list as one group.
  */
-function useStableOrder(queues: QueueSummary[] | undefined, orderKey: string): QueueSummary[] {
+function useStableOrder<G extends { key: string | null; open: boolean; rows: QueueSummary[] }>(
+  groups: G[] | undefined,
+  orderKey: string
+): G[] {
   const hovering = useRef(false)
-  const order = useRef<string[]>([])
+  const shown = useRef<G[]>([])
   const lastKey = useRef(orderKey)
   // The response for a new sort arrives after the click; wait for data newer than the click.
-  const staleData = useRef<QueueSummary[] | undefined>(undefined)
+  const staleData = useRef<G[] | undefined>(undefined)
   const pending = useRef(false)
   useEffect(() => {
-    const table = () => document.querySelector('.qtable')
     const enter = (e: MouseEvent) => {
-      hovering.current = !!table()?.contains(e.target as Node)
+      hovering.current = !!document.querySelector('.qtable')?.contains(e.target as Node)
     }
     window.addEventListener('mouseover', enter)
     return () => window.removeEventListener('mouseover', enter)
   }, [])
-  if (!queues) return []
+  if (!groups) return []
   if (lastKey.current !== orderKey) {
     lastKey.current = orderKey
-    staleData.current = queues
+    staleData.current = groups
     pending.current = true
   }
-  const userChanged = pending.current && queues !== staleData.current
+  const userChanged = pending.current && groups !== staleData.current
   if (userChanged) pending.current = false
-  if (!hovering.current || userChanged) {
-    order.current = queues.map((q) => q.name)
-    return queues
+  const frozen = hovering.current || !!document.querySelector('.qtable')?.contains(document.activeElement)
+  if (!frozen || userChanged || shown.current.length === 0) {
+    shown.current = groups
+    return groups
   }
-  const byName = new Map(queues.map((q) => [q.name, q]))
-  const kept = order.current.filter((n) => byName.has(n))
-  const added = queues.map((q) => q.name).filter((n) => !kept.includes(n))
-  order.current = [...kept, ...added]
-  return order.current.map((n) => byName.get(n)!)
+  const byKey = new Map(groups.map((g) => [g.key, g]))
+  const latest = new Map(groups.flatMap((g) => g.rows).map((q) => [q.name, q]))
+  // Each queue shows once, also when it moved to another group or the list changed shape.
+  const placed = new Set<string>()
+  const place = (rows: QueueSummary[]) => rows.filter((q) => !placed.has(q.name) && placed.add(q.name))
+  const next = shown.current.map((was) => {
+    const now = byKey.get(was.key)
+    if (now && now.open !== was.open) return { ...now, rows: place(now.rows) }
+    return { ...(now ?? was), rows: place(was.rows.map((q) => latest.get(q.name) ?? q)) }
+  })
+  for (const g of next) {
+    const now = byKey.get(g.key)
+    if (now) g.rows.push(...place(now.rows))
+  }
+  const shownKeys = new Set(shown.current.map((g) => g.key))
+  shown.current = [...next, ...groups.filter((g) => !shownKeys.has(g.key)).map((g) => ({ ...g, rows: place(g.rows) }))]
+  return shown.current
 }

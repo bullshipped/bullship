@@ -6,7 +6,7 @@
 import { AlertTriangle, Copy } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import type { LimitRecord, QueueSettings } from '@bullship/shared'
-import { api, formatCount, post, usePolled } from './api.ts'
+import { api, formatAgo, formatCount, post, usePolled } from './api.ts'
 import { useDenied } from './auth.tsx'
 import { go, homeHref } from './router.ts'
 
@@ -30,13 +30,7 @@ const AGES: Array<[number, string]> = [
   [30 * 86_400_000, '30 days'],
 ]
 
-function ago(ms: number) {
-  const s = Math.max(0, Math.round((Date.now() - ms) / 1000))
-  if (s < 60) return 'just now'
-  if (s < 3600) return `${Math.floor(s / 60)} min ago`
-  if (s < 86400) return `${Math.floor(s / 3600)} h ago`
-  return `${Math.floor(s / 86400)} d ago`
-}
+const ago = (ms: number) => formatAgo(Math.min(ms, Date.now()))
 
 function Meter({ used, of, children }: { used: number; of: number; children: ReactNode }) {
   return (

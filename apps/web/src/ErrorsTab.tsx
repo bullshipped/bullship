@@ -26,7 +26,7 @@ import type {
   MuteMode,
 } from '@bullship/shared'
 import { ERROR_WINDOWS } from '@bullship/shared'
-import { api, formatCount, usePolled } from './api.ts'
+import { api, formatAgo, formatCount, usePolled } from './api.ts'
 import { Json, pretty } from './JobPage.tsx'
 import { hhmm } from './jobFilters.ts'
 import { go, isTyping, jobHref, queueHref } from './router.ts'
@@ -63,13 +63,7 @@ function dayTime(ms: number) {
   if (Date.now() - ms < 6 * DAY) return `${weekday(ms)} ${hhmm(ms)}`
   return `${wall(ms).toLocaleDateString([], { month: 'short', day: 'numeric' })} ${hhmm(ms)}`
 }
-function ago(ms: number) {
-  const s = Math.max(0, Math.round((Date.now() - ms) / 1000))
-  if (s < 60) return s < 10 ? 'just now' : `${s} s ago`
-  if (s < 3600) return `${Math.floor(s / 60)} min ago`
-  if (s < 86400) return `${Math.floor(s / 3600)} h ago`
-  return `${Math.floor(s / 86400)} d ago`
-}
+const ago = (ms: number) => formatAgo(Math.min(ms, Date.now()))
 /** "Tue 18:00 – 24:00" for a chart slot. */
 function slotLabel(start: number, end: number, slotMs: number) {
   if (slotMs >= DAY) return wall(start).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })

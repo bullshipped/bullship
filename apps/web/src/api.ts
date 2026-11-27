@@ -115,18 +115,21 @@ export function formatTime(ms?: number): string {
   return wall(ms).toLocaleString()
 }
 
+/** "just now", "45 s ago", "21 min ago", "3 h ago", "2 d ago"; "in 5 min" ahead. Every relative time uses it. */
 export function formatAgo(ms?: number): string {
   if (!ms) return '—'
   const s = Math.round((Date.now() - ms) / 1000)
-  if (s < 0) return `in ${formatDuration(-s)}`
-  return `${formatDuration(s)} ago`
+  if (s < 0) return `in ${formatSpan(-s)}`
+  if (s < 10) return 'just now'
+  return `${formatSpan(s)} ago`
 }
 
-function formatDuration(s: number): string {
-  if (s < 60) return `${s}s`
-  if (s < 3600) return `${Math.floor(s / 60)}m`
-  if (s < 86400) return `${Math.floor(s / 3600)}h`
-  return `${Math.floor(s / 86400)}d`
+/** A rough span in one unit, spaced like the rest of the app: "45 s", "21 min", "3 h", "2 d". */
+export function formatSpan(s: number): string {
+  if (s < 60) return `${s} s`
+  if (s < 3600) return `${Math.floor(s / 60)} min`
+  if (s < 86400) return `${Math.floor(s / 3600)} h`
+  return `${Math.floor(s / 86400)} d`
 }
 
 export function formatBytes(n: number): string {

@@ -13,7 +13,7 @@ import type {
   QueueListResponse,
 } from '@bullship/shared'
 import { verdictOf } from '@bullship/shared'
-import { formatCount, post, shortId, usePolled } from './api.ts'
+import { formatCount, formatSpan, post, shortId, usePolled } from './api.ts'
 import { useDenied } from './auth.tsx'
 import { Dot, Frame } from './components.tsx'
 import { JobMenu } from './JobPage.tsx'
@@ -50,14 +50,14 @@ function hms(ms: number) {
   const d = wall(ms)
   return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
 }
-/** 1.8 s, 11 s, 2m 14s, 1h 05m. */
+/** 1.8 s, 11 s, 2 min 14 s, 1 h 5 min. */
 function fdur(ms: number) {
   ms = Math.max(0, ms)
   if (ms < 10_000) return `${(ms / 1000).toFixed(1)} s`
   const s = Math.round(ms / 1000)
   if (s < 60) return `${s} s`
-  if (s < 3600) return `${Math.floor(s / 60)}m ${pad(s % 60)}s`
-  return `${Math.floor(s / 3600)}h ${pad(Math.floor((s % 3600) / 60))}m`
+  if (s < 3600) return `${Math.floor(s / 60)} min ${s % 60} s`
+  return `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`
 }
 function addedSub(ms: number, now: number) {
   if (now - ms < 3_600_000) return `${Math.max(1, Math.round((now - ms) / 60_000))} min ago`
@@ -391,12 +391,7 @@ export function FlowsPage({ conn, connName, params }: { conn: string; connName: 
   )
 }
 
-const fdurAgo = (ms: number) =>
-  ms < 60_000
-    ? 'just now'
-    : `${fdur(ms)
-        .replace(/ \d+s$/, '')
-        .replace(/m$/, ' min')} ago`
+const fdurAgo = (ms: number) => (ms < 60_000 ? 'just now' : `${formatSpan(Math.round(ms / 1000))} ago`)
 
 function ChildBar({ c }: { c: FlowSummary['children'] }) {
   const parts: Array<[string, number]> = [
@@ -530,8 +525,8 @@ function tickLabel(ms: number) {
   if (ms < 10_000 && ms % 1000) return `+${(ms / 1000).toFixed(1)} s`
   const s = Math.round(ms / 1000)
   if (s < 60) return `+${s} s`
-  if (s < 3600) return s % 60 ? `+${Math.floor(s / 60)}m ${s % 60}s` : `+${s / 60}m`
-  return s % 3600 ? `+${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m` : `+${s / 3600}h`
+  if (s < 3600) return s % 60 ? `+${Math.floor(s / 60)} min ${s % 60} s` : `+${s / 60} min`
+  return s % 3600 ? `+${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min` : `+${s / 3600} h`
 }
 
 type Row =
@@ -747,9 +742,7 @@ function Waterfall({ conn, detail, now }: { conn: string; detail: FlowDetail; no
           {ticks.map((t) => (
             <i key={t} style={{ left: pct(t0 + t) }} />
           ))}
-          {live && (
-            <i className="now" style={{ left: pct(now) }} />
-          )}
+          {live && <i className="now" style={{ left: pct(now) }} />}
         </div>
         {shown.map((r, i) => (
           <div key={i} className="fl-grid fl-row">

@@ -9,7 +9,7 @@ import { ErrorsTab } from './ErrorsTab.tsx'
 import { JobsTab } from './JobsTab.tsx'
 import { usePins } from './pins.ts'
 import { tzOffset } from './prefs.ts'
-import { QueueHealth } from './QueueHealth.tsx'
+import { QueueHealth, QueueHealthSkeleton } from './QueueHealth.tsx'
 import { SchedulersTab } from './SchedulersTab.tsx'
 import { SettingsTab } from './SettingsTab.tsx'
 import { WorkersTab } from './WorkersTab.tsx'
@@ -166,13 +166,11 @@ export function QueuePage({
             notice={<LoadError error={error} status={httpStatus} since={updatedAt} />}
           />
         ) : (
-          <>
-            <div className="qh-head">
-              <h1 className="mono qh-title">{queue}</h1>
-              {actions}
-            </div>
-            <LoadError error={error} status={httpStatus} since={updatedAt} />
-          </>
+          <QueueHealthSkeleton
+            name={queue}
+            actions={actions}
+            notice={<LoadError error={error} status={httpStatus} since={updatedAt} />}
+          />
         )}
         {note && (
           <p className="caption" role="status">

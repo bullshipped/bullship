@@ -4,7 +4,7 @@
 import type { ReactNode } from 'react'
 import type { QueueDetail, QueueErrorsResponse } from '@bullship/shared'
 import { formatCount, usePolled } from './api.ts'
-import { StepChart } from './components.tsx'
+import { Skeleton, StepChart } from './components.tsx'
 import { verdictOf, type QueueVerdict } from '@bullship/shared'
 import { wall } from './prefs.ts'
 
@@ -262,6 +262,53 @@ export function QueueHealth({
             No throughput recorded yet. BullMQ records it when workers finish jobs with the metrics option on.
           </p>
         )}
+      </div>
+    </section>
+  )
+}
+
+/** The overview at its final size while the queue's numbers load, so nothing below it moves. */
+export function QueueHealthSkeleton({ name, actions, notice }: { name: string; actions: ReactNode; notice?: ReactNode }) {
+  return (
+    <section className="qh" aria-label="Queue health" aria-busy="true">
+      <div className="qh-head">
+        <div className="qh-title">
+          <h1 className="mono">{name}</h1>
+          <div className="qh-status">
+            <Skeleton width={64} />
+            <Skeleton width={180} />
+          </div>
+        </div>
+        {actions}
+      </div>
+      {notice}
+      <p className="qh-why">
+        <Skeleton width={420} />
+      </p>
+      <div className="card">
+        <div className="stats">
+          {['Waiting', 'Throughput', 'Failure rate', 'Workers'].map((label) => (
+            <div key={label} className="stat">
+              <span className="stat-label">{label}</span>
+              {/* The no-break spaces give each line the height its text will have. */}
+              <span className="stat-value">
+                <Skeleton width={48} />
+                &nbsp;
+              </span>
+              <span className="stat-sub">
+                <Skeleton width={96} />
+                &nbsp;
+              </span>
+            </div>
+          ))}
+        </div>
+        <div className="chart-head">
+          <span>Jobs per minute, last 30 min</span>
+        </div>
+        <div className="chart-body qh-chart" style={{ height: 104 }} />
+        <div className="qh-axis">
+          <span>&nbsp;</span>
+        </div>
       </div>
     </section>
   )

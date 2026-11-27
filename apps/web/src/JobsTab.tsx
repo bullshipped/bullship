@@ -12,7 +12,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import type { JobListResponse, JobSort, JobState, JobSummary, JobTab, QueueDetail, SortDir } from '@bullship/shared'
 import { JOB_SORTS, JOB_TABS } from '@bullship/shared'
 import { api, ApiError, formatCount, formatTime, idParts } from './api.ts'
-import { Dot, SortHeader } from './components.tsx'
+import { Dot, Skeleton, SortHeader } from './components.tsx'
 import { FilterChips, FilterPopover } from './JobFilters.tsx'
 import { activeFields, filterBody, filterQuery, formatMs, hhmm, readFilters, type FilterField } from './jobFilters.ts'
 import { go, homeHref, isTyping, jobHref } from './router.ts'
@@ -608,7 +608,14 @@ export function JobsTab(props: {
               </button>
             </div>
           ) : (
-            <div className="nj-pill">
+            <div
+              className="nj-pill"
+              // Centred on its main button, so Auto-update slides out to the right and the text under the pointer stays put.
+              ref={(el) => {
+                const main = el?.querySelector('.nj-main')
+                if (el && main) el.style.transform = `translateX(-${main.getBoundingClientRect().width / 2}px)`
+              }}
+            >
               <button type="button" className="nj-main" onClick={insert}>
                 <ArrowUp size={13} aria-hidden="true" />
                 {freshLabel}
@@ -730,12 +737,22 @@ export function JobsTab(props: {
               onToggle={() => toggle(j)}
             />
           ))}
-          {jobs.length === 0 && (
+          {!rows &&
+            // Rows at their final height, so the table doesn't grow under the pointer once jobs arrive.
+            Array.from({ length: 8 }, (_, n) => (
+              <tr key={n} className="skel-row" aria-hidden="true">
+                <td />
+                {Array.from({ length: 7 + Number(showState) + Number(showStarted) + Number(showError) }, (_, c) => (
+                  <td key={c} className={c >= 4 + Number(showState) + Number(showStarted) && c < 7 + Number(showState) + Number(showStarted) ? 'num' : undefined}>
+                    <Skeleton width={c === 0 ? 64 + ((n * 37) % 40) : c === 1 ? 110 : 40} />
+                  </td>
+                ))}
+              </tr>
+            ))}
+          {rows && jobs.length === 0 && (
             <tr>
               <td colSpan={11} className="caption">
-                {!rows
-                  ? 'Loading…'
-                  : filtered
+                {filtered
                     ? 'No jobs match.'
                     : `No ${tab === 'all' ? '' : `${TAB_LABEL[tab].toLowerCase()} `}jobs.`}
               </td>

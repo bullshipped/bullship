@@ -5,6 +5,24 @@ import { useState, type FormEvent, type ReactNode } from 'react'
 import { api } from './api.ts'
 import { Logo } from './Logo.tsx'
 
+/**
+ * The first invalid field's problem in words, with that field focused and marked. The forms set
+ * noValidate, so this replaces the browser's own bubble with the red line under the fields.
+ */
+function invalidField(form: HTMLFormElement): string | undefined {
+  const fields = Array.from(form.elements).filter((el): el is HTMLInputElement => el instanceof HTMLInputElement)
+  for (const el of fields) el.removeAttribute('aria-invalid')
+  const el = fields.find((f) => f.willValidate && !f.validity.valid)
+  if (!el) return undefined
+  el.setAttribute('aria-invalid', 'true')
+  el.focus()
+  const label = el.closest('label')?.querySelector('.field-label')?.textContent?.toLowerCase() ?? el.name
+  if (el.validity.valueMissing) return `Enter your ${label}.`
+  if (el.validity.typeMismatch) return 'Enter an email address, such as you@company.com.'
+  if (el.validity.tooShort) return `Use at least ${el.minLength} characters for the password.`
+  return el.validationMessage
+}
+
 export function SignInPage({
   setup,
   reset,
@@ -16,14 +34,18 @@ export function SignInPage({
   onSignedIn: () => void
 }) {
   const [error, setError] = useState<string>()
+  // A field the form itself rejects; it marks only that field, where a server error marks the password.
+  const [problem, setProblem] = useState<string>()
   const [busy, setBusy] = useState(false)
   const [forgot, setForgot] = useState(false)
   if (forgot) return <ForgotPassword onBack={() => setForgot(false)} />
   const submit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
+    setError(undefined)
+    setProblem(invalidField(e.currentTarget))
+    if (!e.currentTarget.checkValidity()) return
     const form = Object.fromEntries(new FormData(e.currentTarget))
     setBusy(true)
-    setError(undefined)
     try {
       await api(setup ? '/auth/sign-up/email' : '/auth/sign-in/email', {
         method: 'POST',
@@ -40,8 +62,9 @@ export function SignInPage({
     <main className="signin">
       <form
         className="signin-form"
+        noValidate
         onSubmit={(e) => void submit(e)}
-        aria-describedby={error ? 'signin-error' : undefined}
+        aria-describedby={error || problem ? 'signin-error' : undefined}
       >
         <div className="signin-head">
           <span className="signin-mark">
@@ -50,7 +73,7 @@ export function SignInPage({
           <h1>{setup ? 'Welcome to Bullship' : 'Sign in to Bullship'}</h1>
           <p className="signin-lede">
             {setup
-              ? 'Create the admin account. You add the rest of your team afterwards, in Settings › Users.'
+              ? 'Create the admin account. You add the rest of your team afterwards, in Settings › Members.'
               : 'Use the email and password your admin gave you.'}
           </p>
         </div>
@@ -82,10 +105,10 @@ export function SignInPage({
             />
             {setup && <span className="field-help">At least 8 characters.</span>}
           </label>
-          {error && (
+          {(problem ?? error) && (
             <p id="signin-error" className="form-error" role="alert">
               <CircleAlert size={14} aria-hidden="true" />
-              {error}
+              {problem ?? error}
             </p>
           )}
           <button type="submit" className="primary signin-submit" disabled={busy}>
@@ -154,7 +177,7 @@ function Screen({
 }) {
   return (
     <main className="signin">
-      <form className="signin-form" onSubmit={(e) => (e.preventDefault(), onSubmit?.(e))}>
+      <form className="signin-form" noValidate onSubmit={(e) => (e.preventDefault(), onSubmit?.(e))}>
         <div className="signin-head">
           <span className="signin-mark">
             <Logo size={36} />
@@ -180,6 +203,8 @@ function ForgotPassword({ onBack }: { onBack: () => void }) {
   const [error, setError] = useState<string>()
   const [busy, setBusy] = useState(false)
   const submit = async (e: FormEvent<HTMLFormElement>) => {
+    const problem = invalidField(e.currentTarget)
+    if (problem) return setError(problem)
     const email = (e.currentTarget.elements.namedItem('email') as HTMLInputElement).value
     setBusy(true)
     setError(undefined)
@@ -235,6 +260,8 @@ export function ResetPasswordPage({ token, onDone }: { token: string; onDone: ()
   const [error, setError] = useState<string>()
   const [busy, setBusy] = useState(false)
   const submit = async (e: FormEvent<HTMLFormElement>) => {
+    const problem = invalidField(e.currentTarget)
+    if (problem) return setError(problem)
     const newPassword = (e.currentTarget.elements.namedItem('password') as HTMLInputElement).value
     setBusy(true)
     setError(undefined)

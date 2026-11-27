@@ -761,13 +761,13 @@ export function JobPage({
   const remove = async () => {
     if (
       await ask({
-        title: `Remove job #${id}?`,
+        title: `Delete job #${id}?`,
         body: (
           <>
             Its data and logs are deleted from <code>{queue}</code>.
           </>
         ),
-        confirmLabel: 'Remove job',
+        confirmLabel: 'Delete job',
         danger: true,
       })
     )
@@ -914,7 +914,7 @@ export function JobPage({
                         ]
                       : []),
                     {
-                      label: 'Remove job',
+                      label: 'Delete job',
                       icon: <Trash2 size={14} aria-hidden="true" />,
                       danger: true,
                       onClick: () => void remove(),

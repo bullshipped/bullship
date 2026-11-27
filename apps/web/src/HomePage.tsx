@@ -12,7 +12,18 @@ import type {
 import { QUEUE_FILTERS, QUEUE_SORTS } from '@bullship/shared'
 import { OTHER_GROUP, QUEUE_FILTER_MATCH, groupQueues, sortQueues, verdictOf, type QueueGroup } from '@bullship/shared'
 import { formatCount, post, usePolled } from './api.ts'
-import { Dot, Frame, LiveDot, LoadError, Pager, Skeleton, SortHeader, Sparkline, StepChart, useConfirm } from './components.tsx'
+import {
+  Dot,
+  Frame,
+  LiveDot,
+  LoadError,
+  Pager,
+  Skeleton,
+  SortHeader,
+  Sparkline,
+  StepChart,
+  useConfirm,
+} from './components.tsx'
 import { verdict } from './QueueHealth.tsx'
 import { go, homeHref, isTyping, queueHref, settingsHref, withParams } from './router.ts'
 
@@ -74,7 +85,12 @@ export function HomePage({
   const fleet = useRef<number | undefined>(undefined)
   const local = fleet.current !== undefined && fleet.current <= PAGE_SIZE
   const groupQuery = `&list=${listParam ?? 'auto'}&flip=${encList(flipped)}`
-  const { data: polled, error, status: httpStatus, updatedAt } = usePolled<QueueListResponse>(
+  const {
+    data: polled,
+    error,
+    status: httpStatus,
+    updatedAt,
+  } = usePolled<QueueListResponse>(
     local
       ? `/c/${enc(conn)}/queues?pageSize=${PAGE_SIZE}&list=flat`
       : `/c/${enc(conn)}/queues?page=${page}&pageSize=${PAGE_SIZE}&sort=${sort}&dir=${dir}&filter=${show}&search=${enc(search)}${groupQuery}`,
@@ -280,8 +296,8 @@ export function HomePage({
         {groups && view ? (
           <p className="caption hint group-hint">
             {formatCount(view.groupCount)} group{view.groupCount === 1 ? '' : 's'} from{' '}
-            {formatCount(view.filterCounts.all)} queues (split at <span className="mono">{view.grouping.sep}</span>).
-            Groups with a problem start open. <a href={settingsHref(conn, 'grouping')}>Change grouping</a>
+            {formatCount(view.filterCounts.all)} queues (split at <kbd>{view.grouping.sep}</kbd>). Groups with a problem
+            start open. <a href={settingsHref(conn, 'grouping')}>Change grouping</a>
           </p>
         ) : (
           <p className="caption hint">

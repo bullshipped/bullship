@@ -470,6 +470,10 @@ button.icon-btn.pin[aria-pressed='true'] { background: var(--sel); color: var(--
 .jobs-bar { gap: var(--space-2); }
 button.danger-ghost { color: var(--red); }
 button.danger-ghost:hover:not(:disabled) { background: color-mix(in oklab, var(--red) 8%, transparent); }
+/* A destructive action on a page: red outline; solid red stays for the final confirm. */
+button.danger-outline { color: var(--red); box-shadow: 0 0 0 1px color-mix(in oklab, var(--red) 45%, transparent); }
+button.danger-outline:hover:not(:disabled) { background: color-mix(in oklab, var(--red) 8%, transparent); }
+button.danger-outline:active:not(:disabled) { background: color-mix(in oklab, var(--red) 14%, transparent); }
 .filter-wrap { position: relative; }
 .filter-btn.on { background: var(--hover); }
 .filter-count { display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; background: var(--fg); color: var(--bg); font-size: 10px; font-variant-numeric: tabular-nums; }
@@ -834,7 +838,8 @@ a.btn.sc-all:hover { color: var(--fg); }
 .st-inputs { display: flex; align-items: center; gap: 8px; }
 .st-inputs > button { height: 28px; }
 input.st-num { width: 72px; height: 28px; text-align: right; font-family: var(--mono); font-size: 13px; }
-.st-inputs select { height: 28px; }
+/* Plain selects in the queue's Settings tab get the app's chevron instead of the browser's. */
+.st-inputs select, .st-clean select { height: 28px; appearance: none; padding-right: 28px; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23888' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 8px center; cursor: pointer; }
 .st-readonly { color: var(--muted); white-space: nowrap; }
 .st-readonly .mono { color: var(--fg); }
 .st-meter-line { display: flex; align-items: center; gap: 10px; margin-top: 8px; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }

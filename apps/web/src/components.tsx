@@ -3,6 +3,7 @@ import { ChevronRight, Ellipsis, Search, SearchX } from 'lucide-react'
 import { createPortal } from 'react-dom'
 import type { HealthTone } from '@bullship/shared'
 import { wall } from './prefs.ts'
+import { useRoute } from './router.ts'
 
 export function Dot({ tone }: { tone?: HealthTone | 'info' | 'idle' }) {
   return <span className="dot" data-tone={tone ?? 'idle'} aria-hidden="true" />
@@ -308,6 +309,7 @@ export const openPalette = () => window.dispatchEvent(new Event('bullship:palett
  * A page beside the sidebar: the top bar (breadcrumb and search) over the content.
  */
 export function Frame({ crumbs, after, children }: { crumbs: ReactNode[]; after?: ReactNode; children: ReactNode }) {
+  const route = useRoute()
   return (
     <div className="layout">
       <div className="layout-main">
@@ -323,7 +325,8 @@ export function Frame({ crumbs, after, children }: { crumbs: ReactNode[]; after?
           </nav>
           <button type="button" className="search" onClick={openPalette}>
             <Search size={14} aria-hidden="true" />
-            <span>Search queues and jobs</span>
+            {/* Outside a queue the palette finds queues only; a job id needs its queue. */}
+            <span>{route.view === 'queue' || route.view === 'job' ? 'Search queues and jobs' : 'Search queues'}</span>
             <kbd>⌘K</kbd>
           </button>
         </header>

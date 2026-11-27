@@ -1,12 +1,12 @@
 // The Jobs tab's Filter popover (a field list, then one editor per field) and the chips that
 // show applied filters. See jobFilters.ts for the URL model.
 import {
+  ArrowUpWideNarrow,
   Braces,
   Calendar,
   ChevronLeft,
   RotateCcw,
   Search,
-  SignalMedium,
   Tag,
   Timer,
   TriangleAlert,
@@ -33,7 +33,7 @@ type Params = Record<string, string | undefined>
 const FIELD_INFO: Record<FilterField, { label: string; icon: ReactNode }> = {
   name: { label: 'Name', icon: <Tag size={14} aria-hidden="true" /> },
   time: { label: 'Time added, started or finished', icon: <Calendar size={14} aria-hidden="true" /> },
-  priority: { label: 'Priority', icon: <SignalMedium size={14} aria-hidden="true" /> },
+  priority: { label: 'Priority', icon: <ArrowUpWideNarrow size={14} aria-hidden="true" /> },
   attempts: { label: 'Attempts', icon: <RotateCcw size={14} aria-hidden="true" /> },
   duration: { label: 'Duration', icon: <Timer size={14} aria-hidden="true" /> },
   error: { label: 'Error', icon: <TriangleAlert size={14} aria-hidden="true" /> },

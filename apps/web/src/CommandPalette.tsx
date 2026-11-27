@@ -116,7 +116,7 @@ export function CommandPalette({ conn, currentQueue }: { conn?: string; currentQ
               onClick={() => choose(item)}
             >
               {item.tone && <Dot tone={item.tone} />}
-              <span className="qname">{item.label}</span>
+              <span className={item.tone ? 'qname' : undefined}>{item.label}</span>
               <span className="caption">{item.detail}</span>
             </button>
           ))}

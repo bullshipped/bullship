@@ -534,7 +534,7 @@ export function SettingsTab(props: {
             control={
               <button
                 type="button"
-                className="danger"
+                className="danger-outline"
                 disabled={writeOff}
                 title={denied || undefined}
                 onClick={() => void obliterate()}

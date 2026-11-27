@@ -6,6 +6,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'rea
 import { createPortal } from 'react-dom'
 import {
   GROUP_SEPS,
+  GROUP_SEP_NAME,
   type ConnectionHealth,
   type ConnectionInfo,
   type ConnectionsResponse,
@@ -722,7 +723,6 @@ function ConnectionDrawer({
               <span className="ed-field">
                 <span className="ed-sel cn-sep">
                   <select
-                    className="mono"
                     value={sepValue}
                     aria-label="Separator"
                     onChange={(e) =>
@@ -735,17 +735,16 @@ function ConnectionDrawer({
                   >
                     {GROUP_SEPS.map((s) => (
                       <option key={s} value={s}>
-                        {s}
+                        {GROUP_SEP_NAME[s]} ({s})
                       </option>
                     ))}
-                    <option value="off">off</option>
+                    <option value="off">Off</option>
                   </select>
                   <ChevronDown size={14} aria-hidden="true" />
                 </span>
                 {grouping.on && (
                   <span className="ed-sel cn-depth">
                     <select
-                      className="mono"
                       value={grouping.depth}
                       aria-label="Levels"
                       onChange={(e) => setGrouping({ ...grouping, depth: Number(e.target.value) as 1 | 2 })}

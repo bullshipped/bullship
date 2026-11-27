@@ -7,6 +7,14 @@ import { verdictOf, type VerdictWord } from './verdict.ts'
 
 export const GROUP_SEPS = ['.', ':', '-', '_', '/'] as const
 export type GroupSep = (typeof GROUP_SEPS)[number]
+/** Each separator's name, for labels where the character alone reads as punctuation. */
+export const GROUP_SEP_NAME: Record<GroupSep, string> = {
+  '.': 'Dot',
+  ':': 'Colon',
+  '-': 'Hyphen',
+  _: 'Underscore',
+  '/': 'Slash',
+}
 
 export interface GroupingSettings {
   on: boolean

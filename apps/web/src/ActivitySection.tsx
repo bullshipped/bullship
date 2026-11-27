@@ -52,7 +52,7 @@ export function ActivitySection() {
               {e.who}
             </span>
             <span role="cell" className="truncate" title={e.detail}>
-              <b>{e.action}</b>
+              <b>{e.action.charAt(0).toUpperCase() + e.action.slice(1)}</b>
               {e.detail && <span className="st-td-muted"> · {e.detail}</span>}
             </span>
             <span role="cell" className="mono st-td-muted truncate">

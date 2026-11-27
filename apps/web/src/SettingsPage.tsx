@@ -6,6 +6,7 @@ import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import {
   assignGroups,
   GROUP_SEPS,
+  GROUP_SEP_NAME,
   groupKey,
   type Destination,
   type DestinationKind,
@@ -591,7 +592,7 @@ function GroupingSection({ conn, connName, locked }: { conn: string; connName: s
                 key={sep}
                 type="button"
                 aria-pressed={g?.sep === sep}
-                aria-label={SEP_NAME[sep]}
+                aria-label={GROUP_SEP_NAME[sep]}
                 disabled={!g?.on || !!locked}
                 onClick={() => set({ sep })}
               >
@@ -660,8 +661,6 @@ function GroupingSection({ conn, connName, locked }: { conn: string; connName: s
     </section>
   )
 }
-
-const SEP_NAME: Record<string, string> = { '.': 'Dot', ':': 'Colon', '-': 'Hyphen', _: 'Underscore', '/': 'Slash' }
 
 /** What the Queues page would show with these settings, from the same grouping code the server uses. */
 function Preview({ g, names }: { g: GroupingSettings; names: string[] }) {

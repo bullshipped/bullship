@@ -119,7 +119,24 @@ export function describeWrite(
             ? `${f('value')}${f('duration') ? ` per ${f('duration')} ms` : ''}`
             : 'removed',
       }
-    if (rest === '/error-groups/state') return { ...where, action: `${f('action') || 'change'} error type` }
+    if (rest === '/error-groups/state') {
+      const verbs: Record<string, string> = {
+        resolve: 'resolve error',
+        reopen: 'reopen error',
+        mute: 'mute error',
+        unmute: 'unmute error',
+        restore: 'undo error change',
+      }
+      const how: Record<string, string> = {
+        '1h': 'for 1 hour',
+        '24h': 'for 24 hours',
+        worse: 'until it gets worse',
+        forever: 'until unmuted',
+      }
+      // How long goes with the verb, ahead of the fingerprint, which is long and truncates.
+      const action = [verbs[f('action')] ?? 'change error', f('action') === 'mute' && how[f('mode')]]
+      return { ...where, action: action.filter(Boolean).join(' '), detail: f('fp') || undefined }
+    }
     if (rest === '/pause' || rest === '/resume' || rest === '/obliterate')
       return { ...where, action: `${rest.slice(1)} queue` }
     return { ...where, action: `${method} ${rest}` }

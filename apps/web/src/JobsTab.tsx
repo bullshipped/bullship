@@ -366,7 +366,8 @@ export function JobsTab(props: {
         if (top < TOPBAR + 8) window.scrollBy({ top: top - TOPBAR - 16, behavior: 'instant' })
         setPopover({ field: null })
       } else if (popover) return
-      else if (e.key === 'j' || e.key === 'ArrowDown') setCursor((c) => (c === null ? 0 : Math.min(jobs.length - 1, c + 1)))
+      else if (e.key === 'j' || e.key === 'ArrowDown')
+        setCursor((c) => (c === null ? 0 : Math.min(jobs.length - 1, c + 1)))
       else if (e.key === 'k' || e.key === 'ArrowUp') setCursor((c) => (c === null ? 0 : Math.max(0, c - 1)))
       else if (e.key === 'Enter' && cursor !== null && jobs[cursor]) go(jobHref(conn, queue, jobs[cursor].id))
       else if (e.key === 'Escape') {
@@ -744,7 +745,15 @@ export function JobsTab(props: {
               <tr key={n} className="skel-row" aria-hidden="true">
                 <td />
                 {Array.from({ length: 7 + Number(showState) + Number(showStarted) + Number(showError) }, (_, c) => (
-                  <td key={c} className={c >= 4 + Number(showState) + Number(showStarted) && c < 7 + Number(showState) + Number(showStarted) ? 'num' : undefined}>
+                  <td
+                    key={c}
+                    className={
+                      c >= 4 + Number(showState) + Number(showStarted) &&
+                      c < 7 + Number(showState) + Number(showStarted)
+                        ? 'num'
+                        : undefined
+                    }
+                  >
                     <Skeleton width={c === 0 ? 64 + ((n * 37) % 40) : c === 1 ? 110 : 40} />
                   </td>
                 ))}
@@ -753,9 +762,7 @@ export function JobsTab(props: {
           {rows && jobs.length === 0 && (
             <tr>
               <td colSpan={11} className="caption">
-                {filtered
-                    ? 'No jobs match.'
-                    : `No ${tab === 'all' ? '' : `${TAB_LABEL[tab].toLowerCase()} `}jobs.`}
+                {filtered ? 'No jobs match.' : `No ${tab === 'all' ? '' : `${TAB_LABEL[tab].toLowerCase()} `}jobs.`}
               </td>
             </tr>
           )}
@@ -824,14 +831,14 @@ export function JobsTab(props: {
               title={denied || undefined}
               onClick={() =>
                 ask({
-                  title: `Remove ${formatCount(selected.size)} jobs?`,
+                  title: `Delete ${formatCount(selected.size)} jobs?`,
                   body: <p>Deletes the selected jobs from {queue}. This cannot be undone.</p>,
-                  confirmLabel: 'Remove',
+                  confirmLabel: 'Delete',
                   danger: true,
-                }).then((ok) => void (ok && onSelected('remove', 'Removed')))
+                }).then((ok) => void (ok && onSelected('remove', 'Deleted')))
               }
             >
-              Remove
+              Delete
             </button>
           )}
           <button

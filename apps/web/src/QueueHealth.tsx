@@ -106,8 +106,7 @@ function failingSince(q: QueueDetail) {
   if (!s) return `${formatCount(q.recent!.failed)} failed in the last 30 min`
   const n = s.completed.length
   let start: number | null = null
-  // Start at the last full minute: the current one has barely begun and would end the run early.
-  for (let i = n - 2; i >= 0; i--) {
+  for (let i = n - 1; i >= 0; i--) {
     const t = s.completed[i] + s.failed[i]
     if (t === 0) continue // a minute with no finished jobs neither starts nor ends the run
     if (s.failed[i] / t >= FAILING_RATE) start = i
@@ -118,15 +117,15 @@ function failingSince(q: QueueDetail) {
   return `Failing since ${hhmm(minuteAt(q, start))}`
 }
 
-/** Start time of the spark's i-th minute; its last value is the current minute. */
+/** Start time of the spark's i-th minute; its last value is the last full minute. */
 const minuteAt = (q: QueueDetail, i: number) =>
-  (Math.floor(q.generatedAt / MIN) - (q.spark!.completed.length - 1 - i)) * MIN
+  (Math.floor(q.generatedAt / MIN) - (q.spark!.completed.length - i)) * MIN
 
 function throughput(q: QueueDetail): { value: ReactNode; sub: string } {
   if (!q.spark) return { value: '—', sub: 'no metrics recorded' }
   const n = q.spark.completed.length
-  // The last 5 full minutes; the current minute is still filling.
-  const recent5 = sum(q.spark.completed.slice(n - 6, n - 1)) + sum(q.spark.failed.slice(n - 6, n - 1))
+  // The last 5 full minutes.
+  const recent5 = sum(q.spark.completed.slice(n - 5)) + sum(q.spark.failed.slice(n - 5))
   const perMin = Math.round(recent5 / 5)
   const value = (
     <>
@@ -268,7 +267,15 @@ export function QueueHealth({
 }
 
 /** The overview at its final size while the queue's numbers load, so nothing below it moves. */
-export function QueueHealthSkeleton({ name, actions, notice }: { name: string; actions: ReactNode; notice?: ReactNode }) {
+export function QueueHealthSkeleton({
+  name,
+  actions,
+  notice,
+}: {
+  name: string
+  actions: ReactNode
+  notice?: ReactNode
+}) {
   return (
     <section className="qh" aria-label="Queue health" aria-busy="true">
       <div className="qh-head">

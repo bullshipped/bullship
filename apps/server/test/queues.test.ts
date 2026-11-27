@@ -60,13 +60,13 @@ describe('30-minute metrics window', () => {
     const q = res.queues.find((x) => x.name === queue)!
     const series = q.spark!.completed
     assert.equal(series.length, 30)
-    // Oldest first: index 29 is now, 28 is now-1 (no data yet), 27 is now-2 (current at prevTS).
+    // Oldest first, ending at the last full minute: index 29 is now-1 (no data yet), 28 is
+    // now-2 (current at prevTS). The minute in progress is counted but not drawn.
     assert.equal(series[29], 0)
-    assert.equal(series[28], 0)
-    assert.equal(series[27], 7)
-    assert.equal(series[26], 1) // now-3 = list head
-    assert.equal(series[0], 27) // now-29 = 27th list value
-    // Window sum: 7 + (1..27).
+    assert.equal(series[28], 7)
+    assert.equal(series[27], 1) // now-3 = list head
+    assert.equal(series[0], 28) // now-30 = 28th list value
+    // Window sum, now-29 to now: 7 + (1..27).
     assert.equal(q.recent!.completed, 7 + (27 * 28) / 2)
     // No failed metrics key: zeros, not an empty series.
     assert.deepEqual(q.spark!.failed, Array(30).fill(0))

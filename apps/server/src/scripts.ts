@@ -190,8 +190,9 @@ return out
 /**
  * Completed and failed counts from BullMQ's per-minute metrics, ending at ARGV[1] (ms).
  * KEYS: metrics:completed, metrics:completed:data, metrics:failed, metrics:failed:data.
- * ARGV[2] '1' also returns the 30 per-minute values, oldest first; ARGV[3] '1' also returns
- * 24-hour totals.
+ * ARGV[2] '1' also returns 30 per-minute values, oldest first, ending at the last full minute
+ * (the current one has only begun, so drawing it would read as a drop); ARGV[3] '1' also
+ * returns 24-hour totals.
  *
  * BullMQ only appends to the data list when a job finishes, so the head of the list is the
  * minute before prevTS, not the current minute; the current minute is count - prevCount.
@@ -211,18 +212,19 @@ local function window(meta, dataKey, minutes, series)
     return sum
   end
   local prevMin = math.floor(tonumber(meta[2]) / 60000)
-  local need = math.min(prevMin - 1 - oldest, minutes)
+  local first = series and oldest - 1 or oldest
+  local need = math.min(prevMin - 1 - first, minutes + 1)
   local data = {}
   if need >= 0 then data = redis.call('LRANGE', dataKey, 0, need) end
-  for m = oldest, nowMin do
+  for m = first, nowMin do
     local v = 0
     if m == prevMin then
       v = tonumber(meta[1] or 0) - tonumber(meta[3] or 0)
     elseif m < prevMin then
       v = tonumber(data[prevMin - m] or 0)
     end
-    sum = sum + v
-    if series then series[#series + 1] = v end
+    if m >= oldest then sum = sum + v end
+    if series and m < nowMin then series[#series + 1] = v end
   end
   return sum
 end

@@ -277,7 +277,7 @@ export interface QueueDetail extends QueueSummary {
     /** The next job scheduler run. */
     nextScheduledAt?: number
   }
-  /** Server time the spark series ends at (its last value is this minute). */
+  /** Server time of the read; the spark's last value is the full minute before this one. */
   generatedAt: number
 }
 

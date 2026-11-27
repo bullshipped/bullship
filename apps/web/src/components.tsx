@@ -40,6 +40,8 @@ export function Sparkline({
       role="img"
       aria-label={`Last 30 min: ${sum(spark.completed)} completed, ${sum(spark.failed)} failed`}
     >
+      {/* The whole 30 minutes, so a queue that only just started still reads as a timeline. */}
+      <rect className="base" x={0} y={height - 1} width={width - 1} height={1} />
       {spark.completed.map((c, i) => {
         const hc = (c / max) * height
         const hf = (spark.failed[i] / max) * height

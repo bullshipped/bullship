@@ -336,7 +336,7 @@ function QueueRow({
       ) : (
         <Num n={q.workers} danger={q.workers === 0 && waiting > 0} />
       )}
-      <Sparkline spark={q.spark} />
+      <Sparkline spark={q.spark} fill />
     </a>
   )
 }

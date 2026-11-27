@@ -173,6 +173,7 @@ input:focus-visible { outline: none; box-shadow: 0 0 0 1px var(--fg), 0 0 0 3px 
 .spark { display: block; }
 .spark .ok { fill: var(--bar); }
 .spark .bad { fill: var(--red); }
+.spark .base { fill: var(--border); }
 
 /* Queue table: a listbox laid out as a grid, styled like .table */
 .qtable { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--radius-md); overflow: clip; }
@@ -450,7 +451,8 @@ a.btn.sm { height: 24px; padding: 0 8px; font-size: var(--text-sm); }
 .switch[aria-checked='true'] span { transform: translateX(14px); background: var(--bg); }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .chip { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px; border-radius: 6px; background: var(--panel); box-shadow: 0 0 0 1px var(--border); font-size: var(--text-sm); }
-.toast { position: fixed; right: 20px; bottom: 20px; z-index: 40; padding: 10px 14px; border-radius: 8px; background: var(--panel); box-shadow: var(--shadow); }
+/* Centred at the bottom of the page, like the selection bar, clear of each row's buttons. */
+.toast { position: fixed; left: calc(var(--sidebar-width) + (100vw - var(--sidebar-width)) / 2); transform: translateX(-50%); bottom: 20px; z-index: 40; padding: 10px 14px; border-radius: 8px; background: var(--panel); box-shadow: var(--shadow); }
 button.icon-btn.pin { width: 32px; height: 32px; box-shadow: 0 0 0 1px var(--border); }
 button.icon-btn.pin[aria-pressed='true'] { background: var(--sel); color: var(--fg); }
 

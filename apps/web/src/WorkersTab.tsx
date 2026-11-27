@@ -82,7 +82,7 @@ export function WorkersTab({ conn, queue, base }: { conn: string; queue: string;
           <span className="stat-label">Working now</span>
           <span className="stat-value">
             {formatCount(data.activeTotal)}
-            <small>jobs</small>
+            <small>{data.activeTotal === 1 ? 'job' : 'jobs'}</small>
           </span>
           <span className="stat-sub">
             {data.unmatchedActive > 0

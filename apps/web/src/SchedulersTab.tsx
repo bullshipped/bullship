@@ -390,7 +390,7 @@ export function Summary({ rows, now, queues }: { rows: SchedulerRow[]; now: numb
         <span className="stat-value">{formatCount(rows.length)}</span>
         <span className="stat-sub">
           {queues !== undefined && `on ${formatCount(queues)} queue${queues === 1 ? '' : 's'} · `}about{' '}
-          {formatCount(perDay)} jobs a day
+          {formatCount(perDay)} {perDay === 1 ? 'job' : 'jobs'} a day
         </span>
       </div>
       <div className="stat">

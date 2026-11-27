@@ -726,11 +726,19 @@ function Waterfall({ conn, detail, now }: { conn: string; detail: FlowDetail; no
       <div className="fl-grid fl-cols">
         <span>Job</span>
         <span className="fl-axis">
-          {ticks.map((t) => (
-            <span key={t} style={{ left: pct(t0 + t) }}>
-              {tickLabel(t)}
+          {ticks.map((t) =>
+            // A tick next to "now" gives way to it.
+            live && Math.abs(x(t0 + t) - x(now)) < 9 ? null : (
+              <span key={t} style={{ left: pct(t0 + t) }}>
+                {tickLabel(t)}
+              </span>
+            )
+          )}
+          {live && (
+            <span className="now" style={{ left: pct(now) }}>
+              now
             </span>
-          ))}
+          )}
         </span>
         <span className="num">Duration</span>
       </div>
@@ -740,9 +748,7 @@ function Waterfall({ conn, detail, now }: { conn: string; detail: FlowDetail; no
             <i key={t} style={{ left: pct(t0 + t) }} />
           ))}
           {live && (
-            <i className="now" style={{ left: pct(now) }}>
-              <span>now</span>
-            </i>
+            <i className="now" style={{ left: pct(now) }} />
           )}
         </div>
         {shown.map((r, i) => (

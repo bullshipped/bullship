@@ -113,6 +113,10 @@ export class RedisPool {
     client.on('error', (error) => {
       slot.lastError = errorText(error)
     })
+    // Also after a reconnect, so the app stops calling the connection down once Redis is back.
+    client.on('ready', () => {
+      slot.lastError = undefined
+    })
     try {
       await client.connect()
       slot.client = client

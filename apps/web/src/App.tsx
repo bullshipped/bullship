@@ -339,7 +339,14 @@ function ConnectionSwitcher({
   connections: ConnectionInfo[]
   editable: boolean
 }) {
-  const [open, setOpen] = useState(false)
+  // Where the menu opens: fixed to the viewport, since the sidebar's scroll box would clip it.
+  const [anchor, setAnchor] = useState<{ top: number; left: number }>()
+  const open = !!anchor
+  const setOpen = (next: boolean | ((o: boolean) => boolean)) => {
+    const want = typeof next === 'function' ? next(open) : next
+    const r = ref.current?.getBoundingClientRect()
+    setAnchor(want && r ? { top: r.bottom + 4, left: r.left } : undefined)
+  }
   const ref = useRef<HTMLDivElement>(null)
   useEffect(() => {
     if (!open) return
@@ -374,7 +381,7 @@ function ConnectionSwitcher({
         <ChevronDown size={13} aria-hidden="true" />
       </button>
       {open && (
-        <div className="menu conn-menu" role="menu" aria-label="Connections">
+        <div className="menu conn-menu" role="menu" aria-label="Connections" style={anchor}>
           <span className="menu-label">Connections</span>
           {connections.map((c) => (
             <ConnectionItem

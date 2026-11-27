@@ -180,7 +180,8 @@ export function JobsTab(props: {
   const [auto, setAuto] = useAutoUpdate()
   const [tinted, setTinted] = useState<Set<string>>(new Set())
   const [above, setAbove] = useState(0)
-  const [cursor, setCursor] = useState(0)
+  // The j/k position: none until the first key press, so no row looks hovered on load.
+  const [cursor, setCursor] = useState<number | null>(null)
   const [popover, setPopover] = useState<{ field: FilterField | null } | null>(null)
   const [busy, setBusy] = useState(false)
   // Viewers see the actions disabled, with the role they need.
@@ -214,7 +215,7 @@ export function JobsTab(props: {
     setPageSize(PAGE_SIZE)
     setInserted(false)
     setAbove(0)
-    setCursor(0)
+    setCursor(null)
   }, [view])
   useEffect(() => setSelected(new Map()), [tab, fq])
   useEffect(() => {
@@ -365,9 +366,9 @@ export function JobsTab(props: {
         if (top < TOPBAR + 8) window.scrollBy({ top: top - TOPBAR - 16, behavior: 'instant' })
         setPopover({ field: null })
       } else if (popover) return
-      else if (e.key === 'j' || e.key === 'ArrowDown') setCursor((c) => Math.min(jobs.length - 1, c + 1))
-      else if (e.key === 'k' || e.key === 'ArrowUp') setCursor((c) => Math.max(0, c - 1))
-      else if (e.key === 'Enter' && jobs[cursor]) go(jobHref(conn, queue, jobs[cursor].id))
+      else if (e.key === 'j' || e.key === 'ArrowDown') setCursor((c) => (c === null ? 0 : Math.min(jobs.length - 1, c + 1)))
+      else if (e.key === 'k' || e.key === 'ArrowUp') setCursor((c) => (c === null ? 0 : Math.max(0, c - 1)))
+      else if (e.key === 'Enter' && cursor !== null && jobs[cursor]) go(jobHref(conn, queue, jobs[cursor].id))
       else if (e.key === 'Escape') {
         if (selected.size) setSelected(new Map())
         else go(homeHref(conn, { sel: queue }))

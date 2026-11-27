@@ -547,7 +547,8 @@ button.above-chip:hover:not(:disabled) { background: var(--fg); opacity: 0.9; }
 .table.jobs .error-cell { max-width: none; }
 .table.jobs th.check, .table.jobs td.check { padding-right: 0; }
 .table.jobs input[type='checkbox'] { vertical-align: middle; cursor: pointer; }
-.table.jobs tbody tr.cursor td { background: var(--hover); }
+/* The j/k cursor: a left edge, so it never looks like a second hovered row. */
+.table.jobs tbody tr.cursor td:first-child { box-shadow: inset 2px 0 0 var(--fg); }
 .table.jobs .error-cell { color: var(--muted); }
 .table.jobs .err-class { color: var(--red); }
 .table.jobs tr.arrived td { animation: row-arrived 2.6s ease-out; }

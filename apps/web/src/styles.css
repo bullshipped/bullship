@@ -27,6 +27,10 @@ b { font-weight: 500; color: var(--fg); }
 .hint { margin: var(--space-3) 0 0; line-height: 22px; }
 .error { color: var(--red); background: var(--pill-danger-bg); border-radius: var(--radius); padding: var(--space-2) var(--space-3); margin-bottom: var(--space-3); }
 .notice { color: var(--pill-warning-fg); background: var(--pill-warning-bg); border-radius: var(--radius); padding: var(--space-2) var(--space-3); margin-bottom: var(--space-3); }
+/* A job or queue that isn't there */
+.not-found { display: grid; justify-items: center; gap: 8px; max-width: 440px; margin: 96px auto; text-align: center; color: var(--muted); }
+.not-found h1 { margin: 4px 0 0; font-size: var(--text-lg); font-weight: 600; color: var(--fg); }
+.not-found p { margin: 0 0 8px; line-height: 20px; }
 .stack { display: flex; flex-direction: column; gap: var(--space-3); }
 .stack.tight { gap: var(--space-1); }
 

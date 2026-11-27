@@ -9,12 +9,22 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
     window.dispatchEvent(new Event('bullship:signed-out'))
   // Bullship's routes answer { error }, Better Auth's (/api/auth/*) { message }.
   if (!res.ok)
-    throw new Error(
+    throw new ApiError(
       (body as { error?: string; message?: string }).error ??
         (body as { message?: string }).message ??
-        `HTTP ${res.status}`
+        `HTTP ${res.status}`,
+      res.status
     )
   return body as T
+}
+
+/** A failed request, with its HTTP status: 404 for a job or queue that isn't there, 503 while Redis is down. */
+export class ApiError extends Error {
+  readonly status: number
+  constructor(message: string, status: number) {
+    super(message)
+    this.status = status
+  }
 }
 
 export const post = <T = unknown>(path: string) => api<T>(path, { method: 'POST' })
@@ -37,6 +47,7 @@ function remember(path: string, value: unknown) {
 export function usePolled<T>(path: string | null, intervalMs = 0) {
   const [data, setData] = useState<T | undefined>(() => (path ? (lastData.get(path) as T | undefined) : undefined))
   const [error, setError] = useState<string | undefined>()
+  const [status, setStatus] = useState<number | undefined>()
   const [tick, setTick] = useState(0)
   const pathRef = useRef(path)
   pathRef.current = path
@@ -55,9 +66,13 @@ export function usePolled<T>(path: string | null, intervalMs = 0) {
             remember(path, res)
             setData(res)
             setError(undefined)
+            setStatus(undefined)
           }
         } catch (e) {
-          if (!stopped && !controller.signal.aborted) setError((e as Error).message)
+          if (!stopped && !controller.signal.aborted) {
+            setError((e as Error).message)
+            setStatus(e instanceof ApiError ? e.status : undefined)
+          }
         }
       }
       if (!stopped && intervalMs > 0) timer = setTimeout(load, intervalMs)
@@ -70,7 +85,7 @@ export function usePolled<T>(path: string | null, intervalMs = 0) {
     }
   }, [path, intervalMs, tick])
 
-  return { data, error, reload: () => setTick((t) => t + 1) }
+  return { data, error, status, reload: () => setTick((t) => t + 1) }
 }
 
 /**

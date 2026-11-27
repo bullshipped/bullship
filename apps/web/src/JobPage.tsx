@@ -8,7 +8,7 @@ import type { JobAttempt, JobDetail, JobLogsResponse, TextField } from '@bullshi
 import { JOB_TABS } from '@bullship/shared'
 import { api, formatBytes, formatCount, post, usePolled } from './api.ts'
 import { useDenied } from './auth.tsx'
-import { Frame, KV, Pager, Skeleton, useConfirm } from './components.tsx'
+import { Frame, KV, NotFound, Pager, Skeleton, useConfirm } from './components.tsx'
 import { go, homeHref, isTyping, jobHref, queueHref, withParams } from './router.ts'
 import { wall } from './prefs.ts'
 
@@ -671,7 +671,7 @@ export function JobPage({
   params: URLSearchParams
 }) {
   const base = `/c/${enc(conn)}/queues/${enc(queue)}/jobs/${enc(id)}`
-  const { data: job, error, reload } = usePolled<JobDetail>(base, 5_000)
+  const { data: job, error, status: httpStatus, reload } = usePolled<JobDetail>(base, 5_000)
   const [logStart, setLogStart] = useState(0)
   const { data: logs } = usePolled<JobLogsResponse>(`${base}/logs?start=${logStart}&pageSize=${LOG_PAGE}`, 5_000)
   const [note, setNote] = useState<string>()
@@ -803,6 +803,38 @@ export function JobPage({
     denied ||
     (running && 'A worker is running this job') ||
     (job?.data.truncated && 'This data is too large to edit here')
+
+  if (httpStatus === 404)
+    return (
+      <Frame
+        crumbs={[
+          <a key="c" href={homeHref(conn, { sel: queue })}>
+            {connName}
+          </a>,
+          <a key="q" className="mono" href={queueHref(conn, queue)}>
+            {queue}
+          </a>,
+          <span key="id" className="mono here">
+            #{id}
+          </span>,
+        ]}
+      >
+        <NotFound
+          title={
+            <>
+              Job <span className="mono">#{id}</span> isn't in <span className="mono">{queue}</span>
+            </>
+          }
+          back={
+            <a className="btn" href={queueHref(conn, queue)}>
+              Back to {queue}
+            </a>
+          }
+        >
+          It may have been removed, or BullMQ dropped it under the queue's removeOnComplete or removeOnFail setting.
+        </NotFound>
+      </Frame>
+    )
 
   return (
     <Frame

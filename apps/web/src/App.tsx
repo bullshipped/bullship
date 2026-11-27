@@ -80,6 +80,7 @@ export function App() {
         {error && <div className="error">{error}</div>}
         {!conn ? null : route.view === 'job' ? (
           <JobPage
+            key={`${route.queue}\n${route.id}`}
             conn={conn}
             connName={current?.name ?? conn}
             queue={route.queue}

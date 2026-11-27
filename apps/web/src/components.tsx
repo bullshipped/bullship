@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { ChevronRight, Ellipsis, Search } from 'lucide-react'
+import { ChevronRight, Ellipsis, Search, SearchX } from 'lucide-react'
 import { createPortal } from 'react-dom'
 import type { HealthTone } from '@bullship/shared'
 
@@ -326,6 +326,18 @@ export function Frame({ crumbs, after, children }: { crumbs: ReactNode[]; after?
         </header>
         {children}
       </div>
+    </div>
+  )
+}
+
+/** A job or queue that isn't in Redis: what happened, and the way back. */
+export function NotFound({ title, children, back }: { title: ReactNode; children: ReactNode; back: ReactNode }) {
+  return (
+    <div className="not-found" role="status">
+      <SearchX size={20} aria-hidden="true" />
+      <h1>{title}</h1>
+      <p className="muted">{children}</p>
+      {back}
     </div>
   )
 }

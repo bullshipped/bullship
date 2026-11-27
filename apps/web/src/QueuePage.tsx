@@ -4,7 +4,7 @@ import { useState } from 'react'
 import type { ErrorTabResponse, QueueDetail } from '@bullship/shared'
 import { verdictOf } from '@bullship/shared'
 import { formatCount, post, usePolled } from './api.ts'
-import { Action, Frame, useConfirm } from './components.tsx'
+import { Action, Frame, NotFound, useConfirm } from './components.tsx'
 import { ErrorsTab } from './ErrorsTab.tsx'
 import { JobsTab } from './JobsTab.tsx'
 import { usePins } from './pins.ts'
@@ -45,7 +45,7 @@ export function QueuePage({
     go(queueHref(conn, queue, withParams(params, changes)), replace)
 
   const base = `/c/${enc(conn)}/queues/${enc(queue)}`
-  const { data: detail, error, reload } = usePolled<QueueDetail>(base, 3_000)
+  const { data: detail, error, status: httpStatus, reload } = usePolled<QueueDetail>(base, 3_000)
   // The Errors tab count: open error types in the last 24 hours.
   const { data: errorTab } = usePolled<ErrorTabResponse>(`${base}/error-groups?window=24h&tz=${tzOffset()}`, 15_000)
   const openErrors = errorTab?.groups.filter((g) => g.status === 'open').length
@@ -114,6 +114,36 @@ export function QueuePage({
       </Action>
     </div>
   )
+
+  if (httpStatus === 404 && !detail)
+    return (
+      <Frame
+        crumbs={[
+          <a key="c" href={homeHref(conn)}>
+            {connName}
+          </a>,
+          <code key="q" className="here">
+            {queue}
+          </code>,
+        ]}
+      >
+        <NotFound
+          title={
+            <>
+              No queue named <span className="mono">{queue}</span> on {connName}
+            </>
+          }
+          back={
+            <a className="btn" href={homeHref(conn)}>
+              Back to queues
+            </a>
+          }
+        >
+          Bullship finds queues by their meta key in Redis. The queue may have been obliterated, or it lives under
+          another key prefix or connection.
+        </NotFound>
+      </Frame>
+    )
 
   return (
     <Frame

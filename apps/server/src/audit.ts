@@ -25,13 +25,28 @@ export class AuditLog {
       CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, who TEXT NOT NULL, action TEXT NOT NULL, conn TEXT, queue TEXT, detail TEXT);
       CREATE INDEX IF NOT EXISTS audit_at ON audit (at);
     `)
+    // A name is whatever the person typed, so each entry also keeps their account id and email.
+    const cols = db.prepare('PRAGMA table_info(audit)').all() as Array<{ name: string }>
+    if (!cols.some((c) => c.name === 'user_id')) db.exec('ALTER TABLE audit ADD COLUMN user_id TEXT')
+    if (!cols.some((c) => c.name === 'email')) db.exec('ALTER TABLE audit ADD COLUMN email TEXT')
     return new AuditLog(db)
   }
 
   record(e: Omit<ActivityEntry, 'id' | 'at'> & { at?: number }) {
     this.db
-      .prepare('INSERT INTO audit (at, who, action, conn, queue, detail) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(e.at ?? Date.now(), e.who, e.action, e.conn ?? null, e.queue ?? null, e.detail ?? null)
+      .prepare(
+        'INSERT INTO audit (at, who, user_id, email, action, conn, queue, detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+      )
+      .run(
+        e.at ?? Date.now(),
+        e.who,
+        e.userId ?? null,
+        e.email ?? null,
+        e.action,
+        e.conn ?? null,
+        e.queue ?? null,
+        e.detail ?? null
+      )
     // Trim now and then, not on every write.
     if (++this.written % 500 === 1) this.db.prepare('DELETE FROM audit WHERE at < ?').run(Date.now() - KEEP_MS)
   }
@@ -46,6 +61,8 @@ export class AuditLog {
       id: number
       at: number
       who: string
+      user_id: string | null
+      email: string | null
       action: string
       conn: string | null
       queue: string | null
@@ -56,6 +73,8 @@ export class AuditLog {
         id: r.id,
         at: r.at,
         who: r.who,
+        ...(r.user_id && { userId: r.user_id }),
+        ...(r.email && { email: r.email }),
         action: r.action,
         ...(r.conn && { conn: r.conn }),
         ...(r.queue && { queue: r.queue }),
@@ -184,6 +203,9 @@ export function describeWrite(
     return { action: `${verb(method)} connection`, conn: m[1] ? dec(m[1]) : f('name') || undefined }
   if ((m = /^\/destinations(?:\/([^/]+))?$/.exec(p)))
     return { action: `${verb(method)} alert destination`, detail: f('label') || m[1] || undefined }
+  if (p === '/auth/update-user' && typeof body?.name === 'string')
+    return { action: 'change own name', detail: f('name') }
+  if (p === '/auth/change-email') return { action: 'change own email', detail: f('newEmail') || undefined }
   if ((m = /^\/auth\/admin\/(create-user|set-role|remove-user|set-user-password|ban-user|unban-user)$/.exec(p))) {
     const target = f('email') || f('userId')
     const what: Record<string, string> = {

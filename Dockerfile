@@ -18,6 +18,7 @@ FROM node:26-alpine
 ENV NODE_ENV=production PORT=3200 BULLSHIP_DATA_DIR=/data
 # Accounts and connections added in the app are saved in /data; mount a volume there to keep them.
 RUN mkdir -m 700 /data && chown node:node /data
+VOLUME /data
 WORKDIR /app
 COPY --from=build /src/apps/server/dist ./
 USER node

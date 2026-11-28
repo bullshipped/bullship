@@ -1,7 +1,8 @@
 // Connections added in the app: saved to <dataDir>/connections.json, against a real Redis
 // (REDIS_URL, default redis://localhost:6379).
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { createCipheriv, randomBytes, scryptSync } from 'node:crypto'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
@@ -104,6 +105,37 @@ test('editing keeps the saved password when the masked URL comes back, and info 
   assert.equal(renamed.prefix, 'jobs')
   assert.equal(renamed.url, withPassword)
   await store.remove(added.id)
+})
+
+test('each install seals URLs with its own salt, and URLs sealed by older versions are sealed again', async () => {
+  // As versions before the salt file sealed them: scrypt of the key with a fixed salt, then AES-256-GCM.
+  const oldKey = scryptSync('k1', 'bullship-connections-v1', 32)
+  const iv = randomBytes(12)
+  const cipher = createCipheriv('aes-256-gcm', oldKey, iv)
+  const body = Buffer.concat([cipher.update(url, 'utf8'), cipher.final()])
+  const sealed = ['v1', iv, cipher.getAuthTag(), body].map((p) => (typeof p === 'string' ? p : p.toString('base64')))
+  const legacyDir = join(dir, 'legacy')
+  mkdirSync(legacyDir, { mode: 0o700 })
+  const file = join(legacyDir, 'connections.json')
+  writeFileSync(
+    file,
+    JSON.stringify({ connections: [{ id: 'old', name: 'Old', prefix: 'bull', encryptedUrl: sealed.join('.') }] })
+  )
+
+  const pool = new RedisPool([])
+  pools.push(pool)
+  const store = new ConnectionStore([], pool, { dataDir: legacyDir, secretKey: 'k1', editable: true })
+  assert.equal(store.list()[0]?.url, url)
+  const resealed = JSON.parse(readFileSync(file, 'utf8')).connections[0].encryptedUrl as string
+  assert.match(resealed, /^v2\./)
+  assert.equal(statSync(join(legacyDir, 'secret-salt')).mode & 0o777, 0o600)
+
+  // The same key on another install has another salt, so it opens nothing from this one.
+  const otherDir = join(dir, 'other')
+  mkdirSync(otherDir, { mode: 0o700 })
+  writeFileSync(join(otherDir, 'connections.json'), readFileSync(file))
+  const other = new ConnectionStore([], pool, { dataDir: otherDir, secretKey: 'k1', editable: true })
+  assert.deepEqual(other.list(), [])
 })
 
 test('BullMQ warns about any eviction policy but noeviction, and Redis before 6.2; Redis Cluster is not supported', () => {

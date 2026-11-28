@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'node:crypto'
+import { createCipheriv, createDecipheriv, hkdfSync, randomBytes, scryptSync } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { redisClient } from './net-guard.ts'
@@ -44,7 +44,7 @@ export class ConnectionStore {
   private readonly pool: RedisPool
   private readonly file: string
   private readonly dataDir: string
-  private readonly key?: Buffer
+  private readonly key?: SecretBox
   readonly editable: boolean
 
   constructor(
@@ -56,8 +56,7 @@ export class ConnectionStore {
     this.pool = pool
     this.dataDir = opts.dataDir
     this.file = join(opts.dataDir, 'connections.json')
-    // scrypt makes a guessed passphrase expensive to test against a stolen file.
-    this.key = opts.secretKey ? scryptSync(opts.secretKey, 'bullship-connections-v1', 32) : undefined
+    this.key = opts.secretKey ? new SecretBox(opts.secretKey, opts.dataDir, 'connections') : undefined
     this.editable = opts.editable
     this.load()
   }
@@ -198,11 +197,13 @@ export class ConnectionStore {
     if (!existsSync(this.file)) return
     const entries = (JSON.parse(readFileSync(this.file, 'utf8')) as { connections?: SavedEntry[] }).connections ?? []
     let plain = 0
+    let legacy = 0
     for (const entry of entries) {
       if (this.env.some((c) => c.id === entry.id)) continue
       let url = entry.url
       if (entry.encryptedUrl) {
-        url = this.key ? decrypt(entry.encryptedUrl, this.key) : undefined
+        url = this.key?.open(entry.encryptedUrl)
+        if (url && SecretBox.legacy(entry.encryptedUrl)) legacy++
         if (!url) {
           console.error(
             `Saved connection "${entry.name}" is encrypted and BULLSHIP_SECRET_KEY is ${this.key ? 'wrong' : 'not set'}; skipping it.`
@@ -223,15 +224,15 @@ export class ConnectionStore {
       this.saved.push(config)
       this.pool.add(config)
     }
-    // Encrypt entries saved before a key was set.
-    if (plain && this.key) this.save()
+    // Encrypt entries saved before a key was set, and re-encrypt ones sealed with the old key.
+    if ((plain || legacy) && this.key) this.save()
     else if (plain) console.warn(`${this.file} stores Redis URLs unencrypted; set BULLSHIP_SECRET_KEY to encrypt them.`)
   }
 
   private save() {
     const entries: SavedEntry[] = this.saved.map(({ id, name, prefix, url, grouping, addedBy, addedAt }) =>
       this.key
-        ? { id, name, prefix, encryptedUrl: encrypt(url, this.key), grouping, addedBy, addedAt }
+        ? { id, name, prefix, encryptedUrl: this.key.seal(url), grouping, addedBy, addedAt }
         : { id, name, prefix, url, grouping, addedBy, addedAt }
     )
     mkdirSync(this.dataDir, { recursive: true, mode: 0o700 })
@@ -340,14 +341,71 @@ async function ping(url: string) {
   }
 }
 
-export function encrypt(text: string, key: Buffer): string {
-  const iv = randomBytes(12)
-  const cipher = createCipheriv('aes-256-gcm', key, iv)
-  const body = Buffer.concat([cipher.update(text, 'utf8'), cipher.final()])
-  return ['v1', iv.toString('base64'), cipher.getAuthTag().toString('base64'), body.toString('base64')].join('.')
+/**
+ * Encrypts saved secrets (connection URLs, alert destinations) with AES-256-GCM under a key derived
+ * from BULLSHIP_SECRET_KEY. The derivation is scrypt with a raised cost and a random salt kept in
+ * <dataDir>/secret-salt, so a weak passphrase has to be guessed again for every install's stolen
+ * files. Values sealed by older versions (`v1.`, a fixed salt and the default cost) still open, and
+ * their owners re-seal them on start.
+ */
+export class SecretBox {
+  private readonly secret: string
+  private readonly purpose: string
+  private readonly key: Buffer
+  private oldKey?: Buffer
+
+  constructor(secret: string, dataDir: string, purpose: 'connections' | 'destinations') {
+    this.secret = secret
+    this.purpose = purpose
+    this.key = Buffer.from(hkdfSync('sha256', masterKey(secret, dataDir), Buffer.alloc(0), `bullship-${purpose}`, 32))
+  }
+
+  /** True for a value sealed by an older version, which its owner should seal again. */
+  static legacy(value: string): boolean {
+    return value.startsWith('v1.')
+  }
+
+  seal(text: string): string {
+    const iv = randomBytes(12)
+    const cipher = createCipheriv('aes-256-gcm', this.key, iv)
+    const body = Buffer.concat([cipher.update(text, 'utf8'), cipher.final()])
+    return ['v2', iv.toString('base64'), cipher.getAuthTag().toString('base64'), body.toString('base64')].join('.')
+  }
+
+  /** The plain text, or undefined when the key is wrong or the value is damaged. */
+  open(value: string): string | undefined {
+    if (SecretBox.legacy(value)) {
+      this.oldKey ??= scryptSync(this.secret, `bullship-${this.purpose}-v1`, 32)
+      return decrypt(value, this.oldKey)
+    }
+    return value.startsWith('v2.') ? decrypt(value, this.key) : undefined
+  }
 }
 
-export function decrypt(value: string, key: Buffer): string | undefined {
+const SCRYPT = { N: 2 ** 15, r: 8, p: 3, maxmem: 64 * 1024 * 1024 }
+const masterKeys = new Map<string, Buffer>()
+
+/** scrypt of the secret key with this data directory's salt, made on first use. Derived once per process. */
+function masterKey(secret: string, dataDir: string): Buffer {
+  const file = join(dataDir, 'secret-salt')
+  if (!existsSync(file)) {
+    mkdirSync(dataDir, { recursive: true, mode: 0o700 })
+    try {
+      writeFileSync(file, `${randomBytes(16).toString('hex')}\n`, { mode: 0o600, flag: 'wx' })
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+    }
+  }
+  const salt = readFileSync(file, 'utf8').trim()
+  if (!/^[0-9a-f]{32}$/.test(salt))
+    throw new Error(`${file} is damaged; restore it from a backup of the data directory`)
+  const id = `${file}\0${salt}\0${secret}`
+  let key = masterKeys.get(id)
+  if (!key) masterKeys.set(id, (key = scryptSync(secret, Buffer.from(salt, 'hex'), 32, SCRYPT)))
+  return key
+}
+
+function decrypt(value: string, key: Buffer): string | undefined {
   try {
     const [, iv, tag, body] = value.split('.')
     const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(iv, 'base64'))

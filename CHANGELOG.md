@@ -4,6 +4,25 @@ Bullship's releases, newest first. Upgrading is described in the README under **
 
 ## Unreleased
 
+### Upgrading
+- With `BULLSHIP_SECRET_KEY` set, back up the new `secret-salt` file with the data directory:
+  saved connection URLs and alert destinations can't be read without it.
+- Draining a queue through the API now needs the queue's name: send `{"confirm": "<queue>"}`, as
+  obliterate does. The app sends it for you.
+
+### Security
+- Files in the data directory are written owner-only (0600), and existing ones are set so at start;
+  Bullship warns when others can open the directory.
+- `BULLSHIP_SECRET_KEY` is stretched with a random salt per install and a higher scrypt cost;
+  saved URLs and destinations are encrypted again at start.
+- The activity log records each person's account id and email with their name, and people's own
+  name and email changes; admins can no longer impersonate users, and an error's "resolved by"
+  comes from the server.
+- One person may have 8 heavy reads waiting per connection; past that they get 429 with
+  Retry-After, so their flood doesn't make everyone else's views wait.
+- `/api/health` returns only `{"ok":true}` without sign-in.
+- The Docker image declares `VOLUME /data`, and CI pins its actions by commit.
+
 ### Fixes
 - Settings › Members shows when each person last used Bullship. It used to show when their
   session was last refreshed, which Better Auth does about once a day, so it read like "12 h ago"

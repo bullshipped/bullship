@@ -7,7 +7,7 @@
 // queue is still read in full every REFRESH_MS.
 import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
-import { createHmac, randomUUID, scryptSync } from 'node:crypto'
+import { createHmac, randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
@@ -37,7 +37,7 @@ import {
   type PagerDutySeverity,
   type WebhookBody,
 } from '@bullship/shared'
-import { ConnectionInputError, decrypt, encrypt, hostOf } from './connections.ts'
+import { ConnectionInputError, hostOf, SecretBox } from './connections.ts'
 import type { Mailer } from './mail.ts'
 import { assertAllowedAddress, guardedLookup } from './net-guard.ts'
 import { refreshDue, type QueueService } from './queues.ts'
@@ -122,7 +122,7 @@ export class AlertService {
   private readonly db: DatabaseSync
   private readonly pool: RedisPool
   private readonly service: QueueService
-  private readonly key?: Buffer
+  private readonly key?: SecretBox
   /** BULLSHIP_URL, when set; links in alerts then always use it. */
   private readonly envUrl?: string
   /** The origin of the latest signed-in request, saved so the evaluator has a link without BULLSHIP_URL. */
@@ -146,12 +146,13 @@ export class AlertService {
     db: DatabaseSync,
     pool: RedisPool,
     service: QueueService,
-    opts: { secretKey?: string; url?: string; mail?: Mailer }
+    opts: { dataDir: string; secretKey?: string; url?: string; mail?: Mailer }
   ) {
     this.db = db
     this.pool = pool
     this.service = service
-    this.key = opts.secretKey ? scryptSync(opts.secretKey, 'bullship-destinations-v1', 32) : undefined
+    this.key = opts.secretKey ? new SecretBox(opts.secretKey, opts.dataDir, 'destinations') : undefined
+    if (this.key) this.reseal(this.key)
     this.envUrl = opts.url
     this.mail = opts.mail
     const row = db.prepare("SELECT value FROM meta WHERE key = 'origin'").get() as { value: string } | undefined
@@ -239,11 +240,34 @@ export class AlertService {
 
   private plain(stored: string): string {
     if (!this.key) return stored
-    return decrypt(stored, this.key) ?? ''
+    return this.key.open(stored) ?? ''
   }
 
   private seal(value: string): string {
-    return this.key ? encrypt(value, this.key) : value
+    return this.key ? this.key.seal(value) : value
+  }
+
+  /** Seals again, with the current key derivation, the targets and webhook secrets older versions sealed. */
+  private reseal(key: SecretBox) {
+    const rows = this.db.prepare('SELECT id, target, extra FROM destinations').all() as Array<{
+      id: string
+      target: string
+      extra: string
+    }>
+    const update = this.db.prepare('UPDATE destinations SET target = ?, extra = ? WHERE id = ?')
+    for (const row of rows) {
+      const extra = JSON.parse(row.extra) as Extra
+      if (!SecretBox.legacy(row.target) && !(extra.secret && SecretBox.legacy(extra.secret))) continue
+      const target = key.open(row.target)
+      const secret = extra.secret === undefined ? undefined : key.open(extra.secret)
+      // A wrong key opens nothing; leave the row as it is, and sending says the key changed.
+      if (target === undefined || (extra.secret !== undefined && secret === undefined)) continue
+      update.run(
+        key.seal(target),
+        JSON.stringify(secret === undefined ? extra : { ...extra, secret: key.seal(secret) }),
+        row.id
+      )
+    }
   }
 
   /** Changes a destination's name or settings, or its target when a new one is given. */
@@ -928,8 +952,8 @@ export class AlertService {
     const results = await Promise.all(
       rows.map(async (d) => {
         try {
-          const target = this.key ? decrypt(d.target, this.key) : d.target
-          if (!target || target.startsWith('v1.'))
+          const target = this.key ? this.key.open(d.target) : d.target
+          if (!target || /^v[12]\./.test(target))
             throw new Error('BULLSHIP_SECRET_KEY changed, so the destination cannot be read')
           const extra = JSON.parse(d.extra) as Extra
           if (extra.secret) extra.secret = this.plain(extra.secret)

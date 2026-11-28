@@ -48,8 +48,9 @@ export function ActivitySection() {
             <span role="cell" className="st-td-muted" title={wall(e.at).toLocaleString()}>
               {Date.now() - e.at < 60_000 ? 'now' : formatAgo(e.at)}
             </span>
-            <span role="cell" className="truncate">
+            <span role="cell" className="truncate" title={e.email}>
               {e.who}
+              {e.email && e.email !== e.who && <span className="st-td-muted"> · {e.email}</span>}
             </span>
             <span role="cell" className="truncate" title={e.detail}>
               <b>{e.action.charAt(0).toUpperCase() + e.action.slice(1)}</b>

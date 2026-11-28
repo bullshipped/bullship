@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import type { Queue } from 'bullmq'
 import type { Redis } from 'ioredis'
 import type {
@@ -203,6 +204,18 @@ function scripts(client: Redis): ScriptClient {
 
 export class NotFoundError extends Error {}
 
+/** One caller has HEAVY_PER_CALLER heavy reads waiting on a connection already; they retry shortly. */
+export class TooBusyError extends Error {}
+
+/**
+ * Who the current request is for (an account id, or the client's address when nobody signs in).
+ * The API sets it; background work (alerts, history, scrapes) runs without one.
+ */
+export const caller = new AsyncLocalStorage<string>()
+
+/** Heavy reads one caller may have queued or running on one connection; see heavy(). */
+const HEAVY_PER_CALLER = 8
+
 /** One connection's queues as /api/metrics reports them. Totals are null without BullMQ worker metrics. */
 export interface ScrapedConnection {
   queues: Array<{
@@ -268,6 +281,7 @@ export class QueueService {
   // Scripts that read many jobs: identical calls within 2 s share one run, and see heavy().
   private readonly heavyResults = new SharedResults<unknown>({ max: 128, ttlMs: 2_000 })
   private readonly heavyQueue = new Map<string, Promise<unknown>>()
+  private readonly heavyByCaller = new Map<string, number>()
   // Worked out from a cached overview or list of names, so they live exactly as long as it does.
   private readonly figures = new WeakMap<QueueSummary[], FleetFigures>()
   private readonly groupings = new WeakMap<string[], Map<string, { grouping: GroupingSettings; groupCount: number }>>()
@@ -305,15 +319,31 @@ export class QueueService {
    * Runs a script that reads many jobs. Redis runs one script at a time and answers nobody else
    * meanwhile, workers included, so a connection's heavy scripts run one after another, never
    * together: other clients get Redis between them. Identical calls (same key) within 2 s share
-   * one run, so many people polling one view cost one script.
+   * one run, so many people polling one view cost one script. Each caller may have
+   * HEAVY_PER_CALLER new runs waiting per connection, so one person's flood of different filters
+   * can't make everyone else's views wait behind it; joining a shared run costs nothing.
    */
   private heavy<T>(connectionId: string, key: string, run: () => Promise<T>): Promise<T> {
     return this.heavyResults.run(`${connectionId}\u0000${key}`, () => {
+      const who = caller.getStore()
+      const slot = who === undefined ? undefined : `${connectionId}\u0000${who}`
+      if (slot) {
+        const n = this.heavyByCaller.get(slot) ?? 0
+        if (n >= HEAVY_PER_CALLER)
+          return Promise.reject(
+            new TooBusyError(`You have ${n} slow reads running on this connection already; try again in a moment`)
+          )
+        this.heavyByCaller.set(slot, n + 1)
+      }
       const next = (this.heavyQueue.get(connectionId) ?? Promise.resolve()).then(run)
       const tail = next.catch(() => undefined)
       this.heavyQueue.set(connectionId, tail)
       void tail.then(() => {
         if (this.heavyQueue.get(connectionId) === tail) this.heavyQueue.delete(connectionId)
+        if (!slot) return
+        const n = (this.heavyByCaller.get(slot) ?? 1) - 1
+        if (n > 0) this.heavyByCaller.set(slot, n)
+        else this.heavyByCaller.delete(slot)
       })
       return next
     }) as Promise<T>
@@ -1063,11 +1093,11 @@ export class QueueService {
         break
       }
       case 'restore': {
-        // Undo puts back exactly what the client read, after checking its shape.
+        // Undo puts back what the client read, after checking its shape, credited to whoever undoes it.
         const r = body.restore
         entry =
           r && (r.state === 'muted' || r.state === 'resolved') && Number.isFinite(r.at)
-            ? { state: r.state, at: r.at, by: r.by, mode: r.mode, until: r.until, baseline: r.baseline }
+            ? { state: r.state, at: r.at, by: body.by, mode: r.mode, until: r.until, baseline: r.baseline }
             : null
         break
       }

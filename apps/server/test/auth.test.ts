@@ -127,6 +127,24 @@ test('viewers read, operators also act on queues, only admins change connections
   assert.equal((await call('/auth/admin/list-users', { cookie: operator })).status, 403)
 })
 
+test('the health check tells anyone it is up, and only someone signed in how it is doing', async () => {
+  assert.deepEqual((await call('/health')).body, { ok: true })
+  const details = (await call('/health', { cookie: await signIn('viewer@example.com') })).body
+  assert.equal(typeof details.process.rssBytes, 'number')
+})
+
+test('an admin cannot act as someone else', async () => {
+  const admin = await signIn('ada@example.com')
+  const users = (await call('/auth/admin/list-users', { cookie: admin })).body.users as Array<{
+    id: string
+    email: string
+  }>
+  const viewer = users.find((u) => u.email === 'viewer@example.com')!
+  const res = await call('/auth/admin/impersonate-user', { cookie: admin, body: { userId: viewer.id } })
+  assert.equal(res.status, 403)
+  assert.equal(res.cookie, '')
+})
+
 test('the last admin cannot be demoted or deleted', async () => {
   const admin = await signIn('ada@example.com')
   const { id } = (await call('/me', { cookie: admin })).body.user
@@ -385,7 +403,7 @@ test('with BULLSHIP_AUTH=viewer nobody signs in, everyone reads, and every write
     ['PUT', '/c/default/queues/q/jobs/1/data', { data: {} }],
     ['POST', '/c/default/queues/q/jobs/1/remove', {}],
     ['POST', '/c/default/queues/q/jobs-bulk/remove', { ids: ['1'] }],
-    ['POST', '/c/default/queues/q/bulk/drain', {}],
+    ['POST', '/c/default/queues/q/bulk/drain', { confirm: 'q' }],
     ['PUT', '/c/default/queues/q/settings/limits', { kind: 'concurrency', value: 1 }],
     ['POST', '/c/default/queues/q/error-groups/state', { fp: 'f', action: 'mute' }],
     ['POST', '/c/default/alerts', {}],

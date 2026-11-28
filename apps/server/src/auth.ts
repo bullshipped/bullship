@@ -115,7 +115,8 @@ export async function createAuth(opts: {
   const roles = {
     viewer: ac.newRole({ user: [], session: [] }),
     operator: ac.newRole({ user: [], session: [] }),
-    admin: ac.newRole(adminAc.statements),
+    // Admins can't act as someone else: the activity log would credit that person.
+    admin: ac.newRole({ ...adminAc.statements, user: adminAc.statements.user.filter((p) => p !== 'impersonate') }),
   }
   const options = {
     database: db,

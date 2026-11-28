@@ -262,3 +262,44 @@ test('job filters run only on tabs, where they are bounded', async () => {
   assert.equal(res.status, 400)
   assert.match(res.body.error, /tab=/)
 })
+
+test('drain deletes waiting jobs only when the request names the queue', async () => {
+  const drain = (confirm?: string) =>
+    app.request(`${base}/api/c/t/queues/d/bulk/drain?state=waiting`, {
+      method: 'POST',
+      headers: { origin: base, 'content-type': 'application/json' },
+      body: JSON.stringify(confirm === undefined ? {} : { confirm }),
+    })
+  await app.request(`${base}/api/c/t/queues/d/jobs`, {
+    method: 'POST',
+    headers: { origin: base, 'content-type': 'application/json' },
+    body: JSON.stringify({ name: 'keep' }),
+  })
+  assert.equal((await drain()).status, 400)
+  assert.equal((await drain('q')).status, 400, 'another queue’s name does not count')
+  assert.equal(await redis.llen(`${prefix}:d:wait`), 1)
+  assert.equal((await drain('d')).status, 200)
+  assert.equal(await redis.llen(`${prefix}:d:wait`), 0)
+})
+
+test('an error’s state records who changed it on the server, whatever the request says', async () => {
+  const set = await call('POST', '/error-groups/state', {
+    fp: 'boom',
+    action: 'restore',
+    restore: { state: 'resolved', at: 1, by: 'Someone Else' },
+  })
+  assert.equal(set.status, 200)
+  assert.equal(set.body.entry.by, 'Admin')
+})
+
+test('one caller’s flood of different filters is refused past a few, instead of queueing for everyone', async () => {
+  const res = await Promise.all(Array.from({ length: 20 }, (_, i) => call('GET', `/jobs?tab=waiting&data=flood-${i}`)))
+  const statuses = res.map((r) => r.status)
+  assert.deepEqual(
+    [statuses.filter((s) => s === 200).length, statuses.filter((s) => s === 429).length],
+    [8, 12],
+    statuses.join(' ')
+  )
+  // Identical reads share a run, so they don't count; and once the flood is over, reads pass again.
+  assert.equal((await call('GET', '/jobs?tab=waiting&data=flood-again')).status, 200)
+})

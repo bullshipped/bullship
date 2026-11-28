@@ -242,6 +242,8 @@ export function SettingsTab(props: {
       body: (
         <p>
           Permanently deletes every waiting and delayed job in {queue}. Active jobs keep running. This cannot be undone.
+          {waiting + counts.delayed > 50_000 &&
+            ' Redis does this in one step and answers nobody else until it finishes, which can take a few seconds.'}
         </p>
       ),
       confirmLabel: `Drain ${n}`,
@@ -249,7 +251,11 @@ export function SettingsTab(props: {
     })
     if (!ok) return
     await run('Drain', async () => {
-      await post(`${base}/bulk/drain?state=waiting&delayed=1`)
+      await api(`${base}/bulk/drain?state=waiting&delayed=1`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ confirm: queue }),
+      })
       return `Drained ${n} waiting and delayed jobs.`
     })
   }

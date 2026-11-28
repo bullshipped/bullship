@@ -41,10 +41,10 @@ import type { AlertService } from './alerts.ts'
 import type { HistoryService } from './history.ts'
 import { describeWrite, type AuditLog } from './audit.ts'
 import { testConnection, type ConnectionMonitor } from './connection-health.ts'
-import { me, requireRole, type Auth, type AuthEnv } from './auth.ts'
+import { me, requireRole, type Auth, type AuthEnv, type User } from './auth.ts'
 import { ConnectionInputError, connectionPrefix, connectionUrl, type ConnectionStore } from './connections.ts'
 import { prometheusText } from './prometheus.ts'
-import { LIMITS, NotFoundError, type JobFilter, type QueueService } from './queues.ts'
+import { caller, LIMITS, NotFoundError, TooBusyError, type JobFilter, type QueueService } from './queues.ts'
 import { mcp, ToolError, type ApiCall } from './mcp.ts'
 import { TokenInputError } from './tokens.ts'
 import { RedactionError } from './redaction.ts'
@@ -89,6 +89,10 @@ export function createApi(
     if (error instanceof BadRequest || error instanceof TokenInputError || error instanceof RedactionError)
       return c.json({ error: error.message }, 400)
     if (error instanceof ConnectionInputError) return c.json({ error: error.message }, error.status)
+    if (error instanceof TooBusyError) {
+      c.header('Retry-After', '2')
+      return c.json({ error: error.message }, 429)
+    }
     if (error instanceof RedisUnavailableError) {
       c.header('Retry-After', String(Math.max(1, Math.ceil((error.retryAt - Date.now()) / 1000))))
       return c.json({ error: error.message }, 503)
@@ -119,27 +123,32 @@ export function createApi(
   })
   api.use('*', sameOrigin(general.url))
   api.on(['GET', 'POST'], '/auth/*', async (c) => {
-    // Admin changes to people are recorded with who made them.
-    const admin = general.audit && c.req.method === 'POST' && c.req.path.startsWith('/api/auth/admin/')
-    const input = admin
+    // Admin changes to people, and people's changes to their own name and email, are recorded with
+    // who made them, as they were before the change.
+    const logged =
+      general.audit && c.req.method === 'POST' && /^\/api\/auth\/(admin\/|update-user$|change-email$)/.test(c.req.path)
+    const input = logged
       ? ((await c.req.raw
           .clone()
           .json()
           .catch(() => undefined)) as Record<string, unknown>)
       : undefined
-    const res = await auth.handler(c.req.raw, clientIp(c))
-    if (admin && res.ok) {
-      const what = describeWrite('POST', c.req.path, input)
-      // Better Auth acted on the session, so record the session's person, whatever token came along.
+    let user: User | null = null
+    if (logged) {
+      // Better Auth acts on the session, so record the session's person, whatever token came along.
       const headers = new Headers(c.req.raw.headers)
       headers.delete('authorization')
-      const user = await auth.user(headers)
-      if (what && user) general.audit!.record({ who: user.name || user.email, ...what })
+      user = await auth.user(headers)
     }
+    const res = await auth.handler(c.req.raw, clientIp(c))
+    const what = logged && res.ok ? describeWrite('POST', c.req.path, input) : undefined
+    if (what && user) general.audit!.record({ ...actor(user), ...what })
     return res
   })
 
-  api.get('/health', (c) => {
+  // Public, for load balancers and the image's HEALTHCHECK; the details only for someone signed in.
+  api.get('/health', async (c) => {
+    if (!(await auth.user(c.req.raw.headers))) return c.json({ ok: true } satisfies HealthResponse)
     const memory = process.memoryUsage()
     const body: HealthResponse = {
       ok: true,
@@ -179,6 +188,12 @@ export function createApi(
 
   // Every other route needs a signed-in user with the role it calls for (see minimumRole).
   api.use('*', requireRole(auth))
+  // Heavy reads are capped per caller (see QueueService.heavy): per account, or per client address
+  // when nobody signs in. MCP tools call back into this app, so they count as their caller too.
+  api.use('*', (c, next) => {
+    const user = c.get('user')
+    return caller.run(user.id === 'anonymous' ? `ip:${clientIp(c) ?? ''}` : `user:${user.id}`, next)
+  })
   // Alerts link back to where admins open Bullship, for when BULLSHIP_URL is unset. Only an admin's
   // visit counts, and X-Forwarded-* only from a trusted proxy: otherwise anyone signed in could send
   // a made-up X-Forwarded-Host and have every later alert link to their own site.
@@ -206,8 +221,7 @@ export function createApi(
     if (!write || c.res.status >= 400) return
     const what = describeWrite(c.req.method, c.req.path, input)
     const user = c.get('user')
-    if (what)
-      general.audit!.record({ who: user.id === 'anonymous' ? 'Admin (sign-in off)' : user.name || user.email, ...what })
+    if (what) general.audit!.record({ ...actor(user), ...what })
   })
 
   api.get('/connections', (c) =>
@@ -406,6 +420,8 @@ export function createApi(
       action,
       mode,
       baseline: Number(body.baseline) || 0,
+      // Whoever changes it, undo included: the name in a request could be anyone's.
+      by: c.get('user').name || c.get('user').email,
       restore: (body.restore as ErrorStateEntry | null) ?? null,
     })
     return c.json({ ok: true, entry })
@@ -598,6 +614,11 @@ export function createApi(
   q.post('/:queue/bulk/:action{retry|promote|clean|drain}', async (c) => {
     const state = parseState(c.req.query('state'))
     const action = c.req.param('action')
+    // Drain deletes every waiting job in one BullMQ script, so like obliterate it needs the queue's name.
+    if (action === 'drain') {
+      const body = (await c.req.json().catch(() => ({}))) as { confirm?: string }
+      if (body.confirm !== c.req.param('queue')) throw new BadRequest('Give the queue name as confirm to drain it')
+    }
     const count = await service.mutate(c.req.param('conn')!, c.req.param('queue'), async (queue) => {
       if (action === 'retry') {
         if (!RETRYABLE.has(state)) throw new BadRequest('Only failed or completed jobs can be retried')
@@ -693,7 +714,7 @@ export function createApi(
       throw new NotFoundError(`Unknown token: ${c.req.param('id')}`)
     auth.tokens!.revoke(found.id)
     general.audit?.record({
-      who: user.name || user.email,
+      ...actor(user),
       action: found.owner ? 'revoke API token' : 'revoke service token',
       detail: found.owner && found.owner.id !== user.id ? `${found.name}, ${found.owner.name}'s` : found.name,
     })
@@ -1007,4 +1028,10 @@ function parseState(value: string | undefined): JobState {
   if (!value) return 'waiting'
   if ((JOB_STATES as readonly string[]).includes(value)) return value as JobState
   throw new BadRequest(`Unknown state: ${value}`)
+}
+
+/** Who an activity log entry is for: their name, and the account id and email that tell people apart. */
+function actor(user: User): { who: string; userId?: string; email?: string } {
+  if (user.id === 'anonymous') return { who: 'Admin (sign-in off)' }
+  return { who: user.name || user.email, userId: user.id, ...(user.email && { email: user.email }) }
 }

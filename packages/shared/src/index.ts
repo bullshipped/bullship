@@ -451,11 +451,12 @@ export interface QueueSettings {
   setFromBullship: { concurrency?: LimitRecord; rate?: LimitRecord }
 }
 
+/** Anyone gets `ok`; the rest only someone signed in (or everyone, with sign-in off). */
 export interface HealthResponse {
   ok: true
-  process: { rssBytes: number; heapUsedBytes: number; uptimeSeconds: number }
-  redisClients: number
-  caches: Record<string, number>
+  process?: { rssBytes: number; heapUsedBytes: number; uptimeSeconds: number }
+  redisClients?: number
+  caches?: Record<string, number>
   /** Metrics history on disk, and each connection's last sampling round. */
   history?: { rows: number; bytes: number; rounds: Record<string, { ms: number; queues: number; at: number }> }
 }
@@ -705,6 +706,9 @@ export interface ActivityEntry {
   at: number
   /** The person's name or email; "Admin (sign-in off)" with BULLSHIP_AUTH=false. */
   who: string
+  /** Their account id and email at the time: a name is self-chosen, these tell people apart. */
+  userId?: string
+  email?: string
   /** What they did, such as "obliterate queue" or "retry jobs". */
   action: string
   conn?: string

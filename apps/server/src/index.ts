@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { accessSync, constants, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
+import { accessSync, chmodSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { serve } from '@hono/node-server'
 import { serveStatic } from '@hono/node-server/serve-static'
@@ -19,6 +19,9 @@ import { QueueService } from './queues.ts'
 import { RedactionStore } from './redaction.ts'
 import { RedisPool } from './redis-pool.ts'
 
+// Everything Bullship writes (sessions, password hashes, webhook URLs, the activity log) is for
+// its own user only, SQLite's -wal and -shm files included.
+process.umask(0o077)
 const config = await startup('reading the settings', () => loadConfig())
 await startup(`opening the data directory ${config.dataDir}`, () => checkDataDir(config.dataDir))
 blockPrivateAddresses(config.blockPrivateAddresses)
@@ -203,6 +206,16 @@ function checkDataDir(dir: string) {
         `Make it writable, for example \`chown -R ${uid ?? 1000} ${dir}\` on the host, or use a named volume.`
     )
   }
+  // Files from before the umask above, or copied in by hand, become owner-only too.
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const file = join(dir, entry.name)
+    if (entry.isFile() && statSync(file).mode & 0o077) chmodSync(file, 0o600)
+  }
+  if (statSync(dir).mode & 0o077)
+    console.warn(
+      `WARNING: other users on this machine can open ${dir}. Bullship's files in it are readable only by ` +
+        `its own user, but make the directory private too: chmod 700 ${dir}`
+    )
   if (existsSync('/.dockerenv') && statSync(dir).dev === statSync(dirname(dir)).dev)
     console.warn(
       `WARNING: ${dir} is inside this container, not on a volume. Accounts, saved connections and alerts ` +

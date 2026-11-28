@@ -137,6 +137,7 @@ backup command while Bullship runs, or stop Bullship and copy the directory:
 ```sh
 for f in auth alerts audit history; do sqlite3 /data/$f.db ".backup /backup/$f.db"; done
 cp /data/connections.json /data/auth-secret /backup/
+cp /data/secret-salt /backup/       # with BULLSHIP_SECRET_KEY set
 cp /data/redaction.json /backup/  # once an admin has saved Settings › Redaction
 ```
 
@@ -260,9 +261,14 @@ name at Bullship's address and use it as its own (DNS rebinding): `BULLSHIP_URL`
 `BULLSHIP_ALLOWED_HOSTS`, IP addresses, names without a dot (`localhost`, a Docker service name),
 and names under `.localhost`, `.local`, `.internal` and `.home.arpa`. Any other name gets 421 and a
 line in the log saying what to set. Job writes act only on jobs, never on the queue's own keys,
-and job filters read a bounded number of jobs and bytes, one heavy read at a time per connection. Every change
-someone makes (job and queue actions, limits, alert rules, connections, people) is recorded with
-who made it in Settings › Activity, for admins, for 90 days. Accounts and sessions are in `auth.db` in the data directory (SQLite through
+and job filters read a bounded number of jobs and bytes, one heavy read at a time per connection;
+one person may have 8 of those waiting, and past that gets 429 for a moment, so nobody's views
+wait behind someone else's flood. Every change someone makes (job and queue actions, limits,
+alert rules, connections, people, and people's own name and email) is recorded in Settings ›
+Activity, for admins, for 90 days, with the person's name, account and email; admins can't act as
+someone else. Drain, like obliterate, needs the queue's name in the request (`{"confirm":
+"<queue>"}`). `/api/health` answers `{"ok":true}` to anyone and its details only to someone signed
+in. Accounts and sessions are in `auth.db` in the data directory (SQLite through
 Node's built-in `node:sqlite`, with Better Auth), and passwords are stored as scrypt hashes.
 
 Until the admin account exists, anyone who opens Bullship can create it, so create it right
@@ -326,11 +332,14 @@ and bounded Redis scripts, and at most 4 tool calls per caller run at once. With
 
 Connections can also be added through the API by an admin (`POST /api/connections`, and
 `DELETE /api/connections/<id>` for saved ones); they are checked against Redis and saved to
-`connections.json` in the data directory. The data directory is readable only by Bullship's user
-(0700; `connections.json` and `auth-secret` are 0600), and the API never returns a URL, only
-`host:port`.
-Set `BULLSHIP_SECRET_KEY` to encrypt the saved URLs (AES-256-GCM, key derived with scrypt); keep
-the key outside the data directory, for example in a secret manager. Adding a connection makes
+`connections.json` in the data directory. Every file Bullship writes there is readable only by
+its own user (0600, and existing files are set to 0600 at start); it warns when others can open
+the directory itself, as a hand-made `~/.bullship` or a bind-mounted `./data` often allows. The
+API never returns a URL, only `host:port`.
+Set `BULLSHIP_SECRET_KEY` to encrypt the saved URLs and alert destinations (AES-256-GCM, key
+derived with scrypt and a random salt kept in `secret-salt`; values saved by older versions are
+encrypted again at start). Use a long random key (`openssl rand -base64 32`), and keep it outside
+the data directory, for example in a secret manager. Adding a connection makes
 the server connect to the host the admin names; to rule that out, set
 `BULLSHIP_CONNECTIONS_EDITABLE=false` and configure connections with environment variables only.
 

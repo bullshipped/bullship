@@ -6,11 +6,12 @@ import { useEffect, useState } from 'react'
 import type { QueueListResponse, SchedulerRow, SchedulersResponse } from '@bullship/shared'
 import { verdictOf } from '@bullship/shared'
 import { formatCount, usePolled } from './api.ts'
-import { Dot, Frame, useConfirm } from './components.tsx'
+import { Dot, Frame, PageSkeleton, useConfirm } from './components.tsx'
 import { go, homeHref, schedulersHref, withParams } from './router.ts'
 import { SchedulerList, Summary } from './SchedulersTab.tsx'
 
 const enc = encodeURIComponent
+export const schedulersPath = (conn: string) => `/c/${enc(conn)}/schedulers`
 
 type Sort = 'next' | 'failed' | 'name' | 'queue'
 const SORT_LABEL: Record<Sort, string> = {
@@ -42,7 +43,7 @@ export function SchedulersPage({
   connName: string
   params: URLSearchParams
 }) {
-  const { data, error, reload } = usePolled<SchedulersResponse>(`/c/${enc(conn)}/schedulers`, 10_000)
+  const { data, error, reload } = usePolled<SchedulersResponse>(schedulersPath(conn), 10_000)
   const rows = data?.schedulers ?? []
   const queues = [...new Set(rows.map((s) => s.queue!))].sort()
   // Health dots, the same colours as the sidebar, for the queues that have schedulers.
@@ -87,7 +88,13 @@ export function SchedulersPage({
         </header>
         {error && !data && <div className="error">{error}</div>}
         {!data ? (
-          !error && <p className="caption">Loading…</p>
+          !error && (
+            <PageSkeleton
+              stats={['Schedulers', 'Next run', 'Last runs', 'Ending soon']}
+              bar
+              columns={['Scheduler', 'Schedule', 'Next 24 hours', 'Next run', 'Last 10 runs', 'Last run', '']}
+            />
+          )
         ) : !rows.length ? (
           <div className="card wk-empty">
             <span className="dot" />

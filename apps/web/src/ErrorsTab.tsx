@@ -27,6 +27,7 @@ import type {
 } from '@bullship/shared'
 import { ERROR_WINDOWS } from '@bullship/shared'
 import { api, formatAgo, formatCount, usePolled } from './api.ts'
+import { Skeleton } from './components.tsx'
 import { Json, pretty } from './JobPage.tsx'
 import { hhmm } from './jobFilters.ts'
 import { go, isTyping, jobHref, queueHref } from './router.ts'
@@ -637,7 +638,7 @@ function ErrorPanel({ g, base, conn, queue }: { g: ErrorTabGroup; base: string; 
           {error ? (
             <span className="muted">This job is no longer in Redis.</span>
           ) : !job ? (
-            <span className="muted">Loading…</span>
+            <Skeleton width="60%" />
           ) : trace ? (
             trace.split('\n').map((line, i) => (
               <span
@@ -665,7 +666,7 @@ function ErrorPanel({ g, base, conn, queue }: { g: ErrorTabGroup; base: string; 
           ) : error ? (
             <span className="muted">This job is no longer in Redis.</span>
           ) : (
-            'Loading…'
+            <Skeleton width="40%" />
           )}
         </pre>
       ) : (

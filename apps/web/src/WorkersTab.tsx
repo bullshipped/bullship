@@ -4,6 +4,7 @@
 import { useEffect, useState } from 'react'
 import type { WorkerTabResponse, WorkerTabRow } from '@bullship/shared'
 import { formatCount, usePolled } from './api.ts'
+import { PageSkeleton } from './components.tsx'
 import { hhmm } from './jobFilters.ts'
 import { jobHref } from './router.ts'
 import { wall } from './prefs.ts'
@@ -48,7 +49,14 @@ export function WorkersTab({ conn, queue, base }: { conn: string; queue: string;
   const [tip, setTip] = useState<{ x: number; y: number; block: Block } | null>(null)
 
   if (error && !data) return <div className="error">{error}</div>
-  if (!data) return <p className="caption">Loading…</p>
+  if (!data)
+    return (
+      <PageSkeleton
+        stats={['Connected', 'Working now', 'Processed, last hour', 'Failures by worker']}
+        columns={['Worker', 'Working on', 'Last hour', 'Failed', 'Last 30 min', 'Up', 'Last seen']}
+        rows={4}
+      />
+    )
   if (!data.canList || data.workers.length === 0) return <NoWorkers data={data} />
 
   const { workers } = data

@@ -35,13 +35,24 @@ export const post = <T = unknown>(path: string) => api<T>(path, { method: 'POST'
  * so a slow Redis cannot stack up requests in the browser or the server.
  */
 // The last answer for each recently used path, so a tab or page opened again shows its data at
-// once instead of "Loading…" while it refetches. Small and bounded: oldest paths drop first.
+// once instead of a skeleton while it refetches. Small and bounded: oldest paths drop first.
 const lastData = new Map<string, unknown>()
 const LAST_DATA_MAX = 40
 function remember(path: string, value: unknown) {
   lastData.delete(path)
   lastData.set(path, value)
   if (lastData.size > LAST_DATA_MAX) lastData.delete(lastData.keys().next().value!)
+}
+
+/** Fetches `path` into the cache above, so a page opened later starts with data; a failure is left for the page to show. */
+const prefetching = new Set<string>()
+export function prefetch(path: string) {
+  if (lastData.has(path) || prefetching.has(path)) return
+  prefetching.add(path)
+  api(path)
+    .then((res) => remember(path, res))
+    .catch(() => {})
+    .finally(() => prefetching.delete(path))
 }
 
 export function usePolled<T>(path: string | null, intervalMs = 0) {

@@ -139,8 +139,81 @@ export function StepChart({ series, height = 120 }: { series: Series; height?: n
 
 const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0)
 
-export function Skeleton({ width = '100%' }: { width?: string | number }) {
-  return <span className="skeleton" style={{ width }} />
+/** A grey bar where a value will land. It stays invisible for the first 300 ms, so a fast answer never flashes it. */
+export function Skeleton({ width = '100%', height }: { width?: string | number; height?: number }) {
+  return <span className="skeleton" style={{ width, height }} />
+}
+
+/**
+ * A page before its first answer, laid out like the loaded page: the stat labels and column
+ * headers show at once, values and rows are skeletons, so nothing below the title moves when
+ * the data lands.
+ */
+export function PageSkeleton({
+  stats,
+  bar,
+  columns,
+  rows = 6,
+}: {
+  stats?: string[]
+  bar?: boolean
+  columns?: string[]
+  rows?: number
+}) {
+  return (
+    <div className="schedulers" aria-busy="true" aria-label="Loading">
+      {stats && (
+        <div className="card stats wk-stats">
+          {stats.map((label, i) => (
+            <div key={label} className="stat">
+              <span className="stat-label">{label}</span>
+              <span className="stat-value">
+                <Skeleton width={[36, 64, 88, 28][i % 4]} height={22} />
+              </span>
+              <span className="stat-sub">
+                <Skeleton width={`${[70, 60, 75, 55][i % 4]}%`} />
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+      {bar && (
+        <div className="gs-bar">
+          <div className="gs-chips">
+            <Skeleton width={96} height={28} />
+            <Skeleton width={120} height={28} />
+          </div>
+        </div>
+      )}
+      {columns && (
+        <table className="table sched-table">
+          <thead>
+            <tr>
+              {columns.map((c, i) => (
+                <th key={i}>{c}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {Array.from({ length: rows }, (_, r) => (
+              <tr key={r} className="skel-row">
+                {columns.map((c, i) => (
+                  <td key={i}>
+                    {c && (
+                      <>
+                        <Skeleton width={`${70 - ((r * 7 + i * 11) % 30)}%`} />
+                        <Skeleton width={`${45 - ((r * 5 + i * 7) % 20)}%`} height={8} />
+                      </>
+                    )}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </div>
+  )
 }
 
 /**

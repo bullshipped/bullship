@@ -52,13 +52,14 @@ import {
 import { AlertChart, hm, readingParts } from './AlertChart.tsx'
 import { api, formatCount, usePolled } from './api.ts'
 import { useDenied } from './auth.tsx'
-import { Dot, Frame, useConfirm } from './components.tsx'
+import { Dot, Frame, PageSkeleton, Skeleton, useConfirm } from './components.tsx'
 import { JobMenu } from './JobPage.tsx'
 import { DestinationDialog } from './DestinationDialog.tsx'
 import { alertsHref, go, homeHref, queueHref, settingsHref, withParams } from './router.ts'
 import { wall } from './prefs.ts'
 
 const enc = encodeURIComponent
+export const alertsPath = (conn: string) => `/c/${enc(conn)}/alerts`
 const HOUR = 3_600_000
 
 const call = <T,>(path: string, method: string, body?: unknown) =>
@@ -247,7 +248,7 @@ function useNow(ms: number) {
 }
 
 export function AlertsPage({ conn, connName, params }: { conn: string; connName: string; params: URLSearchParams }) {
-  const { data, error, reload } = usePolled<AlertsResponse>(`/c/${enc(conn)}/alerts`, 15_000)
+  const { data, error, reload } = usePolled<AlertsResponse>(alertsPath(conn), 15_000)
   const now = useNow(30_000)
   const [open, setOpen] = useState<Set<string>>(new Set())
   const [note, setNote] = useState<string>()
@@ -343,7 +344,14 @@ export function AlertsPage({ conn, connName, params }: { conn: string; connName:
         </header>
         {error && !data && <div className="error">{error}</div>}
         {!data ? (
-          !error && <p className="caption">Loading…</p>
+          !error && (
+            <PageSkeleton
+              stats={['Firing', 'Rules', 'Fired, 7 days', 'Destinations']}
+              bar
+              columns={['Rule', 'Status', 'Condition', 'Last 24 hours', 'Notifies', 'Last fired', '']}
+              rows={3}
+            />
+          )
         ) : (
           <div className="schedulers">
             <div className="card stats wk-stats">
@@ -726,7 +734,7 @@ function RuleSheet({
             ))}
           </ul>
         ) : (
-          <p className="al-none">{data ? 'Nothing has happened yet.' : 'Loading…'}</p>
+          <p className="al-none">{data ? 'Nothing has happened yet.' : <Skeleton width="40%" />}</p>
         )}
       </div>
       <div className="al-card">

@@ -18,7 +18,7 @@ import {
   type RedisFacts,
 } from '@bullship/shared'
 import { api, formatAgo, formatCount, usePolled } from './api.ts'
-import { Dot, Frame } from './components.tsx'
+import { Dot, Frame, PageSkeleton } from './components.tsx'
 import { Dialog, Field, InputBox } from './Dialog.tsx'
 import { connectionsHref, go, homeHref, settingsHref, withParams } from './router.ts'
 
@@ -123,7 +123,7 @@ export function ConnectionsPage({
           <span className="muted">The Redis servers Bullship reads BullMQ queues from</span>
         </header>
         {!list ? (
-          <p className="caption">Loading…</p>
+          <PageSkeleton stats={['Connections', 'Healthy', 'Queues', 'Slowest round trip']} />
         ) : (
           <div className="schedulers">
             <div className="card stats wk-stats">

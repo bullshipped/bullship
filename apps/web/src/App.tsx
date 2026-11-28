@@ -15,7 +15,7 @@ import {
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { ConnectionInfo, ConnectionsResponse, QueueListResponse, QueueSummary } from '@bullship/shared'
-import { formatCount, usePolled } from './api.ts'
+import { formatCount, prefetch, usePolled } from './api.ts'
 import { useDenied, UserMenu } from './auth.tsx'
 import { CommandPalette } from './CommandPalette.tsx'
 import { AddConnectionForm } from './ConnectionDialogs.tsx'
@@ -25,9 +25,9 @@ import { Dot, openPalette } from './components.tsx'
 import { HomePage } from './HomePage.tsx'
 import { JobPage } from './JobPage.tsx'
 import { QueuePage } from './QueuePage.tsx'
-import { AlertsPage } from './AlertsPage.tsx'
-import { FlowsPage } from './FlowsPage.tsx'
-import { SchedulersPage } from './SchedulersPage.tsx'
+import { AlertsPage, alertsPath } from './AlertsPage.tsx'
+import { FlowsPage, flowsPath } from './FlowsPage.tsx'
+import { SchedulersPage, schedulersPath } from './SchedulersPage.tsx'
 import { usePins } from './pins.ts'
 import {
   alertsHref,
@@ -197,6 +197,23 @@ function Sidebar({
   const { data, status: listStatus } = usePolled<QueueListResponse>(base && `${base}&pageSize=${SIDEBAR_ALL}`, 10_000)
   const { data: alerts } = usePolled<{ firing: number }>(conn ? `/c/${enc(conn)}/alerts?summary=1` : null, 15_000)
   const many = !!data && data.total > SIDEBAR_ALL
+  // Once the sidebar has its queues, warm the pages it links to, so they open with their data.
+  const loaded = !!data
+  useEffect(() => {
+    if (!conn || !loaded) return
+    const t = setTimeout(() => {
+      for (const path of [
+        schedulersPath(conn),
+        flowsPath(conn),
+        alertsPath(conn),
+        '/connections/info',
+        '/settings',
+        '/destinations',
+      ])
+        prefetch(path)
+    }, 500)
+    return () => clearTimeout(t)
+  }, [conn, loaded])
   const { data: attention } = usePolled<QueueListResponse>(
     many && base ? `${base}&filter=attention&pageSize=${SIDEBAR_ATTENTION}` : null,
     10_000

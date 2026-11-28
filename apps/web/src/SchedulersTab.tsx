@@ -7,7 +7,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { HealthTone, SchedulerRow, SchedulerRun, SchedulersResponse } from '@bullship/shared'
 import { api, formatCount, post, usePolled } from './api.ts'
 import { useDenied } from './auth.tsx'
-import { Dot, KV } from './components.tsx'
+import { Dot, KV, PageSkeleton } from './components.tsx'
 import { hhmm } from './jobFilters.ts'
 import { jobHref, queueHref } from './router.ts'
 import { wall } from './prefs.ts'
@@ -133,7 +133,14 @@ export function SchedulersTab(props: {
   const now = useNow(30_000)
 
   if (error && !data) return <div className="error">{error}</div>
-  if (!data) return <p className="caption">Loading…</p>
+  if (!data)
+    return (
+      <PageSkeleton
+        stats={['Schedulers', 'Next run', 'Last runs', 'Ending soon']}
+        columns={['Scheduler', 'Schedule', 'Next 24 hours', 'Next run', 'Last 10 runs', 'Last run', '']}
+        rows={3}
+      />
+    )
   const rows = data.schedulers
   if (!rows.length) {
     return (

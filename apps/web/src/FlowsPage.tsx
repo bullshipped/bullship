@@ -15,13 +15,15 @@ import type {
 import { verdictOf } from '@bullship/shared'
 import { formatCount, formatSpan, post, shortId, usePolled } from './api.ts'
 import { useDenied } from './auth.tsx'
-import { Dot, Frame } from './components.tsx'
+import { Dot, Frame, PageSkeleton, Skeleton } from './components.tsx'
 import { JobMenu } from './JobPage.tsx'
 import { flowsHref, go, homeHref, jobHref, queueHref, withParams } from './router.ts'
 import { wall } from './prefs.ts'
 
 const enc = encodeURIComponent
 const PAGE = 50
+export const flowsPath = (conn: string, limit = PAGE, fs?: FlowStatus) =>
+  `/c/${enc(conn)}/flows?limit=${limit}${fs ? `&fs=${fs}` : ''}`
 
 const TONE: Record<FlowStatus, 'info' | 'warning' | 'danger' | 'success'> = {
   running: 'info',
@@ -100,10 +102,7 @@ export function FlowsPage({ conn, connName, params }: { conn: string; connName: 
     : 'newest'
   const [limit, setLimit] = useState(PAGE)
   useEffect(() => setLimit(PAGE), [fs])
-  const { data, error, reload } = usePolled<FlowsResponse>(
-    `/c/${enc(conn)}/flows?limit=${limit}${fs ? `&fs=${fs}` : ''}`,
-    10_000
-  )
+  const { data, error, reload } = usePolled<FlowsResponse>(flowsPath(conn, limit, fs), 10_000)
   const now = useNow(1_000)
   const [open, setOpen] = useState<Set<string>>(new Set())
   const [note, setNote] = useState<string>()
@@ -161,7 +160,13 @@ export function FlowsPage({ conn, connName, params }: { conn: string; connName: 
         </header>
         {error && !data && <div className="error">{error}</div>}
         {!data ? (
-          !error && <p className="caption">Loading…</p>
+          !error && (
+            <PageSkeleton
+              stats={['In progress', 'Blocked', 'Failed, 24 h', 'Completed, 24 h']}
+              bar
+              columns={['Flow', 'Status', 'Children', 'Queues', 'Added', 'Duration', '']}
+            />
+          )
         ) : !total ? (
           <div className="card wk-empty">
             <span className="dot" />
@@ -510,7 +515,13 @@ function FlowSheet(props: {
       {data ? (
         <Waterfall conn={conn} detail={data} now={live ? now : data.now} />
       ) : (
-        !error && <p className="caption">Loading…</p>
+        !error && (
+          <div className="wf-skel" aria-busy="true" aria-label="Loading">
+            {[72, 54, 64].map((w) => (
+              <Skeleton key={w} width={`${w}%`} />
+            ))}
+          </div>
+        )
       )}
     </div>
   )

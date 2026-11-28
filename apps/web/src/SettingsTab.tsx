@@ -8,6 +8,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import type { LimitRecord, QueueSettings } from '@bullship/shared'
 import { api, formatAgo, formatCount, post, usePolled } from './api.ts'
 import { useDenied } from './auth.tsx'
+import { Skeleton } from './components.tsx'
 import { go, homeHref } from './router.ts'
 
 type Ask = (o: {
@@ -128,7 +129,25 @@ export function SettingsTab(props: {
   }, [rateNow, winNow, editing.rate])
 
   if (error && !data) return <div className="error">{error}</div>
-  if (!data) return <p className="caption">Loading…</p>
+  if (!data)
+    return (
+      <div className="st" aria-busy="true" aria-label="Loading">
+        <section>
+          <h3 className="st-h">Limits</h3>
+          <div className="st-card">
+            {[120, 96, 104].map((w) => (
+              <div key={w} className="st-row">
+                <div className="st-left">
+                  <Skeleton width={w} />
+                  <Skeleton width="60%" />
+                </div>
+                <Skeleton width={36} height={20} />
+              </div>
+            ))}
+          </div>
+        </section>
+      </div>
+    )
 
   const { counts } = data
   const waiting = counts.waiting + (counts.paused ?? 0)

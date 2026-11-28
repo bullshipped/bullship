@@ -28,7 +28,7 @@ export interface TokenCaller {
   name: string
   email: string
   role: Role
-  token: { id: string; name: string }
+  token: { id: string; name: string; canDelete: boolean }
 }
 
 interface Row {
@@ -41,6 +41,7 @@ interface Row {
   expiresAt: number | null
   lastUsedAt: number | null
   start: string
+  canDelete: number
 }
 
 export class TokenStore {
@@ -56,6 +57,10 @@ export class TokenStore {
       );
       CREATE INDEX IF NOT EXISTS bullship_token_user ON bullship_token (userId);
     `)
+    // Tokens made before tokens could be kept from deleting keep deleting, as they always could.
+    const columns = db.prepare('PRAGMA table_info(bullship_token)').all() as Array<{ name: string }>
+    if (!columns.some((c) => c.name === 'canDelete'))
+      db.exec('ALTER TABLE bullship_token ADD COLUMN canDelete INTEGER NOT NULL DEFAULT 1')
   }
 
   /** Makes a token for `owner` (null: a service token). The secret is returned once and never stored. */
@@ -69,6 +74,10 @@ export class TokenStore {
     if (!(TOKEN_ROLES as readonly string[]).includes(input.role ?? ''))
       throw new TokenInputError('A token is a viewer or an operator')
     const role = input.role as TokenRole
+    if (input.canDelete !== undefined && typeof input.canDelete !== 'boolean')
+      throw new TokenInputError('canDelete is true or false')
+    if (input.canDelete && role !== 'operator') throw new TokenInputError('Only operator tokens can delete')
+    const canDelete = input.canDelete ? 1 : 0
     if (owner && ROLES.indexOf(role) > ROLES.indexOf(owner.role))
       throw new TokenInputError(
         `You are ${owner.role === 'viewer' ? 'a' : 'an'} ${owner.role}, so your tokens can't be ${role}s`
@@ -96,12 +105,13 @@ export class TokenStore {
       expiresAt: days === null ? null : now + days * DAY_MS,
       lastUsedAt: null,
       start: token.slice(0, 8),
+      canDelete,
     }
     this.db
       .prepare(
-        'INSERT INTO bullship_token (id, hash, start, name, role, userId, createdBy, createdAt, expiresAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        'INSERT INTO bullship_token (id, hash, start, name, role, userId, createdBy, createdAt, expiresAt, canDelete) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
       )
-      .run(row.id, hash(token), row.start, name, role, row.userId, createdBy, now, row.expiresAt)
+      .run(row.id, hash(token), row.start, name, role, row.userId, createdBy, now, row.expiresAt, canDelete)
     return { token, info: this.info(row, owner?.name) }
   }
 
@@ -135,8 +145,10 @@ export class TokenStore {
   verify(token: string): TokenCaller | null {
     if (!token.startsWith('bsk_') || token.length > 100) return null
     const r = this.db
-      .prepare('SELECT id, name, role, userId, expiresAt, lastUsedAt FROM bullship_token WHERE hash = ?')
-      .get(hash(token)) as Pick<Row, 'id' | 'name' | 'role' | 'userId' | 'expiresAt' | 'lastUsedAt'> | undefined
+      .prepare('SELECT id, name, role, userId, expiresAt, lastUsedAt, canDelete FROM bullship_token WHERE hash = ?')
+      .get(hash(token)) as
+      | Pick<Row, 'id' | 'name' | 'role' | 'userId' | 'expiresAt' | 'lastUsedAt' | 'canDelete'>
+      | undefined
     const now = Date.now()
     if (!r || (r.expiresAt !== null && r.expiresAt <= now)) return null
     let caller: TokenCaller
@@ -156,7 +168,7 @@ export class TokenStore {
         email: u.email,
         // Never more than the owner has now: a demoted person's tokens are demoted too.
         role: ROLES.indexOf(own) < ROLES.indexOf(r.role) ? own : r.role,
-        token: { id: r.id, name: r.name },
+        token: { id: r.id, name: r.name, canDelete: r.canDelete === 1 },
       }
     } else {
       caller = {
@@ -164,7 +176,7 @@ export class TokenStore {
         name: `Token “${r.name}”`,
         email: '',
         role: r.role,
-        token: { id: r.id, name: r.name },
+        token: { id: r.id, name: r.name, canDelete: r.canDelete === 1 },
       }
     }
     if (!r.lastUsedAt || now - r.lastUsedAt > TOUCH_MS)
@@ -183,11 +195,12 @@ export class TokenStore {
       expiresAt: r.expiresAt ?? null,
       lastUsedAt: r.lastUsedAt ?? null,
       start: r.start,
+      canDelete: r.canDelete === 1,
     }
   }
 }
 
-const SELECT = `SELECT t.id, t.name, t.role, t.userId, t.createdBy, t.createdAt, t.expiresAt, t.lastUsedAt, t.start,
+const SELECT = `SELECT t.id, t.name, t.role, t.userId, t.createdBy, t.createdAt, t.expiresAt, t.lastUsedAt, t.start, t.canDelete,
   coalesce(nullif(u.name, ''), u.email) AS ownerName FROM bullship_token t LEFT JOIN user u ON u.id = t.userId`
 
 const hash = (token: string) => createHash('sha256').update(token).digest('hex')

@@ -305,14 +305,46 @@ test('API tokens act as their owner, never above the owner’s role, and stop wh
     bearer(token, '/mcp', { body: { jsonrpc: '2.0', id: 1, method, params } })
   const names = async (token: string) =>
     ((await mcp(token, 'tools/list')).body.result.tools as any[]).map((t) => t.name)
-  assert.ok(!(await names(op)).includes('pause_queue'), 'a viewer is offered no write tools')
+  for (const write of ['pause_queue', 'change_job', 'remove_jobs'])
+    assert.ok(!(await names(op)).includes(write), `a viewer is not offered ${write}`)
   const refused = await mcp(op, 'tools/call', { name: 'pause_queue', arguments: { connection: 'none', queue: 'q' } })
   assert.equal(refused.body.result.isError, true)
+  const removal = await mcp(op, 'tools/call', {
+    name: 'remove_jobs',
+    arguments: { connection: 'none', queue: 'q', name: 'x', confirm: 1 },
+  })
+  assert.match(removal.body.result.content[0].text, /needs the operator role/)
   await call('/auth/admin/set-role', { cookie: admin, body: { userId: id, role: 'operator' } })
   assert.ok((await names(op)).includes('pause_queue'))
   // A tool reaches the route as the caller, and its error comes back as a tool error.
   const unknown = await mcp(op, 'tools/call', { name: 'pause_queue', arguments: { connection: 'none', queue: 'q' } })
   assert.match(unknown.body.result.content[0].text, /Unknown connection/)
+
+  // An operator token deletes only with Can delete on, over the API and MCP alike; other writes pass.
+  assert.equal((await make(operator, { name: 'v', role: 'viewer', days: 30, canDelete: true })).status, 400)
+  const keeper = (await make(operator, { name: 'no deletes', role: 'operator', days: 30 })).body
+  const deleter = (await make(operator, { name: 'deletes', role: 'operator', days: 30, canDelete: true })).body
+  assert.deepEqual([keeper.info.canDelete, deleter.info.canDelete], [false, true])
+  const removeJobs = { method: 'POST', body: { ids: ['1'] } }
+  for (const [method, path] of [
+    ['POST', '/c/none/queues/q/jobs-bulk/remove'],
+    ['POST', '/c/none/queues/q/jobs/1/remove'],
+    ['POST', '/c/none/queues/q/bulk/drain'],
+    ['POST', '/c/none/queues/q/obliterate'],
+    ['DELETE', '/c/none/alerts/a'],
+  ])
+    assert.equal((await bearer(keeper.token, path, { ...removeJobs, method })).status, 403, `${method} ${path}`)
+  assert.equal((await bearer(keeper.token, '/c/none/queues/q/pause', { method: 'POST' })).status, 404)
+  assert.equal((await bearer(deleter.token, '/c/none/queues/q/jobs-bulk/remove', removeJobs)).status, 404)
+  assert.ok(!(await names(keeper.token)).includes('remove_jobs'))
+  assert.ok((await names(keeper.token)).includes('change_job'))
+  assert.ok((await names(deleter.token)).includes('remove_jobs'))
+  const kept = await mcp(keeper.token, 'tools/call', {
+    name: 'remove_jobs',
+    arguments: { connection: 'none', queue: 'q', name: 'x', confirm: 1 },
+  })
+  assert.match(kept.body.result.content[0].text, /needs a token with Can delete on/)
+  for (const t of [keeper, deleter]) await call(`/tokens/${t.info.id}`, { cookie: operator, method: 'DELETE' })
 
   const { tokens } = (await call('/tokens', { cookie: operator })).body
   assert.deepEqual(

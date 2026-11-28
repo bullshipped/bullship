@@ -14,7 +14,7 @@ import { TokenStore } from './tokens.ts'
 
 export type User = NonNullable<MeResponse['user']> & {
   /** Set when the request came with an API token instead of a session. */
-  token?: { id: string; name: string }
+  token?: { id: string; name: string; canDelete: boolean }
 }
 export type AuthEnv = { Variables: { user: User } }
 
@@ -54,6 +54,11 @@ export function minimumRole(method: string, path: string): Role {
   )
     return 'viewer'
   return 'operator'
+}
+
+/** Routes that delete: any DELETE, and the POST routes that remove jobs or empty or obliterate a queue. */
+export function deletes(method: string, path: string): boolean {
+  return method === 'DELETE' || (method === 'POST' && /\/(remove|clean|drain|obliterate)$/.test(path))
 }
 
 const NOBODY: User = { id: 'anonymous', name: 'Admin', email: '', role: 'admin' }
@@ -358,6 +363,8 @@ export function requireRole(auth: Auth): MiddlewareHandler<AuthEnv> {
     const min = minimumRole(c.req.method, c.req.path)
     if (!atLeast(user.role, min))
       return c.json({ error: `This needs the ${min} role; you are ${article(user.role)} ${user.role}.` }, 403)
+    if (user.token && !user.token.canDelete && deletes(c.req.method, c.req.path))
+      return c.json({ error: 'This token can’t delete. Someone signed in can make a token with Can delete on.' }, 403)
     c.set('user', user)
     await next()
   }

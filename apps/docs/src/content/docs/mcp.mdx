@@ -54,23 +54,26 @@ bearer_token_env_var = "BULLSHIP_TOKEN"
 
 ## Tools
 
-| Tool                          | Token    | What it does                                                                                                                                                                         |
-| ----------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `list_connections`            | viewer   | The Redis connections, with their id, name and whether Redis answers                                                                                                                 |
-| `list_queues`                 | viewer   | Queues worst first, each with a status (Failing, Stalled, Degraded, Healthy, Idle, Paused), the reason, counts and workers; `filter: "attention"` lists only the ones with a problem |
-| `get_queue`                   | viewer   | One queue's health: status and reason, counts, workers, throughput now and an hour ago, the oldest waiting job and the next scheduled run                                            |
-| `list_jobs`                   | viewer   | Jobs in one state, newest first, filtered by job name or error                                                                                                                       |
-| `get_job`                     | viewer   | One job: state, times, each attempt's error and stack trace, data, options and return value                                                                                          |
-| `get_job_logs`                | viewer   | The lines the job logged with `job.log()`                                                                                                                                            |
-| `list_errors`                 | viewer   | Failed jobs grouped by error                                                                                                                                                         |
-| `list_workers`                | viewer   | Workers on a queue, what each is running, and its runs in the last hour                                                                                                              |
-| `list_alerts`                 | viewer   | Alert rules and which are firing, on which queues                                                                                                                                    |
-| `retry_job`                   | operator | Move one failed or completed job back to waiting                                                                                                                                     |
-| `retry_failed_jobs`           | operator | Retry a queue's failed jobs, up to 1,000 a call, optionally only those with one error                                                                                                |
-| `promote_job`                 | operator | Run a delayed job without waiting out its delay                                                                                                                                      |
-| `pause_queue`, `resume_queue` | operator | Stop or restart workers taking new jobs from a queue                                                                                                                                 |
+| Tool                          | Token                     | What it does                                                                                                                                                                         |
+| ----------------------------- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `list_connections`            | viewer                    | The Redis connections, with their id, name and whether Redis answers                                                                                                                 |
+| `list_queues`                 | viewer                    | Queues worst first, each with a status (Failing, Stalled, Degraded, Healthy, Idle, Paused), the reason, counts and workers; `filter: "attention"` lists only the ones with a problem |
+| `get_queue`                   | viewer                    | One queue's health: status and reason, counts, workers, throughput now and an hour ago, the oldest waiting job and the next scheduled run                                            |
+| `list_jobs`                   | viewer                    | Jobs in one state, newest first, filtered by job name, error, or text in the job data such as an email address (redacted fields are never searched)                                  |
+| `get_job`                     | viewer                    | One job: state, times, each attempt's error and stack trace, data, options and return value                                                                                          |
+| `get_job_logs`                | viewer                    | The lines the job logged with `job.log()`                                                                                                                                            |
+| `list_errors`                 | viewer                    | Failed jobs grouped by error                                                                                                                                                         |
+| `get_run_times`               | viewer                    | Median, p95 and longest run time per queue and job name, slowest first, from the newest completed jobs                                                                               |
+| `list_workers`                | viewer                    | Workers on a queue, what each is running, and its runs in the last hour                                                                                                              |
+| `list_alerts`                 | viewer                    | Alert rules and which are firing, on which queues                                                                                                                                    |
+| `retry_job`                   | operator                  | Move one failed or completed job back to waiting                                                                                                                                     |
+| `retry_failed_jobs`           | operator                  | Retry a queue's failed jobs, up to 1,000 a call, optionally only those with one error                                                                                                |
+| `promote_job`                 | operator                  | Run a delayed job without waiting out its delay                                                                                                                                      |
+| `change_job`                  | operator                  | Set the priority of a job that hasn't started, or how long a delayed job waits                                                                                                       |
+| `pause_queue`, `resume_queue` | operator                  | Stop or restart workers taking new jobs from a queue                                                                                                                                 |
+| `remove_jobs`                 | operator, with Can delete | Delete failed jobs with one exact name or error, up to 1,000 a call, once a second call confirms the count the first one gave                                                        |
 
-A viewer token sees only the read tools. Nothing over MCP deletes jobs or queues.
+A viewer token sees only the read tools, and only an operator token with [Can delete](/docs/api-tokens/) on sees `remove_jobs`. It is the only tool that deletes: it removes failed jobs only, never queues or jobs in other states, and the first call only counts what matches.
 
 Each tool calls the same routes the app does, with the same role checks, limits and bounded Redis
 scripts, and at most 4 tool calls per caller run at once. Job data comes back with

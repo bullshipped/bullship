@@ -745,6 +745,8 @@ export interface ApiTokenInfo {
   lastUsedAt: number | null
   /** The first characters of the token, such as "bsk_4fQm", to tell tokens apart. */
   start: string
+  /** May delete: remove jobs, clean, drain or obliterate queues, remove schedulers and alerts, over the API and MCP. */
+  canDelete: boolean
 }
 
 export interface ApiTokensResponse {
@@ -761,6 +763,8 @@ export interface NewApiToken {
   days: number | null
   /** Admins only: a token that belongs to this Bullship instead of to you. */
   service?: boolean
+  /** Operator tokens only: may delete (see ApiTokenInfo.canDelete). Off when left out. */
+  canDelete?: boolean
 }
 
 export interface CreatedApiToken {

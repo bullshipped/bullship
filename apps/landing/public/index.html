@@ -1644,10 +1644,10 @@ claude mcp add \
             <h4>Ask what's wrong</h4>
             <p>
               Failed jobs come back grouped by error, with redacted fields hidden. Every action is in the activity log,
-              and nothing over MCP deletes.
+              and the one tool that deletes removes only failed jobs, after you confirm how many.
             </p>
             <pre class="snip">
-<span class="c"># 14 tools, among them</span>
+<span class="c"># 17 tools, among them</span>
 list_queues  list_errors
 get_job  retry_failed_jobs
 pause_queue  resume_queue</pre>

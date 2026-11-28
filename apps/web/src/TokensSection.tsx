@@ -118,7 +118,12 @@ export function TokensSection() {
                       </span>
                     </span>
                   </span>
-                  <span role="cell">{label(t.role)}</span>
+                  <span role="cell" title={t.canDelete ? 'This token can delete' : undefined}>
+                    <span className="who-text">
+                      <span>{label(t.role)}</span>
+                      {t.canDelete && <span className="st-td-muted st-tok-sub">can delete</span>}
+                    </span>
+                  </span>
                   <span
                     role="cell"
                     className={expired ? 'danger-text' : soon ? 'cn-amber' : 'st-td-muted'}
@@ -159,8 +164,8 @@ export function TokensSection() {
           </div>
           <div className="st-bar">
             <span>
-              Bullship keeps only a hash of each token. Nothing over MCP deletes jobs or queues; admin work stays with
-              people signed in.
+              Bullship keeps only a hash of each token. Only tokens with Can delete on remove jobs, and over MCP only
+              failed ones, after confirming the count; admin work stays with people signed in.
             </span>
           </div>
         </>
@@ -194,6 +199,7 @@ function CreateTokenDialog({
   const [role, setRole] = useState<TokenRole>('viewer')
   const [expiry, setExpiry] = useState<number | null>(90)
   const [service, setService] = useState(false)
+  const [canDelete, setCanDelete] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
   const [made, setMade] = useState<CreatedApiToken>()
@@ -209,7 +215,13 @@ function CreateTokenDialog({
       const r = await api<CreatedApiToken>('/tokens', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ name: name.trim(), role, days: expiry, ...(service && { service: true }) }),
+        body: JSON.stringify({
+          name: name.trim(),
+          role,
+          days: expiry,
+          ...(service && { service: true }),
+          ...(role === 'operator' && canDelete && { canDelete: true }),
+        }),
       })
       setMade(r)
       onCreated()
@@ -372,6 +384,18 @@ function CreateTokenDialog({
           })}
         </div>
       </div>
+      {role === 'operator' && (
+        <label className="dl-check">
+          <input type="checkbox" checked={canDelete} onChange={(e) => setCanDelete(e.target.checked)} />
+          <span>
+            Can delete
+            <small>
+              Remove jobs and schedulers, and clean, drain or obliterate queues, over the API and MCP. Off, it can still
+              retry, promote, change and pause.
+            </small>
+          </span>
+        </label>
+      )}
       <div className="dl-field">
         <span className="dl-label" id="tok-exp">
           Expires

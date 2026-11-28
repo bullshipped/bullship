@@ -5,7 +5,9 @@
 // failing queue gets a few lines per error group instead of thousands of stack traces.
 //
 // Read tools are open to viewers. Operators also get a short list of write tools (retry, promote,
-// pause, resume). Nothing that deletes jobs or queues is offered over MCP.
+// change a job, pause, resume, and remove_jobs). The only delete is remove_jobs: failed jobs
+// matching an exact job name or error, after a first call says how many and a second confirms that
+// count. Nothing removes queues, drains them, or deletes jobs in other states.
 import type { Context } from 'hono'
 import {
   atLeast,
@@ -29,6 +31,7 @@ import {
 } from '@bullship/shared'
 import bullshipPkg from '../package.json' with { type: 'json' }
 import type { AuthEnv } from './auth.ts'
+import type { RunTimesResponse } from './queues.ts'
 
 /** Calls an /api route as the caller; throws ToolError with the API's message on a 4xx or 5xx. */
 export type ApiCall = (path: string, init?: { method?: string; body?: unknown }) => Promise<unknown>
@@ -46,6 +49,8 @@ interface Tool {
   title: string
   description: string
   role: Extract<Role, 'viewer' | 'operator'>
+  /** Deletes, so only for callers allowed to (a token with Can delete on, or a signed-in session). */
+  deletes?: true
   properties: Record<string, unknown>
   required?: string[]
   run(args: Args, call: ApiCall): Promise<unknown>
@@ -54,6 +59,8 @@ interface Tool {
 type Args = Record<string, unknown>
 const enc = encodeURIComponent
 const iso = (ms?: number | null) => (ms ? new Date(ms).toISOString() : undefined)
+const took = (ms: number) =>
+  ms < 1_000 ? `${ms} ms` : ms < 120_000 ? `${(ms / 1_000).toFixed(1)} s` : `${(ms / 60_000).toFixed(1)} min`
 
 const str = (a: Args, k: string, required = true): string | undefined => {
   const v = a[k]
@@ -210,13 +217,18 @@ const TOOLS: Tool[] = [
     name: 'list_jobs',
     title: 'List jobs',
     description:
-      'Jobs in one queue, newest first, by state. Filter by job name or by error (the error text from list_errors). Filters read at most the newest 5,000 jobs of the state and say how many they read.',
+      'Jobs in one queue, newest first, by state. Filter by job name, by error (the error text from list_errors), or by text in the job data, such as an email address, user id or order id, to find one job without opening each. Filters read at most the newest 5,000 jobs of the state (and 16 MB of data) and say how many they read in scanned.',
     role: 'viewer',
     properties: {
       ...QUEUE,
       state: { type: 'string', enum: Object.keys(JOB_TABS), description: 'Default failed' },
       name: { type: 'string', description: 'Part of the job name' },
       error: { type: 'string', description: 'An error from list_errors, exactly as given there' },
+      data: {
+        type: 'string',
+        description:
+          'Text in the job data, matched exactly as stored (case-sensitive), such as carol@example.com. Hidden (redacted) fields are never searched.',
+      },
       limit: { type: 'integer', minimum: 1, maximum: 50, description: 'Default 20' },
       start: { type: 'integer', minimum: 0, description: 'Skip this many, to page' },
     },
@@ -231,6 +243,8 @@ const TOOLS: Tool[] = [
       const error = str(a, 'error', false)
       if (name) params.set('name', name)
       if (error) params.set('err', error)
+      const data = str(a, 'data', false)
+      if (data) params.set('data', data)
       const r = (await call(`${await qp(a, call)}/jobs?${params.toString()}`)) as JobListResponse
       return {
         total: r.total,
@@ -369,6 +383,38 @@ const TOOLS: Tool[] = [
     },
   },
   {
+    name: 'get_run_times',
+    title: 'Run times by job type',
+    description:
+      'How long each job type takes to run, start to finish: median, 95th percentile and longest, per queue and job name, slowest first. Leave queue out to compare every queue on the connection (the newest 200 completed jobs of each, up to 100 queues); give queue for the newest 1,000 of one. Only completed jobs Redis still keeps count.',
+    role: 'viewer',
+    properties: {
+      ...CONN,
+      queue: { type: 'string', description: 'Queue name; leave out for every queue' },
+    },
+    async run(a, call) {
+      const c = await conn(a, call)
+      const queue = str(a, 'queue', false)
+      const r = (await call(
+        queue ? `/c/${enc(c)}/queues/${enc(queue)}/run-times` : `/c/${enc(c)}/run-times`
+      )) as RunTimesResponse
+      return {
+        queuesRead: r.queues,
+        ...(r.queuesTotal > r.queues && { note: `Read the first ${r.queues} of ${r.queuesTotal} queues.` }),
+        completedJobsRead: r.jobs,
+        jobTypes: r.groups.slice(0, 30).map((g) => ({
+          queue: g.queue,
+          name: g.name,
+          jobs: g.jobs,
+          median: took(g.p50),
+          p95: took(g.p95),
+          longest: took(g.max),
+        })),
+        ...(r.groups.length > 30 && { moreJobTypes: r.groups.length - 30 }),
+      }
+    },
+  },
+  {
     name: 'list_alerts',
     title: 'List alert rules',
     description: "A connection's alert rules and which are firing now, on which queues, with the latest reading.",
@@ -426,6 +472,76 @@ const TOOLS: Tool[] = [
       call(`${await qp(a, call)}/jobs/${enc(str(a, 'id')!)}/promote`, { method: 'POST', body: {} }),
   },
   {
+    name: 'change_job',
+    title: "Change a job's priority or delay",
+    description:
+      "Sets the priority of a job that hasn't started (1 runs first; lower numbers run before higher ones), or how long a delayed job waits, counted from now. Find the job first, for example with list_jobs and data.",
+    role: 'operator',
+    properties: {
+      ...JOB,
+      priority: { type: 'integer', minimum: 1, maximum: 2_097_151, description: '1 is the highest' },
+      delayMs: { type: 'integer', minimum: 0, description: 'Delayed jobs only: run this many ms from now' },
+    },
+    required: ['queue', 'id'],
+    async run(a, call) {
+      const priority = a.priority === undefined ? undefined : int(a, 'priority', 0, 2_097_151)
+      const delay = a.delayMs === undefined ? undefined : int(a, 'delayMs', 0, Number.MAX_SAFE_INTEGER)
+      if (priority === undefined && delay === undefined) throw new ToolError('Give priority or delayMs')
+      const path = `${await qp(a, call)}/jobs/${enc(str(a, 'id')!)}`
+      await call(path, { method: 'PATCH', body: { priority, delay } })
+      const j = (await call(path)) as JobDetail
+      return { ok: true, id: j.id, name: j.name, state: j.state, priority: j.priority, delayMs: j.delay || undefined }
+    },
+  },
+  {
+    name: 'remove_jobs',
+    title: 'Remove failed jobs',
+    deletes: true,
+    description:
+      'Deletes failed jobs for good, only those with one exact job name, one error from list_errors, or both. Call it first without confirm: it says how many match and shows a few. Then call again with the same filter and confirm set to that number. It never removes jobs in other states or with other names. At most 1,000 per call.',
+    role: 'operator',
+    properties: {
+      ...QUEUE,
+      name: { type: 'string', description: 'An exact job name, such as test-charge; part of a name matches nothing' },
+      error: { type: 'string', description: 'An error from list_errors, exactly as given there' },
+      confirm: { type: 'integer', minimum: 1, description: 'How many jobs the first call said match' },
+    },
+    required: ['queue'],
+    async run(a, call) {
+      const base = await qp(a, call)
+      const name = str(a, 'name', false)
+      const error = str(a, 'error', false)
+      if (!name && !error) throw new ToolError('Give name (an exact job name) or error (from list_errors), or both')
+      // The API splits names on commas and decodes each, so a name is sent encoded.
+      const filter = { ...(name && { names: enc(name) }), ...(error && { err: error }) }
+      const params = new URLSearchParams({ tab: 'failed', pageSize: '5', ...filter })
+      const r = (await call(`${base}/jobs?${params.toString()}`)) as JobListResponse
+      if (a.confirm === undefined)
+        return {
+          matching: r.total,
+          examples: r.jobs.map(jobLine),
+          next: r.total
+            ? `To delete these ${r.total} failed jobs, call remove_jobs again with the same filter and confirm: ${r.total}.`
+            : 'No failed job matches, so there is nothing to remove.',
+        }
+      const confirm = int(a, 'confirm', 0, Number.MAX_SAFE_INTEGER)
+      if (confirm !== r.total)
+        throw new ToolError(
+          `${r.total} failed jobs match now, not ${confirm}, so nothing was removed. Check them, then confirm ${r.total}.`
+        )
+      if (!r.total) return { removed: 0 }
+      const done = (await call(`${base}/jobs-bulk/remove`, {
+        method: 'POST',
+        body: { tab: 'failed', filter },
+      })) as { done: number; skipped: string[] }
+      return {
+        removed: done.done,
+        ...(done.skipped.length && { skipped: done.skipped.length }),
+        ...(r.total > done.done && { left: r.total - done.done, note: 'Call again for the rest.' }),
+      }
+    },
+  },
+  {
     name: 'pause_queue',
     title: 'Pause a queue',
     description: 'Workers stop taking new jobs from the queue until it is resumed. Running jobs finish.',
@@ -445,7 +561,8 @@ const TOOLS: Tool[] = [
   },
 ]
 
-const visible = (role: Role) => TOOLS.filter((t) => atLeast(role, t.role))
+const visible = (role: Role, canDelete: boolean) =>
+  TOOLS.filter((t) => atLeast(role, t.role) && (canDelete || !t.deletes))
 
 interface RpcRequest {
   jsonrpc?: string
@@ -468,7 +585,9 @@ export async function mcp(c: Context<AuthEnv>, call: ApiCall): Promise<Response>
   const batch = Array.isArray(message)
   const answers = (
     await Promise.all(
-      (batch ? (message as unknown[]) : [message]).map((m) => answer(m as RpcRequest, user.role, user.id, call))
+      (batch ? (message as unknown[]) : [message]).map((m) =>
+        answer(m as RpcRequest, user.role, !user.token || user.token.canDelete, user.id, call)
+      )
     )
   ).filter((a): a is NonNullable<typeof a> => a !== undefined)
   // Notifications and responses get no answer.
@@ -476,7 +595,7 @@ export async function mcp(c: Context<AuthEnv>, call: ApiCall): Promise<Response>
   return c.json(batch ? answers : answers[0])
 }
 
-async function answer(m: RpcRequest, role: Role, caller: string, call: ApiCall) {
+async function answer(m: RpcRequest, role: Role, canDelete: boolean, caller: string, call: ApiCall) {
   if (!m || typeof m !== 'object' || Array.isArray(m))
     return { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Not a JSON-RPC request' } }
   if (typeof m.method !== 'string')
@@ -489,14 +608,30 @@ async function answer(m: RpcRequest, role: Role, caller: string, call: ApiCall) 
   switch (m.method) {
     case 'initialize': {
       const asked = typeof m.params?.protocolVersion === 'string' ? m.params.protocolVersion : ''
+      // Named up front, so an agent's first call has the connection right.
+      const connections = await call('/connections').then(
+        (r) => (r as ConnectionsResponse).connections,
+        () => []
+      )
+      const where =
+        connections.length > 1
+          ? `Connections: ${connections.map((c) => `${c.id} (${c.name})`).join(', ')}. Give connection on every call; there is no default. `
+          : connections.length === 1
+            ? `One connection, ${connections[0]!.id}, used when connection is left out. `
+            : ''
       return ok({
         protocolVersion: PROTOCOLS.includes(asked) ? asked : PROTOCOLS[0],
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name: 'bullship', title: 'Bullship', version: bullshipPkg.version },
         instructions:
-          'Bullship watches BullMQ queues in Redis. To find what is wrong: list_queues with filter "attention", then get_queue and list_errors on a failing queue, then get_job on its latest job. Times are UTC. ' +
+          'Bullship watches BullMQ queues in Redis. ' +
+          where +
+          'To find what is wrong: list_queues with filter "attention", then get_queue and list_errors on a failing queue, then get_job on its latest job. To find one job, use list_jobs with data (an email or id in it). Times are UTC. ' +
           (atLeast(role, 'operator')
-            ? "Write tools act as this token and are recorded in Bullship's activity log; nothing here deletes jobs or queues."
+            ? "Write tools act as this token and are recorded in Bullship's activity log. " +
+              (canDelete
+                ? 'The only delete is remove_jobs, for failed jobs, and it needs the count confirmed.'
+                : 'This token can’t delete jobs; it can retry, promote, change and pause.')
             : 'This token is a viewer, so it can only read.'),
       })
     }
@@ -504,7 +639,7 @@ async function answer(m: RpcRequest, role: Role, caller: string, call: ApiCall) 
       return ok({})
     case 'tools/list':
       return ok({
-        tools: visible(role).map((t) => ({
+        tools: visible(role, canDelete).map((t) => ({
           name: t.name,
           title: t.title,
           description: t.description,
@@ -517,7 +652,7 @@ async function answer(m: RpcRequest, role: Role, caller: string, call: ApiCall) 
           annotations: {
             title: t.title,
             readOnlyHint: t.role === 'viewer',
-            destructiveHint: false,
+            destructiveHint: t.name === 'remove_jobs',
             idempotentHint: t.role === 'viewer' || t.name.startsWith('pause') || t.name.startsWith('resume'),
             openWorldHint: false,
           },
@@ -531,6 +666,13 @@ async function answer(m: RpcRequest, role: Role, caller: string, call: ApiCall) 
         return ok(
           result(
             `${tool.name} needs the ${tool.role} role; this token is ${role === 'viewer' ? 'a' : 'an'} ${role}.`,
+            true
+          )
+        )
+      if (tool.deletes && !canDelete)
+        return ok(
+          result(
+            `${tool.name} needs a token with Can delete on; this one has it off, so nothing was removed. Someone signed in to Bullship can make one.`,
             true
           )
         )

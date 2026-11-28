@@ -303,3 +303,67 @@ test('one caller’s flood of different filters is refused past a few, instead o
   // Identical reads share a run, so they don't count; and once the flood is over, reads pass again.
   assert.equal((await call('GET', '/jobs?tab=waiting&data=flood-again')).status, 200)
 })
+
+test('MCP finds a job by text in its data, but never by a hidden field', async () => {
+  const add = (data: object) => call('POST', '/jobs', { name: 'send-digest', data }).then((r) => r.body.id as string)
+  await add({ email: 'ann@example.com', token: 'rst_secret123' })
+  const carol = await add({ email: 'carol@example.com' })
+  await add({ email: 'Carol.B@example.com' })
+  const list = async (data: string) => {
+    const res = await app.request(`${base}/api/mcp`, {
+      method: 'POST',
+      headers: { origin: base, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'list_jobs', arguments: { connection: 't', queue: 'q', state: 'waiting', data } },
+      }),
+    })
+    return JSON.parse(((await res.json()) as any).result.content[0].text)
+  }
+  const found = await list('carol@example.com')
+  assert.deepEqual(
+    found.jobs.map((j: any) => j.id),
+    [carol]
+  )
+  assert.ok(found.scanned >= 3, 'says how many jobs it read')
+  assert.equal((await list('rst_secret123')).total, 0, 'a hidden value is not searchable')
+})
+
+test('MCP removes failed jobs only by an exact name, and only once the count is confirmed', async () => {
+  const fail = async (name: string) => {
+    const id = (await call('POST', '/jobs', { name })).body.id as string
+    await redis.lrem(`${prefix}:q:wait`, 0, id)
+    await redis.zadd(`${prefix}:q:failed`, Date.now(), id)
+    await redis.hset(`${prefix}:q:${id}`, 'failedReason', 'declined', 'finishedOn', Date.now())
+    return id
+  }
+  const failed = async () => (await redis.zrange(`${prefix}:q:failed`, 0, -1)).sort()
+  const keep = [...(await failed()), await fail('charge-card'), await fail('charge-card')]
+  const junk = [await fail('test-charge'), await fail('test-charge'), await fail('test-charge')]
+  const remove = async (args: object) => {
+    const res = await app.request(`${base}/api/mcp`, {
+      method: 'POST',
+      headers: { origin: base, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'remove_jobs', arguments: { connection: 't', queue: 'q', ...args } },
+      }),
+    })
+    const { result } = (await res.json()) as any
+    return {
+      error: !!result.isError,
+      out: result.isError ? result.content[0].text : JSON.parse(result.content[0].text),
+    }
+  }
+  assert.equal((await remove({ name: 'charge' })).out.matching, 0, 'part of a name matches nothing')
+  assert.equal((await remove({ name: 'test-charge' })).out.matching, 3)
+  assert.equal((await remove({ name: 'test-charge', confirm: 2 })).error, true, 'a wrong count removes nothing')
+  assert.equal((await failed()).length, keep.length + junk.length)
+  assert.equal((await remove({ name: 'test-charge', confirm: 3 })).out.removed, 3)
+  assert.deepEqual(await failed(), keep.sort())
+  for (const id of junk) assert.equal(await redis.exists(`${prefix}:q:${id}`), 0)
+})

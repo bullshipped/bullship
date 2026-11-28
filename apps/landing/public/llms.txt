@@ -15,7 +15,7 @@ Every docs page is also available as Markdown: add `.md` to its path, as in http
 
 ## Agents
 
-- [MCP server](https://bullship.app/docs/mcp.md): connect Claude Code, Cursor, Codex and other MCP clients to `/api/mcp`, and the 14 tools
+- [MCP server](https://bullship.app/docs/mcp.md): connect Claude Code, Cursor, Codex and other MCP clients to `/api/mcp`, and its tools
 - [API tokens](https://bullship.app/docs/api-tokens.md): viewer and operator tokens, sent as `Authorization: Bearer bsk_…`
 
 ```sh

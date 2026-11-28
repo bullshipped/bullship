@@ -398,6 +398,8 @@ export function createApi(
     return c.json(await service.errorGroups(c.req.param('conn')!, c.req.param('queue'), since))
   })
 
+  q.get('/:queue/run-times', async (c) => c.json(await service.runTimes(c.req.param('conn')!, c.req.param('queue'))))
+
   q.get('/:queue/workers', async (c) => c.json(await service.workerTab(c.req.param('conn')!, c.req.param('queue'))))
 
   q.get('/:queue/error-groups', async (c) =>
@@ -815,6 +817,7 @@ export function createApi(
     const { until } = await body<{ until?: number | null }>(c)
     return c.json(alerts.mute(c.req.param('conn'), c.req.param('id'), until ? Number(until) : null, by(c)))
   })
+  api.get('/c/:conn/run-times', async (c) => c.json(await service.runTimes(c.req.param('conn'))))
   api.get('/c/:conn/schedulers', async (c) => c.json(await service.allSchedulers(c.req.param('conn'))))
   api.get('/c/:conn/queue-names', async (c) => c.json(await service.listNames(c.req.param('conn'))))
   api.get('/c/:conn/settings/grouping', async (c) => {

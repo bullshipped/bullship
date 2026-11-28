@@ -22,6 +22,10 @@ settings and people stay with people who are signed in, and a token can't make o
   removing them revokes their tokens.
 - Admins see everyone's tokens and can make **service tokens**, which belong to the instance
   rather than to a person.
+- An operator token deletes only with **Can delete** on, which is off for new tokens. Without
+  it, removing jobs or schedulers and cleaning, draining or obliterating queues answer `403`, and
+  MCP doesn't offer `remove_jobs`. Tokens made before the option existed keep deleting, as they
+  always could.
 - Tokens expire after 30, 90 or 365 days, or never.
 
 Every change a token makes is in **Settings › Activity**, as "Ada via token “ci”".

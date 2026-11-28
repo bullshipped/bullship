@@ -4,6 +4,20 @@ Bullship's releases, newest first. Upgrading is described in the README under **
 
 ## Unreleased
 
+### MCP
+- `list_jobs` finds jobs by text in their data, such as an email address or order id, without
+  searching redacted fields. Agents found one job in 8 calls instead of about 90.
+- New tools: `get_run_times` (median, p95 and longest run time per job type), `change_job`
+  (priority or delay), and `remove_jobs`, which deletes failed jobs with one exact name or error
+  only when a second call confirms the count the first one gave. It is the only delete over MCP.
+
+### API tokens
+- An operator token deletes only with **Can delete** on, off for new tokens. Without it, removing
+  jobs or schedulers and cleaning, draining or obliterating queues answer `403`, over the API and
+  MCP, and MCP doesn't offer `remove_jobs`. Tokens made earlier keep deleting, as they could.
+- The server's instructions name each connection, so an agent's first call has it right.
+- `bench/mcp-eval` runs agents on on-call tasks against a seeded fleet and scores them.
+
 ### Settings
 - `BULLSHIP_HISTORY_INTERVAL` sets how often history reads each queue, from 15 s (the default) to
   60 s. Longer sends Redis fewer commands, for Redis billed per command such as Upstash

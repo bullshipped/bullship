@@ -123,6 +123,22 @@ export const LIMITS = {
   flowGroupRead: 2_000,
   /** Event streams asked about per XREAD when checking which queues changed. */
   changeBatch: 100,
+  /** Run times: newest completed jobs read for one queue, or per queue (and queues read) for a connection. */
+  runTimeScan: 1_000,
+  runTimeEach: 200,
+  runTimeQueues: 100,
+}
+
+/** How long each job name takes to run, from the newest completed jobs Redis keeps. */
+export interface RunTimesResponse {
+  /** Queues read, and queues on the connection (more than read when capped). */
+  queues: number
+  queuesTotal: number
+  /** Newest completed jobs read per queue, and jobs read in all. */
+  perQueue: number
+  jobs: number
+  /** Slowest first, by p95; durations in ms. */
+  groups: Array<{ queue: string; name: string; jobs: number; p50: number; p95: number; max: number }>
 }
 
 /**
@@ -1535,6 +1551,57 @@ export class QueueService {
     const out: Array<{ name: string; count: number }> = []
     for (let i = 0; i < row.length; i += 2) out.push({ name: String(row[i]), count: Number(row[i + 1]) })
     return out.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)).slice(0, 50)
+  }
+
+  /**
+   * Run times (processedOn to finishedOn) per queue and job name, from the newest completed jobs:
+   * LIMITS.runTimeScan of one queue, or LIMITS.runTimeEach of each of the first LIMITS.runTimeQueues
+   * queues. A heavy read: two pipelines of single commands, so Redis serves others between them.
+   */
+  async runTimes(connectionId: string, queue?: string): Promise<RunTimesResponse> {
+    const redis = await this.pool.get(connectionId)
+    const all = queue === undefined ? (await this.listNames(connectionId)).names : [queue]
+    const queues = all.slice(0, LIMITS.runTimeQueues)
+    const each = queue === undefined ? LIMITS.runTimeEach : LIMITS.runTimeScan
+    return this.heavy(connectionId, `runtimes|${each}|${queues.join('\u0000')}`, async () => {
+      const lists = redis.pipeline()
+      for (const q of queues) lists.zrevrange(`${this.queueKey(connectionId, q)}completed`, 0, each - 1)
+      const listed = (await lists.exec()) ?? []
+      throwIfLost(listed)
+      const fields = redis.pipeline()
+      const of: string[] = []
+      queues.forEach((q, i) => {
+        for (const id of (listed[i]?.[1] as string[] | null) ?? []) {
+          fields.hmget(this.queueKey(connectionId, q) + id, 'name', 'processedOn', 'finishedOn')
+          of.push(q)
+        }
+      })
+      const rows = of.length ? ((await fields.exec()) ?? []) : []
+      throwIfLost(rows)
+      const groups = new Map<string, { queue: string; name: string; runs: number[] }>()
+      rows.forEach(([, value], i) => {
+        const [name, started, finished] = (value as Array<string | null>) ?? []
+        const run = Number(finished) - Number(started)
+        if (!name || !started || !finished || !(run >= 0)) return
+        const key = `${of[i]}\u0000${name}`
+        const g = groups.get(key) ?? { queue: of[i]!, name, runs: [] }
+        g.runs.push(run)
+        groups.set(key, g)
+      })
+      const at = (runs: number[], p: number) => runs[Math.min(runs.length - 1, Math.floor(p * runs.length))]!
+      return {
+        queues: queues.length,
+        queuesTotal: all.length,
+        perQueue: each,
+        jobs: of.length,
+        groups: [...groups.values()]
+          .map(({ queue, name, runs }) => {
+            runs.sort((a, b) => a - b)
+            return { queue, name, jobs: runs.length, p50: at(runs, 0.5), p95: at(runs, 0.95), max: runs.at(-1)! }
+          })
+          .sort((a, b) => b.p95 - a.p95),
+      }
+    })
   }
 
   /** Ids of up to LIMITS.maxBulk jobs in a tab that match a filter, for bulk actions on a filtered view. */

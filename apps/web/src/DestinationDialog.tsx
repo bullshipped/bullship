@@ -348,7 +348,7 @@ function Preview({ kind, channel }: { kind: Kind; channel: string }) {
       <PreviewCard head={`How alerts look in ${channel.trim() || 'Slack'}`} aside="fired · resolved">
         <div className="dl-slack">
           <span className="dl-slack-av">
-            <Logo size={18} />
+            <Logo size={18} boxed />
           </span>
           <div>
             <div className="dl-slack-who">

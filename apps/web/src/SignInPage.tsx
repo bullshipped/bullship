@@ -68,7 +68,7 @@ export function SignInPage({
       >
         <div className="signin-head">
           <span className="signin-mark">
-            <Logo size={36} />
+            <Logo size={36} boxed />
           </span>
           <h1>{setup ? 'Welcome to Bullship' : 'Sign in to Bullship'}</h1>
           <p className="signin-lede">
@@ -180,7 +180,7 @@ function Screen({
       <form className="signin-form" noValidate onSubmit={(e) => (e.preventDefault(), onSubmit?.(e))}>
         <div className="signin-head">
           <span className="signin-mark">
-            <Logo size={36} />
+            <Logo size={36} boxed />
           </span>
           <h1>{title}</h1>
           <p className="signin-lede">{lede}</p>

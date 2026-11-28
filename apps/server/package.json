@@ -4,6 +4,13 @@
   "description": "A memory-bounded dashboard for BullMQ",
   "type": "module",
   "license": "Apache-2.0",
+  "homepage": "https://github.com/bullshipped/bullship#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bullshipped/bullship.git",
+    "directory": "apps/server"
+  },
+  "bugs": "https://github.com/bullshipped/bullship/issues",
   "engines": {
     "node": ">=24"
   },

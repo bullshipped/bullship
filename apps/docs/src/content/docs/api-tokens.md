@@ -38,6 +38,22 @@ curl -H "Authorization: Bearer bsk_nope" https://bullship.example.com/api/connec
 # {"error":"This API token is wrong, expired or revoked"}
 ```
 
+## A token from the environment
+
+A script or an AI agent that sets Bullship up can have a token from the first start, before
+anyone signs in. Set `BULLSHIP_API_TOKEN` to `bsk_` and 32 to 96 random letters or digits, and
+`BULLSHIP_API_TOKEN_ROLE` to `viewer` (the default) or `operator`:
+
+```sh
+docker run -p 3200:3200 -v bullship-data:/data -e REDIS_URL=redis://your-redis:6379 \
+  -e BULLSHIP_API_TOKEN=bsk_$(openssl rand -hex 24) -e BULLSHIP_API_TOKEN_ROLE=operator \
+  ghcr.io/bullshipped/bullship
+```
+
+It is a service token that lives only in the environment: it isn't listed in **Settings › API
+tokens**, it can't delete, and its changes show in **Settings › Activity** as
+"Token “BULLSHIP_API_TOKEN”". To revoke it, change or remove it and restart Bullship.
+
 ## Examples
 
 Read the queue list of the connection `production` as JSON, with a viewer token:

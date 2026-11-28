@@ -107,6 +107,8 @@ All settings are environment variables:
 | `BULLSHIP_HISTORY_INTERVAL` | `15` | Seconds between history readings of each busy queue, 15 to 60. Longer sends Redis fewer commands, for Redis billed per command such as Upstash pay-as-you-go; wait and run times then come from fewer sampled jobs |
 | `BULLSHIP_LOG` | | `requests` prints one line per request |
 | `BULLSHIP_METRICS_TOKEN` | | The bearer token Prometheus sends to `/api/metrics` (see [Prometheus](#prometheus)) |
+| `BULLSHIP_API_TOKEN` | | An API token from the environment, `bsk_` and 32 to 96 letters or digits, for the API and MCP before anyone signs in (see [API tokens and MCP](#api-tokens-and-mcp)) |
+| `BULLSHIP_API_TOKEN_ROLE` | `viewer` | `viewer` or `operator`: the role of `BULLSHIP_API_TOKEN` |
 | `PORT` | `3200` | |
 | `HOST` | `0.0.0.0` | |
 
@@ -312,6 +314,12 @@ cleaning, draining or obliterating queues answer `403`, over the API and MCP. To
 option existed keep deleting, as they always could. Tokens
 expire after 30, 90 or 365 days, or never; Bullship stores only a SHA-256 hash of each, in
 `auth.db`, and every change a token makes is in Settings › Activity as "Ada via token “ci”".
+
+To have a token before anyone signs in, such as for a script or an agent that sets Bullship up,
+set `BULLSHIP_API_TOKEN` to `bsk_` and 32 to 96 random letters or digits
+(`bsk_$(openssl rand -hex 24)`), and `BULLSHIP_API_TOKEN_ROLE` to `viewer` (the default) or
+`operator`. It is a service token that lives only in the environment: it isn't listed in
+Settings and can't delete. Change it or remove it and restart to revoke it.
 
 The same tokens connect MCP clients (Claude, Cursor, Codex) to `/api/mcp`, over Streamable HTTP:
 

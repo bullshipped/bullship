@@ -17,6 +17,11 @@ Bullship's releases, newest first. Upgrading is described in the README under **
   MCP, and MCP doesn't offer `remove_jobs`. Tokens made earlier keep deleting, as they could.
 - The server's instructions name each connection, so an agent's first call has it right.
 - `bench/mcp-eval` runs agents on on-call tasks against a seeded fleet and scores them.
+- `BULLSHIP_API_TOKEN` and `BULLSHIP_API_TOKEN_ROLE` set an API token in the environment, a viewer
+  or an operator that can't delete, so a script or an AI agent can use the API and MCP from the
+  first start, before anyone signs in.
+- Without a token, `/api` answers `401` with `WWW-Authenticate: Bearer` and says how to send one.
+  `/.well-known/*`, `/llms.txt` and `/llms-full.txt` answer a JSON `404` instead of the app's page.
 
 ### Settings
 - `BULLSHIP_HISTORY_INTERVAL` sets how often history reads each queue, from 15 s (the default) to

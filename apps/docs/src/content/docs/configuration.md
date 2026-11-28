@@ -37,6 +37,8 @@ See [Connections](/docs/connections/) for examples.
 | `BULLSHIP_ALLOWED_HOSTS` | | Host names people open Bullship at besides `BULLSHIP_URL`'s, comma-separated; `*` allows any (see [Security](/docs/security/#host-names)) |
 | `BULLSHIP_TRUSTED_PROXIES` | | Addresses or CIDRs of your reverse proxies, comma-separated, so sign-in rate limits count the client address they forward |
 | `BULLSHIP_METRICS_TOKEN` | | The bearer token Prometheus sends to [`/api/metrics`](/docs/prometheus/) |
+| `BULLSHIP_API_TOKEN` | | An [API token](/docs/api-tokens/#a-token-from-the-environment) from the environment, `bsk_` and 32 to 96 letters or digits, for the API and MCP before anyone signs in |
+| `BULLSHIP_API_TOKEN_ROLE` | `viewer` | `viewer` or `operator`: the role of `BULLSHIP_API_TOKEN` |
 
 ## Email
 

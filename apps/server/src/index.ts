@@ -52,6 +52,7 @@ const auth = await startup(`opening ${join(config.dataDir, 'auth.db')}`, () =>
     url: config.url,
     trustedProxies: config.trustedProxies,
     mail,
+    apiToken: config.apiToken,
   })
 )
 
@@ -136,6 +137,11 @@ app.route(
   })
 )
 
+// The app's page answers every other path, so without these, clients probing for OAuth metadata
+// (/.well-known/oauth-protected-resource) or llms.txt would get HTML with a 200 and misread it.
+for (const path of ['/.well-known/*', '/llms.txt', '/llms-full.txt'])
+  app.get(path, (c) => c.json({ error: 'Not found' }, 404))
+
 if (uiRoot) {
   const cacheControl = (path: string, c: Context) =>
     c.header('cache-control', path.includes('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache')
@@ -158,6 +164,12 @@ const server = serve({ fetch: app.fetch, port: config.port, hostname: config.hos
   else if (!auth.enabled)
     console.log('  sign-in is off (BULLSHIP_AUTH=false): everyone who can open Bullship is an admin')
   else if (auth.setup()) console.log('  no accounts yet: the first person to open Bullship creates the admin account')
+  if (config.apiToken)
+    console.log(
+      auth.enabled
+        ? `  BULLSHIP_API_TOKEN is ${config.apiToken.role === 'viewer' ? 'a viewer' : 'an operator'} token for the API and MCP`
+        : '  BULLSHIP_API_TOKEN is not needed with sign-in off, and is ignored'
+    )
   if (mail && !auth.reset && auth.enabled)
     console.log('  password reset by email is off: set BULLSHIP_URL so reset links point at this server')
 })

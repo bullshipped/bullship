@@ -7,7 +7,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { BetterAuthOptions } from 'better-auth'
 import type { Context, MiddlewareHandler } from 'hono'
-import { atLeast, ROLES, type MeResponse, type Role } from '@bullship/shared'
+import { atLeast, ROLES, type MeResponse, type Role, type TokenRole } from '@bullship/shared'
 import { BoundedCache } from './cache.ts'
 import type { Mailer } from './mail.ts'
 import { TokenStore } from './tokens.ts'
@@ -76,6 +76,8 @@ export async function createAuth(opts: {
   trustedProxies?: string[]
   /** Sends password reset links. They point at `url`, so both are needed. */
   mail?: Mailer
+  /** BULLSHIP_API_TOKEN: a service token from the environment. Unused with sign-in off. */
+  apiToken?: { token: string; role: TokenRole }
 }): Promise<Auth> {
   if (!opts.enabled) {
     return {
@@ -181,7 +183,7 @@ export async function createAuth(opts: {
   } satisfies BetterAuthOptions
   await (await getMigrations(options)).runMigrations()
   const auth = betterAuth(options)
-  const tokens = new TokenStore(db)
+  const tokens = new TokenStore(db, opts.apiToken)
   // When each person last used Bullship. Better Auth touches a session only when it refreshes it,
   // once a day, so session times say when someone signed in, not when they were last here.
   db.exec('CREATE TABLE IF NOT EXISTS bullship_seen (userId TEXT PRIMARY KEY, at INTEGER NOT NULL)')
@@ -356,10 +358,19 @@ function withClientIp(request: Request, ip: string | undefined, behindProxies: b
 export function requireRole(auth: Auth): MiddlewareHandler<AuthEnv> {
   return async (c, next) => {
     const user = await auth.user(c.req.raw.headers)
-    if (!user)
+    if (!user) {
+      // Tells an MCP client or script how to authenticate: with a bearer token, not OAuth.
+      c.header('WWW-Authenticate', 'Bearer realm="bullship"')
       return c.req.header('authorization')
         ? c.json({ error: 'This API token is wrong, expired or revoked' }, 401)
-        : c.json({ error: 'Sign in to use Bullship' }, 401)
+        : c.json(
+            {
+              error:
+                'Sign in to use Bullship, or send an API token as Authorization: Bearer bsk_… (make one in Settings › API tokens, or set BULLSHIP_API_TOKEN)',
+            },
+            401
+          )
+    }
     const min = minimumRole(c.req.method, c.req.path)
     if (!atLeast(user.role, min))
       return c.json({ error: `This needs the ${min} role; you are ${article(user.role)} ${user.role}.` }, 403)

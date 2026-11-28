@@ -2,7 +2,8 @@
 // to the accounts. Only a SHA-256 of each token is stored, so a copy of the data directory holds
 // no working token. A personal token acts as its owner, never above the owner's current role, and
 // stops working when the owner is removed or banned. A service token belongs to the instance.
-import { createHash, randomBytes, randomUUID } from 'node:crypto'
+// BULLSHIP_API_TOKEN adds one service token from the environment, which lives only there.
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import {
   ROLES,
@@ -44,11 +45,17 @@ interface Row {
   canDelete: number
 }
 
+/** The id and name BULLSHIP_API_TOKEN acts under, in the activity log among others. */
+export const ENV_TOKEN = { id: 'env', name: 'BULLSHIP_API_TOKEN' } as const
+
 export class TokenStore {
   private readonly db: DatabaseSync
+  private readonly envToken?: { hash: Buffer; role: TokenRole }
 
-  constructor(db: DatabaseSync) {
+  /** `envToken` is BULLSHIP_API_TOKEN: a service token that isn't stored, so it can't be listed or revoked here. */
+  constructor(db: DatabaseSync, envToken?: { token: string; role: TokenRole }) {
     this.db = db
+    if (envToken) this.envToken = { hash: digest(envToken.token), role: envToken.role }
     db.exec(`
       CREATE TABLE IF NOT EXISTS bullship_token (
         id TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, start TEXT NOT NULL, name TEXT NOT NULL,
@@ -144,6 +151,15 @@ export class TokenStore {
   /** Who the token acts as, or null when it is unknown, expired, or its owner is gone or banned. */
   verify(token: string): TokenCaller | null {
     if (!token.startsWith('bsk_') || token.length > 100) return null
+    if (this.envToken && timingSafeEqual(digest(token), this.envToken.hash))
+      return {
+        id: `token:${ENV_TOKEN.id}`,
+        name: `Token “${ENV_TOKEN.name}”`,
+        email: '',
+        role: this.envToken.role,
+        // Like a new token, it can't delete: deleting needs a token made in the app with Can delete.
+        token: { ...ENV_TOKEN, canDelete: false },
+      }
     const r = this.db
       .prepare('SELECT id, name, role, userId, expiresAt, lastUsedAt, canDelete FROM bullship_token WHERE hash = ?')
       .get(hash(token)) as
@@ -203,4 +219,5 @@ export class TokenStore {
 const SELECT = `SELECT t.id, t.name, t.role, t.userId, t.createdBy, t.createdAt, t.expiresAt, t.lastUsedAt, t.start, t.canDelete,
   coalesce(nullif(u.name, ''), u.email) AS ownerName FROM bullship_token t LEFT JOIN user u ON u.id = t.userId`
 
-const hash = (token: string) => createHash('sha256').update(token).digest('hex')
+const digest = (token: string) => createHash('sha256').update(token).digest()
+const hash = (token: string) => digest(token).toString('hex')

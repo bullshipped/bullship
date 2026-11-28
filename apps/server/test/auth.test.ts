@@ -369,6 +369,62 @@ test('API tokens act as their owner, never above the owner’s role, and stop wh
   assert.equal((await bearer(again, '/connections')).status, 401)
 })
 
+test('BULLSHIP_API_TOKEN works from the first start, before any account, and only as its own role', async () => {
+  assert.throws(() => loadConfig({ BULLSHIP_API_TOKEN: ['bsk', 'short'].join('_') }), /BULLSHIP_API_TOKEN must be/)
+  assert.throws(() => loadConfig({ BULLSHIP_API_TOKEN: 'a'.repeat(48) }), /BULLSHIP_API_TOKEN must be/)
+  const role = { BULLSHIP_API_TOKEN_ROLE: ['oper', 'ator'].join('') }
+  assert.throws(() => loadConfig(role), /without BULLSHIP_API_TOKEN/)
+  const token = `bsk_${'0123456789abcdef'.repeat(3)}`
+  assert.throws(() => loadConfig({ BULLSHIP_API_TOKEN: token, BULLSHIP_API_TOKEN_ROLE: 'admin' }), /viewer or operator/)
+  assert.deepEqual(loadConfig({ BULLSHIP_API_TOKEN: token }).apiToken, { token, role: 'viewer' })
+
+  const freshDir = mkdtempSync(join(tmpdir(), 'bullship-envtoken-'))
+  after(() => rmSync(freshDir, { recursive: true, force: true }))
+  const fresh = await createAuth({ enabled: true, dataDir: freshDir, apiToken: { token, role: 'operator' } })
+  assert.equal(fresh.setup(), true, 'nobody has signed up yet')
+  const api = new Hono()
+  api.route(
+    '/api',
+    createApi(
+      pool,
+      service,
+      new ConnectionStore([], pool, { dataDir: freshDir, editable: true }),
+      fresh,
+      alerts,
+      new ConnectionMonitor(pool, service)
+    )
+  )
+  const send = (path: string, auth: string | undefined, body?: unknown) =>
+    api.request(`${base}/api${path}`, {
+      method: body ? 'POST' : 'GET',
+      headers: { ...(auth && { authorization: auth }), 'content-type': 'application/json' },
+      body: body ? JSON.stringify(body) : undefined,
+    })
+
+  // An operator: past the role check for queue writes, but not admin routes or making tokens.
+  assert.equal((await send('/c/none/queues/q/pause', `Bearer ${token}`, {})).status, 404)
+  assert.equal((await send('/connections', `Bearer ${token}`, { name: 'x', url: 'redis://127.0.0.1:1' })).status, 403)
+  assert.equal((await send('/tokens', `Bearer ${token}`, { name: 'more', role: 'viewer', days: 30 })).status, 403)
+  const tools = (await (
+    await send('/mcp', `Bearer ${token}`, { jsonrpc: '2.0', id: 1, method: 'tools/list' })
+  ).json()) as any
+  assert.ok(tools.result.tools.some((t: any) => t.name === 'pause_queue'))
+  // It can't delete, like a new token without Can delete.
+  assert.ok(!tools.result.tools.some((t: any) => t.name === 'remove_jobs'))
+  assert.equal((await send('/c/none/queues/q/bulk/drain', `Bearer ${token}`, { confirm: 'q' })).status, 403)
+  // One character off is refused, and no token tells the client to send one.
+  assert.equal((await send('/connections', `Bearer ${token.slice(0, -1)}x`)).status, 401)
+  const none = await send('/mcp', undefined, { jsonrpc: '2.0', id: 1, method: 'tools/list' })
+  assert.equal(none.status, 401)
+  assert.equal(none.headers.get('www-authenticate'), 'Bearer realm="bullship"')
+  assert.match(((await none.json()) as any).error, /Authorization: Bearer bsk_/)
+  // The auth with no BULLSHIP_API_TOKEN doesn't know it.
+  assert.equal(
+    (await app.request(`${base}/api/connections`, { headers: { authorization: `Bearer ${token}` } })).status,
+    401
+  )
+})
+
 test('a scraper reads /metrics with BULLSHIP_METRICS_TOKEN; without it or a session it gets 401', async () => {
   const scraped = new Hono()
   scraped.route(

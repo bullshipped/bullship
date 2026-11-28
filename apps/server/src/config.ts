@@ -1,6 +1,6 @@
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { parseGrouping, type GroupingSettings } from '@bullship/shared'
+import { parseGrouping, TOKEN_ROLES, type GroupingSettings, type TokenRole } from '@bullship/shared'
 
 export interface ConnectionConfig {
   id: string
@@ -49,6 +49,12 @@ export interface Config {
   logRequests: boolean
   /** The bearer token a Prometheus scraper sends to /api/metrics. */
   metricsToken?: string
+  /**
+   * BULLSHIP_API_TOKEN and BULLSHIP_API_TOKEN_ROLE: an API token set in the environment, so a script or
+   * an agent that writes the deployment can call the API and MCP from the first start, before anyone
+   * signs in to make one.
+   */
+  apiToken?: { token: string; role: TokenRole }
   /** BULLSHIP_HISTORY_DAYS: how long metrics history is kept, 1 to 90 days; 0 turns it off. */
   historyDays: number
   /** BULLSHIP_HISTORY_INTERVAL: seconds between history readings, 15 to 60 (default 15). */
@@ -111,6 +117,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     smtpUrl: env.BULLSHIP_SMTP_URL || undefined,
     smtpFrom: env.BULLSHIP_SMTP_FROM || undefined,
     metricsToken: env.BULLSHIP_METRICS_TOKEN || undefined,
+    apiToken: apiToken(env.BULLSHIP_API_TOKEN, env.BULLSHIP_API_TOKEN_ROLE),
     historyDays: historyDays(env.BULLSHIP_HISTORY_DAYS),
     historyIntervalSec: historyInterval(env.BULLSHIP_HISTORY_INTERVAL),
   }
@@ -121,6 +128,22 @@ const csv = (value: string | undefined) =>
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean)
+
+function apiToken(token: string | undefined, role: string | undefined): Config['apiToken'] {
+  if (!token) {
+    if (role) throw new Error('BULLSHIP_API_TOKEN_ROLE is set without BULLSHIP_API_TOKEN')
+    return undefined
+  }
+  // The same shape as the tokens Bullship makes, and long enough that it can't be guessed.
+  if (!/^bsk_[A-Za-z0-9_-]{32,96}$/.test(token))
+    throw new Error(
+      'BULLSHIP_API_TOKEN must be bsk_ and 32 to 96 letters, digits, - or _, such as bsk_$(openssl rand -hex 24)'
+    )
+  const r = role || 'viewer'
+  if (!(TOKEN_ROLES as readonly string[]).includes(r))
+    throw new Error('BULLSHIP_API_TOKEN_ROLE is viewer or operator, as for any API token')
+  return { token, role: r as TokenRole }
+}
 
 function historyDays(value: string | undefined): number {
   if (value === undefined || value === '') return 30

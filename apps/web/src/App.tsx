@@ -21,9 +21,9 @@ import { useDenied, UserMenu } from './auth.tsx'
 import { CommandPalette } from './CommandPalette.tsx'
 import { AddConnectionForm } from './ConnectionDialogs.tsx'
 import { ConnectionsPage } from './ConnectionsPage.tsx'
-import { verdictOf } from '@bullship/shared'
+import { sortQueues, verdictOf } from '@bullship/shared'
 import { Dot, openPalette, ServerBanner } from './components.tsx'
-import { HomePage, homePaths } from './HomePage.tsx'
+import { fleetSize, HomePage, homePaths, localPath } from './HomePage.tsx'
 import { JobPage } from './JobPage.tsx'
 import { QueuePage } from './QueuePage.tsx'
 import { AlertsPage, alertsPath } from './AlertsPage.tsx'
@@ -201,8 +201,22 @@ function Sidebar({
   editable: boolean
 }) {
   const base = conn ? `/c/${enc(conn)}/queues?list=flat&sort=health&dir=asc` : null
-  // Up to 20 queues, worst first: all of them when that is every queue. The server caches the list.
-  const { data, status: listStatus } = usePolled<QueueListResponse>(base && `${base}&pageSize=${SIDEBAR_ALL}`, 10_000)
+  // Up to 20 queues, worst first: all of them when that is every queue. A fleet known to be that
+  // small polls the home page's list of every queue instead and sorts it here, so on the home
+  // page both share one request.
+  const [, noteFleet] = useState(0)
+  const fleet = conn ? fleetSize.get(conn) : undefined
+  const small = fleet !== undefined && fleet <= SIDEBAR_ALL
+  const { data: polled, status: listStatus } = usePolled<QueueListResponse>(
+    conn ? (small ? localPath(conn) : `${base}&pageSize=${SIDEBAR_ALL}`) : null,
+    10_000
+  )
+  const data = polled && small ? { ...polled, queues: sortQueues(polled.queues, 'health', 'asc') } : polled
+  useEffect(() => {
+    if (!conn || polled === undefined || fleetSize.get(conn) === polled.total) return
+    fleetSize.set(conn, polled.total)
+    noteFleet((n) => n + 1)
+  }, [conn, polled])
   const { data: alerts } = usePolled<{ firing: number }>(conn ? `/c/${enc(conn)}/alerts?summary=1` : null, 15_000)
   const many = !!data && data.total > SIDEBAR_ALL
   // Once the sidebar has its queues, warm the pages it links to, so they open with their data.

@@ -33,15 +33,16 @@ const enc = encodeURIComponent
 const PAGE_SIZE = 50
 // Each connection's queue count, kept across visits, so Queues opens straight on the request it
 // used last time (and finds that answer cached) instead of starting on the server-side list.
-const fleetSize = new Map<string, number>()
-const localPath = (conn: string) => `/c/${enc(conn)}/queues?pageSize=${PAGE_SIZE}&list=flat`
+export const fleetSize = new Map<string, number>()
+/** Every queue of a fleet that fits on one page; the sidebar polls it too then, sharing the request. */
+export const localPath = (conn: string) => `/c/${enc(conn)}/queues?pageSize=${PAGE_SIZE}&list=flat`
 const attentionPath = (conn: string) =>
   `/c/${enc(conn)}/queues?filter=attention&sort=health&dir=asc&pageSize=${ATTENTION_ROWS}`
 
 /** What Queues opens with, for the sidebar to preload; `total` is the connection's queue count. */
 export function homePaths(conn: string, total: number): string[] {
   if (!fleetSize.has(conn)) fleetSize.set(conn, total)
-  return fleetSize.get(conn)! <= PAGE_SIZE ? [localPath(conn), attentionPath(conn)] : [attentionPath(conn)]
+  return fleetSize.get(conn)! <= PAGE_SIZE ? [localPath(conn)] : [attentionPath(conn)]
 }
 /** Direction a column sorts in on its first click: names A to Z, health worst first, counts largest first. */
 const FIRST_DIR: Record<QueueSort, SortDir> = {
@@ -138,8 +139,10 @@ export function HomePage({
   )
   const groups = liveGroups && (stable as QueueGroup[])
   const rows = stable.flatMap((g) => g.rows)
-  // The attention bar sits above everything else, so the page waits for it too.
-  const { data: attention } = usePolled<QueueListResponse>(attentionPath(conn), 5_000)
+  // The attention bar sits above everything else, so the page waits for it too. A fleet on one
+  // page already holds every queue, so its bar is read from that list instead of a request of its own.
+  const { data: polledAttention } = usePolled<QueueListResponse>(local ? null : attentionPath(conn), 5_000)
+  const attention = local ? data && attentionOf(data) : polledAttention
   const hold = useHold((!!data && !!attention) || !!error)
 
   const tableRef = useRef<HTMLDivElement>(null)
@@ -454,6 +457,12 @@ function filterLocally(data: QueueListResponse, show: QueueFilter, search: strin
 
 const ATTENTION_KEY = 'bullship-attention-open'
 const ATTENTION_ROWS = 10
+
+/** What attentionPath answers, worked out from a list that holds every queue. */
+function attentionOf(data: QueueListResponse): QueueListResponse {
+  const all = filterLocally({ ...data, queues: sortQueues(data.queues, 'health', 'asc') }, 'attention', '')
+  return { ...all, queues: all.queues.slice(0, ATTENTION_ROWS), pageSize: ATTENTION_ROWS }
+}
 
 /**
  * Queues that are failing, stalled or degraded, worst first. Collapsed it is one line; open,

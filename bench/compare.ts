@@ -397,16 +397,21 @@ function bullshipServer(auth: boolean): Server {
     },
     poll() {
       // The home page's list and attention bar, and the sidebar's list, plus its attention list
-      // when the fleet has more than its 20 rows (apps/web/src/HomePage.tsx and App.tsx).
+      // when the fleet has more than its 20 rows (apps/web/src/HomePage.tsx and App.tsx). A fleet
+      // on one page is one list of every queue: the attention bar is worked out from it, and up to
+      // 20 queues the sidebar shares it too.
       const c = `${this.base}/c/default/queues`
-      const many = QUEUES + 1 > 50
-      return [
-        many
-          ? `${c}?page=1&pageSize=50&sort=health&dir=asc&filter=all&search=&list=auto&flip=`
-          : `${c}?pageSize=50&list=flat`,
-        `${c}?filter=attention&sort=health&dir=asc&pageSize=10`,
+      const all = `${c}?pageSize=50&list=flat`
+      const sidebar = [
         `${c}?list=flat&sort=health&dir=asc&pageSize=20`,
-        ...(QUEUES + 1 > 20 ? [`${c}?list=flat&sort=health&dir=asc&filter=attention&pageSize=6`] : []),
+        `${c}?list=flat&sort=health&dir=asc&filter=attention&pageSize=6`,
+      ]
+      if (QUEUES + 1 <= 20) return [all]
+      if (QUEUES + 1 <= 50) return [all, ...sidebar]
+      return [
+        `${c}?page=1&pageSize=50&sort=health&dir=asc&filter=all&search=&list=auto&flip=`,
+        `${c}?filter=attention&sort=health&dir=asc&pageSize=10`,
+        ...sidebar,
       ]
     },
     jobsPage() {

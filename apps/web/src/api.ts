@@ -118,11 +118,19 @@ export const post = <T = unknown>(path: string) => api<T>(path, { method: 'POST'
 // The last answer for each recently used path, so a tab or page opened again shows its data at
 // once instead of a skeleton while it refetches. Small and bounded: oldest paths drop first.
 const lastData = new Map<string, unknown>()
+// When each path's answer arrived, so two views polling one path, such as the home page's list and
+// the sidebar's, share one request: a poll takes an answer younger than half its interval.
+const fetchedAt = new Map<string, number>()
 const LAST_DATA_MAX = 40
 function remember(path: string, value: unknown) {
   lastData.delete(path)
   lastData.set(path, value)
-  if (lastData.size > LAST_DATA_MAX) lastData.delete(lastData.keys().next().value!)
+  fetchedAt.set(path, Date.now())
+  if (lastData.size > LAST_DATA_MAX) {
+    const oldest = lastData.keys().next().value!
+    lastData.delete(oldest)
+    fetchedAt.delete(oldest)
+  }
 }
 
 /** Fetches `path` into the cache above, so a page opened later starts with data; a failure is left for the page to show. */
@@ -155,6 +163,8 @@ export function usePolled<T>(path: string | null, intervalMs = 0) {
   const [tick, setTick] = useState(0)
   const pathRef = useRef(path)
   pathRef.current = path
+  // reload() asks for a fresh answer, even when another view fetched this path a moment ago.
+  const forced = useRef(false)
 
   useEffect(() => {
     if (!path) return
@@ -166,7 +176,16 @@ export function usePolled<T>(path: string | null, intervalMs = 0) {
 
     const load = async () => {
       clearTimeout(timer)
-      if (document.visibilityState === 'visible') {
+      const at = fetchedAt.get(path)
+      const reuse = !forced.current && intervalMs > 0 && at !== undefined && Date.now() - at < intervalMs / 2
+      forced.current = false
+      if (reuse) {
+        setData(lastData.get(path) as T)
+        setDataPath(path)
+        setError(undefined)
+        setStatus(undefined)
+        setUpdatedAt(at)
+      } else if (document.visibilityState === 'visible') {
         inFlight = true
         try {
           // A request that never settles, such as one cut off by the laptop sleeping, would stop the polling.
@@ -209,7 +228,17 @@ export function usePolled<T>(path: string | null, intervalMs = 0) {
     }
   }, [path, intervalMs, tick])
 
-  return { data, dataPath, error, status, updatedAt, reload: () => setTick((t) => t + 1) }
+  return {
+    data,
+    dataPath,
+    error,
+    status,
+    updatedAt,
+    reload: () => {
+      forced.current = true
+      setTick((t) => t + 1)
+    },
+  }
 }
 
 /**

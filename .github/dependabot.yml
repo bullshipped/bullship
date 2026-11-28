@@ -1,0 +1,32 @@
+# Weekly update pull requests. Minor and patch updates of one ecosystem come as one grouped pull
+# request so the queue stays short; major updates come one per dependency, since they can break.
+# Security updates (from Dependabot alerts) are separate and arrive as soon as an advisory lands.
+version: 2
+updates:
+  # The pnpm workspace: every package.json and pnpm-lock.yaml from the root.
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 10
+    groups:
+      npm-minor-and-patch:
+        update-types: [minor, patch]
+
+  # Actions in .github/workflows, pinned to commit SHAs; Dependabot updates the SHA and the comment.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      actions:
+        update-types: [minor, patch]
+
+  # The node base image in the Dockerfile.
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday

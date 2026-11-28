@@ -2,7 +2,23 @@
 
 A release is a version in `apps/server/package.json`, a CHANGELOG entry, a git tag, the
 `bullship` package on npm and an image on GHCR. Pushing the tag publishes both from GitHub
-Actions; npm and the demo wait for a reviewer of the `release` environment.
+Actions; npm, the MCP Registry and the demo wait for a reviewer of the `release` environment.
+
+The short way, from an up-to-date, clean main, once the CHANGELOG's **Unreleased** section says
+what the release changes:
+
+```sh
+pnpm release 0.1.3 --dry-run   # checks everything, shows the changes, changes nothing
+pnpm release 0.1.3
+```
+
+It does steps 1 and 4: moves the Unreleased entries under `0.1.3 (<today>)`, sets the version in
+`apps/server/package.json`, commits "Release 0.1.3", tags `v0.1.3` and pushes the commit and the
+tag together. It refuses to run off main, with uncommitted changes, when main differs from
+origin/main, when the tag exists, when the version isn't newer, or when Unreleased is empty. The
+tag's CI run covers steps 2 and 3 (`pnpm check` with Redis, and installing the packed package),
+and nothing publishes unless it passes. Then approve the jobs under the run's **Review
+deployments** (steps 5 to 8). The steps in full:
 
 1. Move the CHANGELOG's **Unreleased** entries under the new version, and set `version` in
    `apps/server/package.json`.

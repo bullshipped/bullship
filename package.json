@@ -18,7 +18,8 @@
     "test": "pnpm --filter bullship test",
     "seed": "pnpm --filter @bullship/bench seed",
     "bench": "pnpm --filter @bullship/bench bench",
-    "workload": "pnpm --filter @bullship/bench workload"
+    "workload": "pnpm --filter @bullship/bench workload",
+    "release": "node release.ts"
   },
   "devDependencies": {
     "oxfmt": "^0.80.0",

@@ -4,7 +4,10 @@
  */
 * { box-sizing: border-box; }
 html, body { margin: 0; }
-body { background: var(--bg); color: var(--fg); font: var(--text-md)/20px var(--sans); letter-spacing: -0.006em; -webkit-font-smoothing: antialiased; }
+/* Room for the scrollbar on every page, so going between a short page and a long one never moves the layout sideways. */
+html { scrollbar-gutter: stable; }
+/* Tabular digits everywhere, so a number that changes, such as a count or a clock, keeps its width. Controls set their own font, so they repeat it. */
+body { background: var(--bg); color: var(--fg); font: var(--text-md)/20px var(--sans); letter-spacing: -0.006em; -webkit-font-smoothing: antialiased; font-variant-numeric: tabular-nums; }
 a { color: var(--blue); text-decoration: none; }
 a:hover { text-decoration: underline; }
 a.plain { color: inherit; }
@@ -127,7 +130,7 @@ button.search kbd { margin-left: auto; }
 .subtitle .status { font-size: inherit; }
 
 /* Buttons: 28px, primary is inverted, danger is solid red (confirm dialogs only) */
-button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: var(--control-h); padding: 0 10px; border: 0; border-radius: var(--radius); background: var(--panel); box-shadow: 0 0 0 1px var(--border); color: var(--fg); font: 500 var(--text-md)/1 var(--sans); letter-spacing: -0.006em; cursor: pointer; white-space: nowrap; }
+button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: var(--control-h); padding: 0 10px; border: 0; border-radius: var(--radius); background: var(--panel); box-shadow: 0 0 0 1px var(--border); color: var(--fg); font: 500 var(--text-md)/1 var(--sans); letter-spacing: -0.006em; cursor: pointer; white-space: nowrap; font-variant-numeric: tabular-nums; }
 button:hover:not(:disabled) { background: var(--hover); }
 button:disabled { opacity: 0.5; cursor: not-allowed; }
 button.primary { background: var(--fg); color: var(--bg); box-shadow: none; }
@@ -142,7 +145,7 @@ button.primary:active:not(:disabled), button.danger:active:not(:disabled) { opac
 button.sm { height: 24px; padding: 0 8px; font-size: var(--text-sm); }
 a.btn { display: inline-flex; align-items: center; gap: 6px; height: var(--control-h); padding: 0 10px; border-radius: var(--radius); box-shadow: 0 0 0 1px var(--border); color: var(--fg); font-weight: 500; white-space: nowrap; }
 a.btn:hover { background: var(--hover); text-decoration: none; }
-input, select { height: var(--control-h); padding: 0 10px; border: 0; border-radius: var(--radius); background: var(--panel); box-shadow: 0 0 0 1px var(--border); color: var(--fg); font: var(--text-md) var(--sans); }
+input, select { height: var(--control-h); padding: 0 10px; border: 0; border-radius: var(--radius); background: var(--panel); box-shadow: 0 0 0 1px var(--border); color: var(--fg); font: var(--text-md) var(--sans); font-variant-numeric: tabular-nums; }
 .search-input { display: inline-flex; align-items: center; gap: 6px; height: var(--toolbar-h); width: 260px; padding: 0 10px; border-radius: var(--radius); background: var(--panel); box-shadow: 0 0 0 1px var(--border); color: var(--muted); }
 .search-input input { flex: 1; min-width: 0; height: 100%; padding: 0; box-shadow: none; background: transparent; }
 /* Disabled actions stay visible with the reason under them. */

@@ -899,6 +899,9 @@ button.st-drain { box-shadow: 0 0 0 1px var(--border); }
 .gs-chips button[aria-pressed='true'], .gs-chips button[aria-pressed='true']:hover:not(:disabled) { background: var(--panel); box-shadow: inset 0 0 0 1px var(--fg); }
 .gs-chips .mono { font-size: 12px; }
 .gs-chips .n { color: var(--faint); font-variant-numeric: tabular-nums; }
+/* A count in a row of tabs, segments or chips keeps room for two digits, so one going from 9 to 10 doesn't push the controls after it. */
+:is(.tabs .count, .seg-count, .gs-chips .n, .ji-tabs .n) { display: inline-block; min-width: 2ch; text-align: start; }
+.sections .badge { display: inline-block; min-width: calc(2ch + 12px); text-align: center; }
 .gs-chips .dot, .sc-queue .dot { width: 6px; height: 6px; }
 .sc-queue { display: flex; align-items: center; gap: 6px; color: var(--muted); text-decoration: none; }
 .sc-queue:hover { color: var(--fg); text-decoration: underline; }

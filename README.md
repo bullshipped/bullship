@@ -314,53 +314,53 @@ causes are in how it reads Redis, and they are still there:
 | Queue list and workers page each run their own `CLIENT LIST` per queue | One `CLIENT LIST` per connection, shared for 5 seconds |
 | Offline command queue grows while Redis is down | Offline queue off; commands fail fast while a down host backs off up to 60 s |
 
-`bench/compare.ts` runs both servers one after the other against the same Redis and the same
-traffic. It seeds 301 queues, one holding 20,000 failed jobs with 10 KB payloads (268 MB in
-Redis):
+`bench/compare.ts` runs the servers one after the other against the same Redis and the same
+traffic: Durabull when `DURABULL_DIR` is a checkout, Bull Board's CLI when `BULL_BOARD_DIR` is a
+directory where `npm i @bull-board/cli` was run, and Bullship always. It seeds 301 queues, one
+holding 20,000 failed jobs with 10 KB payloads (257 MB in Redis):
 
 ```sh
 pnpm build
-DURABULL_DIR=/path/to/durabull pnpm bench 300 20000 10
+DURABULL_DIR=/path/to/durabull BULL_BOARD_DIR=/path/to/dir pnpm bench 300 20000 10
 ```
 
-| Measure | Durabull | Bullship |
-| --- | ---: | ---: |
-| Idle RSS after start (MB) | 402 | 71 |
-| Queue list: peak RSS (MB) | 965 | 91 |
-| Queue list: median page time (ms) | 151 | 1 |
-| Redis connections held | 302 | 1 |
-| Failed jobs page: response size (KB) | 1032 | 27 |
-| Failed jobs page: median time (ms) | 17 | 3 |
-| Failed jobs page: peak RSS (MB) | 990 | 95 |
-| Full search: time (ms) | 870 | 108 |
-| Full search: peak RSS (MB) | 1274 | 95 |
-| 5 concurrent searches: peak RSS (MB) | 2187 | 101 |
-| RSS after load, 5 s idle (MB) | 442 | 101 |
+| Measure | Durabull | Bull Board | Bullship, sign-in off | Bullship |
+| --- | ---: | ---: | ---: | ---: |
+| Start until ready (ms) | | 539 | 172 | 245 |
+| Idle RSS after start (MB) | 402 | 130 | 73 | 81 |
+| Queue list: peak RSS (MB) | 801 | 157 | 96 | 106 |
+| Redis connections held | 302 | 1 | 1 | 1 |
+| Queue list: refresh polled every 2.5 s, median (ms) | 165 | 28 | 61 | 92 |
+| Failed jobs page: response size (KB) | 1032 | 1200 | 27 | 27 |
+| Failed jobs page: median time (ms) | 13 | 37 | 4 | 5 |
+| Failed jobs page: peak RSS (MB) | 670 | 174 | 100 | 107 |
+| Full search: time (ms) | 772 | | 89 | 95 |
+| Full search: peak RSS (MB) | 1160 | | 100 | 107 |
+| 5 concurrent searches: peak RSS (MB) | 1818 | | 100 | 110 |
+| RSS after load, 5 s idle (MB) | 445 | 174 | 100 | 110 |
 
-Measured on Linux x64, 4 vCPU, Node 26, Bun 1.4.4, Redis 8.0, with Bullship running as it
-ships (the bundled `apps/server/dist/server.js`). Durabull's idle number includes
-its embedded PGlite database and background monitors. The difference that matters is growth
-under load: Durabull's memory grows with Redis size and with concurrent users; Bullship's does
-not. In a 40-round soak of the same traffic plus two unreachable Redis hosts polled every round,
-Bullship's heap stayed between 26 and 84 MB with no upward trend, RSS leveled off at 208 MB,
-and it never held more than one Redis connection.
+Measured on 28 Nov 2026 on Linux x64, 4 vCPU, Node 26.13, Bun 1.4.4, Valkey 8.1, with Durabull
+v1.49.0, Bull Board's CLI 9.14.0, and Bullship running as it ships (the bundled
+`apps/server/dist/server.js`), once with sign-in off and once signed in as an admin. Durabull's
+idle number includes its embedded PGlite database and background monitors. Bull Board's CLI has no
+job search, so its search rows are empty. Peak memory listing the queues, and the Redis
+connections held, with 4 queues (the big one and 3 others, `pnpm bench 3 20000 10`) and with 301:
 
-Signing in costs a little memory. The same benchmark, run on Bullship with sign-in off and on
-(the bench signs in as an admin and sends its session with every request), twice:
+| Measure, 4 → 301 queues | Durabull | Bull Board | Bullship |
+| --- | ---: | ---: | ---: |
+| Queue list: peak RSS (MB) | 409 → 801 | 117 → 157 | 88 → 106 |
+| Redis connections held | 5 → 302 | 1 → 1 | 1 → 1 |
+| Queue list: refresh polled every 2.5 s, median (ms) | 16 → 165 | 4 → 28 | 6 → 92 |
 
-| Measure | Sign-in off | Sign-in on |
-| --- | ---: | ---: |
-| Start until ready (ms) | 109–112 | 198–246 |
-| Idle RSS after start (MB) | 74–75 | 88 |
-| Queue list: peak RSS (MB) | 119–120 | 127–128 |
-| Queue list: median page time (ms) | 1–2 | 2 |
-| Failed jobs page: median time (ms) | 3–4 | 4 |
-| 5 concurrent searches: peak RSS (MB) | 121–123 | 131 |
-| RSS after load, 5 s idle (MB) | 122–123 | 131 |
+The difference that matters is growth under load: Durabull's memory grows with Redis size and
+with concurrent users; Bullship's does not. In a 40-round soak of the same traffic plus two
+unreachable Redis hosts polled every round, Bullship's heap stayed between 26 and 84 MB with no
+upward trend, RSS leveled off at 208 MB, and it never held more than one Redis connection. Signing
+in costs about 8 MB and 70 ms at start (Better Auth is only loaded when sign-in is on).
 
-Sign-in off measured the same as before sign-in existed (Better Auth is only loaded when sign-in
-is on). The Bullship column in the table above was measured before sign-in existed, so with the
-default (sign-in on) add about 13 MB idle and 8 MB under load.
+The queue list is the exception: Bullship counts every queue's jobs to sort them by health, so a
+refresh that misses its 2-second cache grows with the number of queues, and with 301 queues it is
+slower than Bull Board's.
 
 Job sorting runs inside Redis and returns one page of ids, for tabs of up to 10,000 jobs; larger
 tabs are shown in queue order and say so. Job filters (name, time, priority, attempts, duration,

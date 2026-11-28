@@ -277,10 +277,10 @@ return {enabled, out[1][1], out[2][1], out[1][2], out[2][2], out[1][3], out[2][3
  * KEYS[1] the connection's prefix ("bull"). ARGV[1] now (ms), ARGV[2] the number of states n,
  * then n pairs of state key ("wait") and 'l' (a list) or 'z' (a sorted set), then queue names.
  * Returns one string, a line per queue: "<n counts>,<paused 0/1>;<completed>;<failed>", where
- * completed and failed are 31 comma-separated per-minute values, minutes now-30 to now (the
- * last is the current minute, counted as QUEUE_METRICS counts it), or empty where BullMQ has
- * no metrics for them.
- * The values stay strings as BullMQ stored them: converting them in Lua took most of the time.
+ * completed and failed are BullMQ's metrics as stored: "count,prevTS,prevCount" and then the
+ * newest per-minute values the 31 minutes from now-30 to now need, or empty where BullMQ has no
+ * metrics for them. Node lines the values up by minute (see minutes() in queues.ts): doing that
+ * here, value by value, took most of the script's time.
  * A key of the wrong type counts 0, as a failed command did in the pipeline this replaces.
  */
 export const QUEUE_LIST = `
@@ -294,22 +294,10 @@ end
 local function minutes(key)
   local meta = redis.call('HMGET', key, 'count', 'prevTS', 'prevCount')
   if not meta[2] then return '' end
-  local prevMin = math.floor(tonumber(meta[2]) / 60000)
-  local first = nowMin - 30
-  local need = math.min(prevMin - 1 - first, 31)
-  local data = {}
-  if need >= 0 then data = redis.call('LRANGE', key .. ':data', 0, need) end
-  local out = {}
-  for m = first, nowMin do
-    local v = '0'
-    if m == prevMin then
-      v = tostring(tonumber(meta[1] or 0) - tonumber(meta[3] or 0))
-    elseif m < prevMin then
-      v = data[prevMin - m] or '0'
-    end
-    out[#out + 1] = v
-  end
-  return table.concat(out, ',')
+  local need = math.min(math.floor(tonumber(meta[2]) / 60000) - 1 - (nowMin - 30), 31)
+  local head = (meta[1] or '0') .. ',' .. meta[2] .. ',' .. (meta[3] or '0')
+  if need < 0 then return head end
+  return head .. ',' .. table.concat(redis.call('LRANGE', key .. ':data', 0, need), ',')
 end
 local lines = {}
 for i = 3 + 2 * n, #ARGV do

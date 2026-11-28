@@ -252,7 +252,13 @@ function throwIfLost(results: Array<[Error | null, unknown]>) {
 export class QueueService {
   private readonly pool: RedisPool
   // Shared, short-lived results: concurrent dashboards polling the same page cost one round trip.
-  private readonly queueNames = new SharedResults<{ names: string[]; truncated: boolean }>({ max: 64, ttlMs: 10_000 })
+  // Queue names, rediscovered every 10 s. A request past that gets the names it has at once while
+  // one SCAN runs, which reads every key in Redis; after 10 minutes unused it waits for the SCAN.
+  private readonly queueNames = new SharedResults<{ names: string[]; truncated: boolean }>({
+    max: 64,
+    ttlMs: 10_000,
+    staleMs: 600_000,
+  })
   // The queue list, refreshed ahead while a page polls it at least every 4 s (the home page polls
   // every 3), so polls don't wait for a read that grows with the number of queues.
   private readonly counts = new SharedResults<QueueSummary[]>({ max: 64, ttlMs: 2_000, refreshAhead: 4_000 })
@@ -519,6 +525,7 @@ export class QueueService {
     if (results.some(([e]) => e)) return this.overviewByCommand(connectionId, names, workers)
     const lines = results.flatMap(([, text]) => (text as string).split('\n'))
     const n = JOB_STATES.length
+    const nowMin = Math.floor(now / 60_000)
     return names.map((name, i) => {
       const [head = '', completed = '', failed = ''] = (lines[i] ?? '').split(';')
       const row = head.split(',').map(Number)
@@ -526,7 +533,10 @@ export class QueueService {
       JOB_STATES.forEach((state, j) => {
         counts[state] = row[j] || 0
       })
-      const metrics = completed || failed ? { completed: minutes(completed), failed: minutes(failed) } : null
+      const c = minutes(completed, nowMin)
+      const f = minutes(failed, nowMin)
+      // Metrics that can't be read leave both kinds out, as one failed read did in the script.
+      const metrics = (completed || failed) && c && f ? { completed: c, failed: f } : null
       const queue = {
         name,
         counts,
@@ -2421,9 +2431,23 @@ export function healthOf(q: Omit<QueueSummary, 'health' | 'spark' | 'day'>, wasS
 let enUS: Intl.NumberFormat | undefined
 const thousands = (n: number) => (enUS ??= new Intl.NumberFormat('en-US')).format(n)
 
-/** One QUEUE_LIST metrics field: 31 per-minute values, now-30 to now, or zeros when BullMQ has none. */
-function minutes(text: string): number[] {
-  return text ? text.split(',').map((v) => Number(v) || 0) : Array<number>(31).fill(0)
+/** One QUEUE_LIST metrics field: 31 per-minute values, now-30 to now; zeros when BullMQ has none, null when they cannot be read. */
+function minutes(text: string, nowMin: number): number[] | null {
+  const values = Array<number>(31).fill(0)
+  if (!text) return values
+  const [count = '', prevTS = '', prevCount = '', ...data] = text.split(',')
+  // As Lua's tonumber reads them: blank is not a number.
+  const num = (v: string) => (v.trim() === '' ? NaN : Number(v))
+  const current = num(count) - num(prevCount)
+  // BullMQ's data list starts at the minute before prevTS, newest first; prevTS's own minute is count - prevCount.
+  const prevMin = Math.floor(num(prevTS) / 60_000)
+  if (!Number.isFinite(current) || !Number.isFinite(prevMin)) return null
+  const first = nowMin - 30
+  for (let m = first; m <= nowMin; m++) {
+    if (m === prevMin) values[m - first] = current
+    else if (m < prevMin) values[m - first] = Number(data[prevMin - m - 1]) || 0
+  }
+  return values
 }
 
 /** The 30-minute window: minutes now-29 to now, so the oldest of the 31 values is left out (it is drawn only). */

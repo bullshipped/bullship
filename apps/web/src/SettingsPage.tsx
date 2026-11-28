@@ -686,7 +686,7 @@ function Preview({ g, names }: { g: GroupingSettings; names: string[] }) {
           <b>
             {groups.length ? `${formatCount(groups.length)} group${groups.length === 1 ? '' : 's'}` : 'No groups yet'}
           </b>{' '}
-          from {formatCount(names.length)} queues{other ? `, ${formatCount(other)} in Other` : ''}
+          from {formatCount(names.length)} queues{other ? `, ${formatCount(other)} not in a group` : ''}
         </span>
         <span className="faint">Preview</span>
       </div>
@@ -697,19 +697,14 @@ function Preview({ g, names }: { g: GroupingSettings; names: string[] }) {
           </span>
         ))}
         {groups.length > CHIPS && <span className="caption">and {formatCount(groups.length - CHIPS)} more</span>}
-        {other > 0 && (
-          <span className="chip">
-            Other <span className="muted">{formatCount(other)}</span>
-          </span>
-        )}
         {!groups.length && (
           <span className="caption">
             No queue name contains <span className="mono">{g.sep}</span>
-            {g.depth === 2 ? ' twice' : ''} with a prefix shared by two queues. Prefixes with one queue go in Other.
+            {g.depth === 2 ? ' twice' : ''} with a prefix shared by two queues. Every queue lists on its own.
           </span>
         )}
         {groups.length > 0 && groups.length <= CHIPS && names.some((n) => groupKey(n, g) === null) && (
-          <span className="caption">Names without the separator go in Other.</span>
+          <span className="caption">Names without the separator list on their own, after the groups.</span>
         )}
       </div>
     </div>

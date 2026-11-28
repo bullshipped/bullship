@@ -22,7 +22,7 @@ import { AddConnectionForm } from './ConnectionDialogs.tsx'
 import { ConnectionsPage } from './ConnectionsPage.tsx'
 import { verdictOf } from '@bullship/shared'
 import { Dot, openPalette } from './components.tsx'
-import { HomePage } from './HomePage.tsx'
+import { HomePage, homePaths } from './HomePage.tsx'
 import { JobPage } from './JobPage.tsx'
 import { QueuePage } from './QueuePage.tsx'
 import { AlertsPage, alertsPath } from './AlertsPage.tsx'
@@ -198,9 +198,9 @@ function Sidebar({
   const { data: alerts } = usePolled<{ firing: number }>(conn ? `/c/${enc(conn)}/alerts?summary=1` : null, 15_000)
   const many = !!data && data.total > SIDEBAR_ALL
   // Once the sidebar has its queues, warm the pages it links to, so they open with their data.
-  const loaded = !!data
+  const total = data?.total
   useEffect(() => {
-    if (!conn || !loaded) return
+    if (!conn || total === undefined) return
     const t = setTimeout(() => {
       for (const path of [
         schedulersPath(conn),
@@ -209,11 +209,12 @@ function Sidebar({
         '/connections/info',
         '/settings',
         '/destinations',
+        ...homePaths(conn, total),
       ])
         prefetch(path)
     }, 500)
     return () => clearTimeout(t)
-  }, [conn, loaded])
+  }, [conn, total])
   const { data: attention } = usePolled<QueueListResponse>(
     many && base ? `${base}&filter=attention&pageSize=${SIDEBAR_ATTENTION}` : null,
     10_000

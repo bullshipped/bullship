@@ -57,6 +57,12 @@ export function prefetch(path: string) {
 
 export function usePolled<T>(path: string | null, intervalMs = 0) {
   const [data, setData] = useState<T | undefined>(() => (path ? (lastData.get(path) as T | undefined) : undefined))
+  // A new path with a cached answer shows that answer in the same render, not the old path's data.
+  const [shownPath, setShownPath] = useState(path)
+  if (path !== shownPath) {
+    setShownPath(path)
+    if (path && lastData.has(path)) setData(lastData.get(path) as T)
+  }
   const [error, setError] = useState<string | undefined>()
   const [status, setStatus] = useState<number | undefined>()
   const [updatedAt, setUpdatedAt] = useState<number | undefined>()

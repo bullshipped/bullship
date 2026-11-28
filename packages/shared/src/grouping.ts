@@ -34,7 +34,7 @@ export function parseGrouping(input: unknown): GroupingSettings {
   return { on: o.on, sep: o.sep as GroupSep, depth: o.depth }
 }
 
-/** The URL and sessionStorage token for the Other group, which has no key of its own. */
+/** The React and sessionStorage token for the ungrouped queues, which have no key of their own. */
 export const OTHER_GROUP = '~other'
 
 /** The group a name belongs to, before groups of one move to Other: its first `depth` parts, or null. */
@@ -66,7 +66,7 @@ export function assignGroups(
 }
 
 export interface QueueGroup {
-  /** The group's name, or null for Other. */
+  /** The group's name, or null for the queues in no group, which list as plain rows after the groups. */
   key: string | null
   /** Queues in the group that match the current filter and search. */
   count: number
@@ -85,8 +85,8 @@ const waitingOf = (c: JobCounts) => c.waiting + c.prioritized
 /**
  * Groups `rows` (already filtered and sorted) using groups assigned over every name in the
  * fleet, so filtering never moves a queue into a different group. Groups sort worst first, then
- * by name, with Other last. A group with problem queues starts open; `flipped` holds the groups
- * whose open state the user toggled.
+ * by name, with the ungrouped queues (key null) last and always open. A group with problem
+ * queues starts open; `flipped` holds the groups whose open state the user toggled.
  */
 export function groupQueues(
   fleet: readonly string[],
@@ -107,7 +107,7 @@ export function groupQueues(
     const verdicts = qs.map((q) => verdictOf(q))
     const worstIndex = verdicts.reduce((w, v, i) => (v.rank < verdicts[w].rank ? i : w), 0)
     const problems = qs.filter((_, i) => verdicts[i].attention)
-    const open = problems.length > 0 !== flipped.has(token)
+    const open = key === null || problems.length > 0 !== flipped.has(token)
     const sums = { waiting: 0, active: 0, completed: 0, failed: 0, workers: 0 as number | null }
     for (const q of qs) {
       sums.waiting += waitingOf(q.counts)

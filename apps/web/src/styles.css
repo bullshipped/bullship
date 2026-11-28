@@ -161,6 +161,7 @@ input:focus-visible { outline: none; box-shadow: 0 0 0 1px var(--fg), 0 0 0 3px 
 .legend i.completed { background: var(--line); }
 .legend i.failed { background: var(--red); }
 .chart-body { padding: 8px 16px 12px; }
+.chart-body.chart-skel { height: 140px; }
 .step-chart { position: relative; }
 .step-chart svg { display: block; }
 .step-chart .grid { stroke: var(--border); stroke-dasharray: 3 3; }

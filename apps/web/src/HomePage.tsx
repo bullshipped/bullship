@@ -29,6 +29,18 @@ import { go, homeHref, isTyping, queueHref, settingsHref, withParams } from './r
 
 const enc = encodeURIComponent
 const PAGE_SIZE = 50
+// Each connection's queue count, kept across visits, so Queues opens straight on the request it
+// used last time (and finds that answer cached) instead of starting on the server-side list.
+const fleetSize = new Map<string, number>()
+const localPath = (conn: string) => `/c/${enc(conn)}/queues?pageSize=${PAGE_SIZE}&list=flat`
+const attentionPath = (conn: string) =>
+  `/c/${enc(conn)}/queues?filter=attention&sort=health&dir=asc&pageSize=${ATTENTION_ROWS}`
+
+/** What Queues opens with, for the sidebar to preload; `total` is the connection's queue count. */
+export function homePaths(conn: string, total: number): string[] {
+  if (!fleetSize.has(conn)) fleetSize.set(conn, total)
+  return fleetSize.get(conn)! <= PAGE_SIZE ? [localPath(conn), attentionPath(conn)] : [attentionPath(conn)]
+}
 /** Direction a column sorts in on its first click: names A to Z, health worst first, counts largest first. */
 const FIRST_DIR: Record<QueueSort, SortDir> = {
   name: 'asc',
@@ -82,8 +94,8 @@ export function HomePage({
   // When every queue fits on one page, fetch them all once and filter, search and group in the
   // browser, so switching a filter or opening a group needs no round trip. Larger fleets do
   // that on the server, which sends rows only for open groups.
-  const fleet = useRef<number | undefined>(undefined)
-  const local = fleet.current !== undefined && fleet.current <= PAGE_SIZE
+  const fleet = fleetSize.get(conn)
+  const local = fleet !== undefined && fleet <= PAGE_SIZE
   const groupQuery = `&list=${listParam ?? 'auto'}&flip=${encList(flipped)}`
   const {
     data: polled,
@@ -92,14 +104,14 @@ export function HomePage({
     updatedAt,
   } = usePolled<QueueListResponse>(
     local
-      ? `/c/${enc(conn)}/queues?pageSize=${PAGE_SIZE}&list=flat`
+      ? localPath(conn)
       : `/c/${enc(conn)}/queues?page=${page}&pageSize=${PAGE_SIZE}&sort=${sort}&dir=${dir}&filter=${show}&search=${enc(search)}${groupQuery}`,
     3_000
   )
   // Switching to the local list keeps the last server response until the flat one arrives; a grouped
   // response has no rows of its own, so filtering it here would read as "no queues". Wait instead.
   const data = local && polled?.view === 'groups' ? undefined : polled
-  if (data && (local || !search)) fleet.current = local ? data.total : data.filterCounts.all
+  if (data && (local || !search)) fleetSize.set(conn, local ? data.total : data.filterCounts.all)
   // Sorting a fleet that fits on one page happens here too, so it is instant and keeps the URL fixed.
   const view =
     local && data ? filterLocally({ ...data, queues: sortQueues(data.queues, sort, dir) }, show, search) : data
@@ -184,7 +196,7 @@ export function HomePage({
         {data?.truncated && (
           <div className="notice">Showing the first {formatCount(data.filterCounts.all)} queues found.</div>
         )}
-        {data && <Overview data={data} />}
+        {data ? <Overview data={data} /> : <OverviewSkeleton />}
         <div className="toolbar">
           <span className="filter-label">All queues</span>
           <div className="tabs" role="tablist" aria-label="Filter queues">
@@ -272,9 +284,16 @@ export function HomePage({
                 const token = g.key ?? OTHER_GROUP
                 return (
                   <Fragment key={token}>
-                    <GroupRow group={g} onToggle={() => toggleGroup(token)} />
+                    {g.key !== null && <GroupRow group={g} onToggle={() => toggleGroup(token)} />}
                     {g.rows.map((q) => (
-                      <QueueRow key={q.name} q={q} conn={conn} sel={sel} onSelect={(n) => set({ sel: n })} child />
+                      <QueueRow
+                        key={q.name}
+                        q={q}
+                        conn={conn}
+                        sel={sel}
+                        onSelect={(n) => set({ sel: n })}
+                        child={g.key !== null}
+                      />
                     ))}
                   </Fragment>
                 )
@@ -375,7 +394,7 @@ function GroupRow({ group: g, onToggle }: { group: QueueGroup; onToggle: () => v
       <span className="grp-name">
         {g.open ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
         <Dot tone={tone} />
-        {g.key === null ? <span>Other</span> : <span className="mono truncate">{g.key}</span>}
+        <span className="mono truncate">{g.key}</span>
         <span className="faint">{formatCount(g.count)}</span>
         {g.attention > 0 && (
           <span className={`grp-att ${tone === 'danger' ? 'danger-text' : 'warn-text'}`}>
@@ -440,10 +459,7 @@ const ATTENTION_ROWS = 10
  * each queue gets its headline and reason, read from its own detail only while open.
  */
 function AttentionBar({ conn }: { conn: string }) {
-  const { data } = usePolled<QueueListResponse>(
-    `/c/${enc(conn)}/queues?filter=attention&sort=health&dir=asc&pageSize=${ATTENTION_ROWS}`,
-    5_000
-  )
+  const { data } = usePolled<QueueListResponse>(attentionPath(conn), 5_000)
   const [open, setOpen] = useState(() => localStorage.getItem(ATTENTION_KEY) === '1')
   if (!data || data.total === 0) return null
   const worst = data.queues.some((q) => verdictOf(q).tone === 'danger')
@@ -629,7 +645,29 @@ function Overview({ data }: { data: QueueListResponse }) {
   )
 }
 
-function Stat({ label, value, sub }: { label: string; value: ReactNode; sub: string }) {
+/** The overview before its first answer, at its loaded size, so the table below never moves. */
+function OverviewSkeleton() {
+  return (
+    <section className="card overview" aria-busy="true" aria-label="Overview">
+      <div className="stats">
+        {['Waiting', 'Failed', 'Throughput', 'Workers'].map((label, i) => (
+          <Stat
+            key={label}
+            label={label}
+            value={<Skeleton width={[56, 64, 48, 32][i]} height={22} />}
+            sub={<Skeleton width={`${[60, 70, 55, 75][i]}%`} />}
+          />
+        ))}
+      </div>
+      <div className="chart-head">
+        <span>Jobs per minute, last 30 min</span>
+      </div>
+      <div className="chart-body chart-skel" />
+    </section>
+  )
+}
+
+function Stat({ label, value, sub }: { label: string; value: ReactNode; sub: ReactNode }) {
   return (
     <div className="stat">
       <span className="stat-label">{label}</span>

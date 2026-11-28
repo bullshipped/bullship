@@ -379,26 +379,27 @@ pnpm bench 300 20000 10
 
 | Measure | Sign-in off | Signed in |
 | --- | ---: | ---: |
-| Start until ready (ms) | 156 (150–202) | 260 (255–277) |
-| Idle RSS after start (MB) | 73 | 81 |
+| Start until the queue list shows every queue (ms) | 230 (207–233) | 307 (300–351) |
+| Idle RSS after start (MB) | 92 | 95 |
 | Redis commands per minute, nobody looking | 46 | 46 |
-| Queue list: peak RSS (MB) | 92 | 96 |
+| Queue list: peak RSS (MB) | 95 | 97 |
 | Redis connections held | 1 | 1 |
-| Queue list: refresh polled every 2.5 s, median (ms) | 6 (6–7) | 13 (10–13) |
-| Queue list: polled response size (KB) | 44 | 44 |
-| Queue list: cold refresh, median (ms) | 35 (33–37) | 47 (42–49) |
-| Queue list: Redis CPU per cold refresh (ms) | 19.5 (19.4–22.6) | 20.2 (19.9–20.8) |
-| Queue list: Redis commands per cold refresh | 35 | 34 |
+| Queue list: refresh polled every 2.5 s, median (ms) | 5 (5–6) | 9 (8–9) |
+| Queue list: polled response size (KB) | 42 | 41 |
+| Queue list: cold refresh, median (ms) | 21 (20–26) | 23 (23–25) |
+| Queue list: Redis CPU per cold refresh (ms) | 7.9 (7.9–8.3) | 8.3 (7.8–9.4) |
+| Queue list: Redis commands per cold refresh | 34 | 35 |
 | Failed jobs page: response size (KB) | 27 | 27 |
-| Failed jobs page: median time (ms) | 4 (4–6) | 6 (6–7) |
-| Failed jobs page: peak RSS (MB) | 95 | 98 |
-| Full search: time (ms) | 86 (73–96) | 93 (86–104) |
-| Full search: peak RSS (MB) | 95 | 99 |
-| 5 concurrent searches: peak RSS (MB) | 96 | 104 |
-| RSS after load, 5 s idle (MB) | 96 | 104 |
+| Failed jobs page: median time (ms) | 4 (3–5) | 6 (5–6) |
+| Failed jobs page: peak RSS (MB) | 93 | 103 |
+| Full search: time (ms) | 27 (22–43) | 26 (24–35) |
+| Full search: peak RSS (MB) | 93 | 103 |
+| 5 concurrent searches: peak RSS (MB) | 93 | 103 |
+| RSS after load, 5 s idle (MB) | 93 | 103 |
 
 Measured on 28 Nov 2026 on Linux x64, 4 vCPU, Node 26.13, Valkey 8.1, once with sign-in off and
-once signed in as an admin.
+once signed in as an admin. Start time runs from launching the process until the queue list
+shows every queue; with sign-in on, creating the admin account is left out.
 
 The queue-list rows time what the UI polls at once on its home view: the queue list, the attention
 bar, the sidebar's list and the sidebar's attention list (four requests, each with a session check
@@ -419,11 +420,13 @@ quarter of 300 queues busy, about 75. With 4 queues (the big one and 3 others,
 
 | Measure, 4 → 301 queues | Bullship |
 | --- | ---: |
-| Queue list: peak RSS (MB) | 87 → 96 |
+| Start until the queue list shows every queue (ms) | 338 → 307 |
+| Queue list: peak RSS (MB) | 86 → 97 |
 | Redis connections held | 1 → 1 |
-| Queue list: refresh polled every 2.5 s, median (ms) | 9 → 13 |
-| Queue list: cold refresh, median (ms) | 21 → 47 |
-| Queue list: Redis CPU per cold refresh (ms) | 7.8 → 20.2 |
+| Redis commands per minute, nobody looking | 25 → 46 |
+| Queue list: refresh polled every 2.5 s, median (ms) | 7 → 9 |
+| Queue list: cold refresh, median (ms) | 15 → 23 |
+| Queue list: Redis CPU per cold refresh (ms) | 4.9 → 8.3 |
 
 Memory stays flat under load. In a 40-round soak of the same traffic plus two unreachable Redis
 hosts polled every round, Bullship's heap stayed between 26 and 84 MB with no upward trend, RSS

@@ -218,11 +218,30 @@ async function get(url: string): Promise<{ bytes: number; ms: number; body: unkn
   return { bytes: Buffer.byteLength(text), ms, body, status: res.status }
 }
 
+/** Polls one queue-list page until it lists every queue: the moment a user's first page load
+ * shows the whole fleet. Start times end here for every server. */
+async function untilListed(server: Server, url: string) {
+  const until = Date.now() + 120_000
+  for (;;) {
+    const r = await get(url).catch(() => null)
+    const total =
+      r?.status === 200
+        ? server.queueTotal
+          ? server.queueTotal(r.body)
+          : (r.body as { total?: number }).total
+        : undefined
+    if (total === QUEUES + 1) return
+    if (Date.now() > until) throw new Error(`${server.name} did not list every queue within 120 s`)
+    await sleep(10)
+  }
+}
+
 const durabullData = mkdtempSync(join(tmpdir(), 'durabull-bench-'))
 const durabull: Server = {
   name: 'Durabull',
   base: 'http://127.0.0.1:3301/api',
   async start() {
+    const t = performance.now()
     const child = spawn('bun', ['src/index.ts'], {
       cwd: join(DURABULL_DIR!, 'apps/api'),
       stdio: ['ignore', 'ignore', 'inherit'],
@@ -250,6 +269,8 @@ const durabull: Server = {
     this.connectionId = (body as { connections: { id: string }[] }).connections[0].id
     // Index queues the way the UI's first load does, and wait for it to finish.
     await fetch(`${this.base}/c/${this.connectionId}/queues/discovery?wait=1`, { method: 'POST' })
+    await untilListed(this, this.queues(1)[0])
+    this.readyMs = performance.now() - t
     return child
   },
   queues(page) {
@@ -276,13 +297,7 @@ const bullBoard: Server = {
       env: { ...process.env, NODE_ENV: 'production' },
     })
     // Ready once discovery has found every queue.
-    const until = Date.now() + 60_000
-    for (;;) {
-      const r = await get(`${this.base}/queues`).catch(() => null)
-      if (r?.status === 200 && this.queueTotal!(r.body) === QUEUES + 1) break
-      if (Date.now() > until) throw new Error('Bull Board did not list every queue within 60 s')
-      await sleep(10)
-    }
+    await untilListed(this, `${this.base}/queues`)
     this.readyMs = performance.now() - t
     return child
   },
@@ -324,7 +339,8 @@ function bullshipServer(auth: boolean): Server {
       })
       child.once('exit', () => rmSync(dataDir, { recursive: true, force: true }))
       await waitFor(`${this.base}/health`, 60_000, 10)
-      this.readyMs = performance.now() - t
+      // Creating the admin account is a one-time step, not part of starting: its time is left out.
+      const signUpStart = performance.now()
       cookie = ''
       if (auth) {
         const res = await fetch(`${this.base}/auth/sign-up/email`, {
@@ -338,6 +354,9 @@ function bullshipServer(auth: boolean): Server {
           .map((c) => c.split(';')[0])
           .join('; ')
       }
+      const signUpMs = performance.now() - signUpStart
+      await untilListed(this, this.queues(1)[0])
+      this.readyMs = performance.now() - t - signUpMs
       return child
     },
     queues(page) {
@@ -379,7 +398,7 @@ async function run(server: Server, redis: Redis) {
   const pid = child.pid!
   const out: Record<string, string | number> = {}
   try {
-    if (server.readyMs) out['Start until ready (ms)'] = server.readyMs.toFixed(0)
+    if (server.readyMs) out['Start until the queue list shows every queue (ms)'] = server.readyMs.toFixed(0)
     await sleep(2000)
     out['Idle RSS after start (MB)'] = rssMB(pid).toFixed(0)
 

@@ -47,6 +47,7 @@ import { SharedResults } from './cache.ts'
 import type { RedisPool } from './redis-pool.ts'
 import {
   DEFAULT_GROUPING,
+  detectSep,
   QUEUE_FILTER_MATCH,
   assignGroups,
   groupQueues,
@@ -255,6 +256,15 @@ export class QueueService {
     return { names, truncated }
   }
 
+  /** `grouping` with its separator detected from the connection's queue names when nothing is saved. */
+  async grouping(connectionId: string, grouping: GroupingSettings): Promise<GroupingSettings> {
+    return this.detected(grouping, (await this.discover(connectionId)).names)
+  }
+
+  private detected(grouping: GroupingSettings, names: readonly string[]): GroupingSettings {
+    return grouping.auto ? { ...grouping, sep: detectSep(names, grouping.depth) } : grouping
+  }
+
   /** Throws NotFoundError for an unknown connection. */
   assertConnection(connectionId: string) {
     this.prefix(connectionId)
@@ -393,7 +403,7 @@ export class QueueService {
       /** Only these queues, in this order (the sidebar's pins). */
       names?: string[]
       grouping?: GroupingSettings
-      /** 'groups', 'flat' (the default), or 'auto': groups when grouping is on and makes 2+ groups. */
+      /** 'groups', 'flat' (the default), or 'auto'. 'groups' and 'auto' group only when grouping makes 2+ groups. */
       list?: 'groups' | 'flat' | 'auto'
       /** Groups whose default open state the user flipped. */
       flipped?: string[]
@@ -415,9 +425,10 @@ export class QueueService {
       const byName = new Map(filtered.map((q) => [q.name, q]))
       filtered = opts.names.flatMap((n) => byName.get(n) ?? [])
     }
-    const grouping = opts.grouping ?? DEFAULT_GROUPING
+    const grouping = this.detected(opts.grouping ?? DEFAULT_GROUPING, names)
     const groupCount = grouping.on ? assignGroups(names, grouping).sizes.size : 0
-    const view = opts.list === 'groups' || (opts.list === 'auto' && grouping.on && groupCount >= 2) ? 'groups' : 'flat'
+    // Fewer than two groups is not worth grouping: the page hides Grouped, so a stale link opens flat.
+    const view = groupCount >= 2 && (opts.list === 'groups' || opts.list === 'auto') ? 'groups' : 'flat'
     const pageSize = clamp(opts.pageSize, 1, LIMITS.maxPageSize)
     const page = Math.max(1, opts.page)
     // Grouped, only open groups carry rows, so the response stays small however many queues there are.

@@ -20,6 +20,8 @@ export interface GroupingSettings {
   on: boolean
   sep: GroupSep
   depth: 1 | 2
+  /** Set when nothing is saved for the connection, so `sep` was detected from its queue names. */
+  auto?: boolean
 }
 
 export const DEFAULT_GROUPING: GroupingSettings = { on: true, sep: '.', depth: 1 }
@@ -41,6 +43,22 @@ export const OTHER_GROUP = '~other'
 export function groupKey(name: string, g: Pick<GroupingSettings, 'sep' | 'depth'>): string | null {
   const parts = name.split(g.sep)
   return parts.length > g.depth ? parts.slice(0, g.depth).join(g.sep) : null
+}
+
+/**
+ * The separator the queue names use: the one that puts the most queues into groups of two or
+ * more, with at least two such groups. Ties and fleets with no convention fall back to the
+ * order of GROUP_SEPS, so "." wins.
+ */
+export function detectSep(names: readonly string[], depth: 1 | 2 = 1): GroupSep {
+  let best: GroupSep = GROUP_SEPS[0]
+  let bestGrouped = 0
+  for (const sep of GROUP_SEPS) {
+    const { sizes } = assignGroups(names, { on: true, sep, depth })
+    const grouped = [...sizes.values()].reduce((n, c) => n + c, 0)
+    if (sizes.size >= 2 && grouped > bestGrouped) [best, bestGrouped] = [sep, grouped]
+  }
+  return best
 }
 
 /**

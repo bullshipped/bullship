@@ -88,9 +88,10 @@ export class ConnectionStore {
     }
   }
 
-  /** How the Queues page groups a connection's queues. */
+  /** How the Queues page groups a connection's queues; `auto` when nothing is saved, so the separator is detected from the names. */
   grouping(id: string): GroupingSettings {
-    return { ...DEFAULT_GROUPING, ...this.list().find((c) => c.id === id)?.grouping }
+    const own = this.list().find((c) => c.id === id)?.grouping
+    return own ? { ...DEFAULT_GROUPING, ...own } : { ...DEFAULT_GROUPING, auto: true }
   }
 
   /** Saves a saved connection's grouping; env connections set theirs with environment variables. */

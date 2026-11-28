@@ -6,7 +6,7 @@ import { Queue, Worker } from 'bullmq'
 import { Redis } from 'ioredis'
 import { LIMITS, QueueService, healthOf, summarizeFlow, upcomingRuns } from '../src/queues.ts'
 import { RedisPool } from '../src/redis-pool.ts'
-import { DEFAULT_GROUPING, groupQueues, verdictOf, type FlowNode } from '@bullship/shared'
+import { DEFAULT_GROUPING, detectSep, groupQueues, verdictOf, type FlowNode } from '@bullship/shared'
 
 const url = process.env.REDIS_URL || 'redis://localhost:6379'
 const prefix = `bstest${process.pid}`
@@ -604,6 +604,15 @@ describe('queue grouping', () => {
       ['a', false, []],
       [null, false, []],
     ])
+  })
+
+  test('the detected separator is the one the names share, not just any character in them', () => {
+    // Hyphens appear in every name, but only the colon puts queues into groups of two or more.
+    assert.equal(detectSep(['billing:charge-card', 'billing:refund-card', 'mail:send-now', 'mail:bounce-in']), ':')
+    assert.equal(detectSep(['email-send', 'email-bounce', 'sms-send', 'sms-retry', 'cleanup']), '-')
+    // One group is no convention: fall back to the dot.
+    assert.equal(detectSep(['eu_billing', 'eu_mail', 'heartbeat']), '.')
+    assert.equal(detectSep(['a/b/x', 'a/b/y', 'a/c/z', 'a/c/w'], 2), '/')
   })
 
   test('a flip closes a problem group and opens a healthy one', () => {

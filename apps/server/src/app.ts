@@ -605,9 +605,9 @@ export function createApi(
   })
   api.get('/c/:conn/schedulers', async (c) => c.json(await service.allSchedulers(c.req.param('conn'))))
   api.get('/c/:conn/queue-names', async (c) => c.json(await service.listNames(c.req.param('conn'))))
-  api.get('/c/:conn/settings/grouping', (c) => {
+  api.get('/c/:conn/settings/grouping', async (c) => {
     service.assertConnection(c.req.param('conn'))
-    return c.json(store.grouping(c.req.param('conn')))
+    return c.json(await service.grouping(c.req.param('conn'), store.grouping(c.req.param('conn'))))
   })
   api.put('/c/:conn/settings/grouping', async (c) => {
     service.assertConnection(c.req.param('conn'))

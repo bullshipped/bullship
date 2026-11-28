@@ -115,11 +115,9 @@ export function HomePage({
   // Sorting a fleet that fits on one page happens here too, so it is instant and keeps the URL fixed.
   const view =
     local && data ? filterLocally({ ...data, queues: sortQueues(data.queues, sort, dir) }, show, search) : data
-  const grouped = !view
-    ? false
-    : local
-      ? (listParam ?? (view.grouping.on && view.groupCount >= 2 ? 'groups' : 'flat')) === 'groups'
-      : view.view === 'groups'
+  // Fewer than two groups is not worth grouping, so the Grouped / Flat switch hides and the list stays flat.
+  const canGroup = !!view && view.grouping.on && view.groupCount >= 2
+  const grouped = !canGroup ? false : local ? (listParam ?? 'groups') === 'groups' : view!.view === 'groups'
   const liveGroups =
     view && grouped
       ? local
@@ -212,16 +210,18 @@ export function HomePage({
             ))}
           </div>
           <span className="spacer" />
-          <div className="seg" role="group" aria-label="List layout">
-            <button type="button" aria-pressed={grouped} onClick={() => set({ list: 'groups', page: undefined })}>
-              <Folder size={14} aria-hidden="true" />
-              Grouped
-            </button>
-            <button type="button" aria-pressed={view ? !grouped : false} onClick={() => set({ list: 'flat' })}>
-              <List size={14} aria-hidden="true" />
-              Flat
-            </button>
-          </div>
+          {(!view || canGroup) && (
+            <div className="seg" role="group" aria-label="List layout">
+              <button type="button" aria-pressed={grouped} onClick={() => set({ list: 'groups', page: undefined })}>
+                <Folder size={14} aria-hidden="true" />
+                Grouped
+              </button>
+              <button type="button" aria-pressed={view ? !grouped : false} onClick={() => set({ list: 'flat' })}>
+                <List size={14} aria-hidden="true" />
+                Flat
+              </button>
+            </div>
+          )}
           <label className="search-input">
             <Search size={14} aria-hidden="true" />
             <input

@@ -335,9 +335,11 @@ function Detail({
       setTesting(false)
     }
   }
-  const grouping = c.grouping.on
-    ? `Split on “${c.grouping.sep}”, ${c.grouping.depth} level${c.grouping.depth === 1 ? '' : 's'}`
-    : 'Off'
+  const grouping = c.grouping.auto
+    ? 'Automatic, from queue names'
+    : c.grouping.on
+      ? `Split on “${c.grouping.sep}”, ${c.grouping.depth} level${c.grouping.depth === 1 ? '' : 's'}`
+      : 'Off'
 
   return (
     <section className="cn-pane" aria-label={c.name}>

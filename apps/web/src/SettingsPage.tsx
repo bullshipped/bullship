@@ -584,7 +584,11 @@ function GroupingSection({ conn, connName, locked }: { conn: string; connName: s
         <Row
           off={off}
           label={<span id="grp-sep">Split names at</span>}
-          help="The character between the group and the rest of the name."
+          help={
+            saved?.auto && !changed
+              ? 'Detected from your queue names. Pick one and save to keep it.'
+              : 'The character between the group and the rest of the name.'
+          }
         >
           <div className="seg mono" role="group" aria-labelledby="grp-sep">
             {GROUP_SEPS.map((sep) => (

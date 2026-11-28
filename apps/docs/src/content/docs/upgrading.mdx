@@ -1,0 +1,66 @@
+---
+title: Upgrading
+description: Move to a new Bullship version with Docker, Compose, npm or a source checkout.
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components'
+
+Bullship upgrades its SQLite files when it starts, and there is no downgrade.
+[Back up](/docs/data-and-backups/) first if you may want to go back. The
+[changelog](https://github.com/bullshipped/bullship/blob/main/CHANGELOG.md) says what each
+version changed, and starts with what to do when upgrading, such as files to add to your backup.
+
+<Tabs>
+<TabItem label="Docker">
+
+Pull the new image and start a new container on the same volume:
+
+```sh
+docker pull ghcr.io/bullshipped/bullship:0.1
+docker rm -f bullship
+docker run -d --name bullship -p 3200:3200 -v bullship-data:/data \
+  -e REDIS_URL=redis://your-redis:6379 ghcr.io/bullshipped/bullship:0.1
+```
+
+`:0.1` follows patch releases. Change the tag to move to a new minor version.
+
+</TabItem>
+<TabItem label="Compose">
+
+With the image:
+
+```sh
+docker compose pull && docker compose up -d
+```
+
+From a clone, Compose rebuilds the image on every `up`:
+
+```sh
+git pull && docker compose up -d
+```
+
+</TabItem>
+<TabItem label="npm">
+
+```sh
+npm install -g bullship@latest
+```
+
+then restart `bullship`. With `npx`, use `npx bullship@latest`.
+
+</TabItem>
+<TabItem label="Source">
+
+```sh
+git pull && pnpm install && pnpm build
+```
+
+then restart.
+
+</TabItem>
+</Tabs>
+
+## Versions
+
+Bullship is 0.x, and only the newest release gets security fixes, so stay current. Read the
+changelog's entry before moving to a new minor version.

@@ -4,3 +4,4 @@ dist/
 .env
 .box/
 .wrangler/
+.astro/

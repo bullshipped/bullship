@@ -1,0 +1,60 @@
+---
+title: Quick start
+description: Start Bullship with Docker, point it at your Redis and create the admin account.
+---
+
+import { Steps } from '@astrojs/starlight/components'
+
+Bullship needs one thing: the URL of the Redis your BullMQ apps use.
+
+<Steps>
+
+1. **Start Bullship.** Run the image with a volume for its data directory and your Redis URL:
+
+   ```sh
+   docker run -d --name bullship -p 3200:3200 \
+     -v bullship-data:/data \
+     -e REDIS_URL=redis://your-redis:6379 \
+     ghcr.io/bullshipped/bullship
+   ```
+
+   Keep the `-v`: accounts, saved connections, alerts and the activity log live in `/data`.
+   Inside the container `localhost` is the container itself, so use your Redis's host name or
+   address. To reach a Redis on the Docker host, add `--add-host host.docker.internal:host-gateway`
+   and use `redis://host.docker.internal:6379`.
+
+2. **Create the admin account.** Open [http://localhost:3200](http://localhost:3200). The first
+   visit asks you to create the admin account. Do this right away: until it exists, anyone who can
+   open Bullship can create it.
+
+3. **Look at your queues.** The home screen lists the queues that need attention first (failing,
+   stalled or degraded) and why, then a table of every queue, worst first. `⌘K` searches queues
+   and jumps to jobs.
+
+4. **Add your team.** Admins add people in **Settings › Members**, each with a
+   [role](/docs/auth-and-roles/): viewer, operator or admin.
+
+</Steps>
+
+## Turn on worker metrics
+
+Throughput sparklines and queue health use BullMQ's worker metrics. Turn them on in your workers:
+
+```ts
+import { MetricsTime, Worker } from 'bullmq'
+
+new Worker('email', processor, {
+  connection,
+  metrics: { maxDataPoints: MetricsTime.ONE_WEEK },
+})
+```
+
+Without them, health falls back to the failed count. [Metrics history](/docs/metrics-history/)
+works either way, because Bullship records it itself.
+
+## Next steps
+
+- Watch several Redis servers: [Connections](/docs/connections/).
+- Put Bullship behind HTTPS: [Behind a reverse proxy](/docs/reverse-proxy/).
+- Get told when something breaks: [Alerts](/docs/alerts/).
+- Back up the data directory: [Data and backups](/docs/data-and-backups/).

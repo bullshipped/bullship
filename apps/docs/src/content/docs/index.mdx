@@ -1,0 +1,82 @@
+---
+title: Bullship docs
+description: Run, configure and secure Bullship, the self-hosted BullMQ dashboard whose memory stays flat.
+template: splash
+sidebar:
+  label: Overview
+hero:
+  title: Run Bullship on your own Redis.
+  tagline: Bullship is an open-source BullMQ dashboard. It's one container, it needs no database, and it uses about 100 MB whether you have 3 queues or 300.
+  actions:
+    - text: Quick start
+      link: /docs/quick-start/
+      variant: primary
+    - text: All settings
+      link: /docs/configuration/
+      variant: secondary
+---
+
+import { CardGrid, LinkCard } from '@astrojs/starlight/components'
+
+<div class="bs-cmd" role="group" aria-label="Install command">
+  <span class="prompt">$</span>
+  <code>
+    docker run -p 3200:3200 -v bullship-data:/data <span class="k">-e REDIS_URL=redis://host:6379</span>{' '}
+    ghcr.io/bullshipped/bullship
+  </code>
+</div>
+
+## What you'll find here
+
+<CardGrid>
+  <LinkCard
+    title="Install"
+    description="The Docker image, Compose, the npm package, or a build from source."
+    href="/docs/install/"
+  />
+  <LinkCard
+    title="Connections"
+    description="Point Bullship at one Redis or several, with prefixes and queue grouping."
+    href="/docs/connections/"
+  />
+  <LinkCard
+    title="Sign-in and roles"
+    description="Viewers, operators and admins, and a read-only mode for public dashboards."
+    href="/docs/auth-and-roles/"
+  />
+  <LinkCard
+    title="API tokens and MCP"
+    description="Give scripts, CI and AI agents their own tokens, and connect Claude, Cursor or Codex."
+    href="/docs/api-tokens/"
+  />
+  <LinkCard
+    title="Alerts and webhooks"
+    description="Rules on failures, backlogs, workers and Redis, sent to Slack, PagerDuty, email or your own URL."
+    href="/docs/alerts/"
+  />
+  <LinkCard
+    title="Metrics and Prometheus"
+    description="30 days of throughput, wait and run times, and one scrape for every queue."
+    href="/docs/prometheus/"
+  />
+  <LinkCard
+    title="Redaction"
+    description="Hide passwords, tokens and personal data in job payloads from everyone, admins included."
+    href="/docs/redaction/"
+  />
+  <LinkCard
+    title="Security"
+    description="What Bullship stores, what it writes to your Redis, and how to run it in the open."
+    href="/docs/security/"
+  />
+</CardGrid>
+
+## How it works
+
+Bullship reads BullMQ's keys straight from Redis over one connection per Redis, shared by every
+request. Sorting, filtering and error grouping run as Lua scripts inside Redis, so the server gets
+one page of ids and summaries, never a whole job list. Payloads stay in Redis until you open a job.
+
+Everything Bullship keeps for itself (accounts, saved connections, alert rules, metrics history and
+the activity log) goes in one data directory, as SQLite files built into Node and a few small
+files. There is no database to run and no telemetry.

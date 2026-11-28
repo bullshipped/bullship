@@ -3,7 +3,7 @@ title: API tokens
 description: Tokens for scripts, CI and AI agents, with a role, an expiry and an activity trail.
 ---
 
-Scripts, CI and AI agents use API tokens instead of a person's password. Make one in
+Scripts, CI and AI agents use API tokens instead of a person's password. Create one in
 **Settings › API tokens**, then send it as a bearer token to any `/api` route its role allows:
 
 ```sh

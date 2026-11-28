@@ -40,7 +40,8 @@ async function readFacts(redis: Redis): Promise<RedisFacts> {
     f[k] !== undefined && f[k] !== '' && Number.isFinite(Number(f[k])) ? Number(f[k]) : undefined
   return {
     ...(f.redis_version && { version: f.redis_version }),
-    ...(f.redis_mode && { mode: f.redis_mode }),
+    // Valkey 8 reports server_mode instead of redis_mode.
+    ...((f.redis_mode || f.server_mode) && { mode: f.redis_mode || f.server_mode }),
     ...(n('uptime_in_seconds') !== undefined && { uptimeSeconds: n('uptime_in_seconds') }),
     ...(n('used_memory') !== undefined && { usedMemory: n('used_memory') }),
     ...(n('maxmemory') !== undefined && { maxMemory: n('maxmemory') }),

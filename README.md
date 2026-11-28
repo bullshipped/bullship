@@ -212,7 +212,7 @@ as unknown. For example: `ACL SETUSER bullship on >password ~bull:* ~bullship:* 
 
 Redis Cluster isn't supported yet. Bullship talks to the one node in the URL, so it would miss the
 queues stored on other nodes; the Connections page and the Add connection test say so when `INFO`
-reports `redis_mode:cluster`.
+reports `redis_mode:cluster` (`server_mode:cluster` on Valkey).
 
 ### Security
 

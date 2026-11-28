@@ -2,7 +2,9 @@
 
 Bullship's releases, newest first. Upgrading is described in the README under **Upgrading**.
 
-## Unreleased
+## 0.1.1 (2026-11-28)
+
+Security fixes, far fewer Redis commands, and steadier pages.
 
 ### Upgrading
 - With `BULLSHIP_SECRET_KEY` set, back up the new `secret-salt` file with the data directory:
@@ -22,6 +24,26 @@ Bullship's releases, newest first. Upgrading is described in the README under **
   Retry-After, so their flood doesn't make everyone else's views wait.
 - `/api/health` returns only `{"ok":true}` without sign-in.
 - The Docker image declares `VOLUME /data`, and CI pins its actions by commit.
+
+### Fewer Redis commands
+- Bullship sends far fewer commands to Redis when nobody has it open, which matters on Redis
+  billed per command, such as Upstash pay-as-you-go. History, alerts and the Prometheus endpoint
+  ask Redis with one `XREAD` per 100 queues which queues have new BullMQ events, and read only
+  those; a quiet queue keeps its last reading and is read in full every 5 minutes anyway. The
+  history script reads less per queue too.
+- The queue list rereads only the queues that changed, and the job list's default sort and its
+  "N new jobs" count read finish times from Redis's sorted sets instead of from every job.
+- Connection health (`PING` and `INFO`) is checked when the Connections page asks, at most every
+  10 s, instead of every 10 s around the clock.
+
+### Interface
+- Pages draw once, complete: each holds its first draw until its data is in, for up to 300 ms,
+  and the attention bar, job tables, error list, alert editor and tab counts keep their place
+  instead of shifting as data arrives.
+- The UI preloads its fonts, keeps a scrollbar gutter and uses tabular digits, so text doesn't
+  reflow or change width as numbers tick.
+- Keyboard focus is one outline ring on every control, and the alert rule and connection drawers
+  keep Tab inside them like dialogs do.
 
 ### Fixes
 - Settings › Members shows when each person last used Bullship. It used to show when their
@@ -60,17 +82,6 @@ The first version: queues, jobs, errors, workers, schedulers, flows, alerts, sig
   or text bodies, are refused. This mattered most with `BULLSHIP_AUTH=false`.
 - Pages carry a Content-Security-Policy, `X-Frame-Options: DENY`, `nosniff` and
   `Referrer-Policy: no-referrer`, and HSTS when `BULLSHIP_URL` is https.
-
-### Fewer Redis commands
-- Bullship sends far fewer commands to Redis when nobody has it open, which matters on Redis
-  billed per command, such as Upstash pay-as-you-go. History, alerts and the Prometheus endpoint
-  ask Redis with one `XREAD` per 100 queues which queues have new BullMQ events, and read only
-  those; a quiet queue keeps its last reading and is read in full every 5 minutes anyway. The
-  history script reads less per queue too.
-- The queue list rereads only the queues that changed, and the job list's default sort and its
-  "N new jobs" count read finish times from Redis's sorted sets instead of from every job.
-- Connection health (`PING` and `INFO`) is checked when the Connections page asks, at most every
-  10 s, instead of every 10 s around the clock.
 
 ### Redaction
 - Settings › Redaction hides job fields from everyone, admins included: common secret names

@@ -30,6 +30,7 @@ services:
       REDIS_URL: redis://127.0.0.1:6390
       # The address people open: session cookies become Secure and sign-in accepts only this origin.
       BULLSHIP_URL: https://bullship--muros.onamp.dev
-      # A public demo: nobody signs in, every visitor is a viewer, and connections stay as they are.
-      BULLSHIP_AUTH: viewer
+      # Sign-in is on while the team tests the private demo. For the public demo, uncomment this:
+      # nobody signs in, every visitor is a viewer, and connections stay as they are.
+      # BULLSHIP_AUTH: viewer
       BULLSHIP_CONNECTIONS_EDITABLE: "false"

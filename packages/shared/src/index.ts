@@ -464,6 +464,8 @@ export interface HealthResponse {
   process: { rssBytes: number; heapUsedBytes: number; uptimeSeconds: number }
   redisClients: number
   caches: Record<string, number>
+  /** Metrics history on disk, and each connection's last sampling round. */
+  history?: { rows: number; bytes: number; rounds: Record<string, { ms: number; queues: number; at: number }> }
 }
 
 /**
@@ -488,6 +490,7 @@ export interface MeResponse {
 export * from './verdict.ts'
 export * from './grouping.ts'
 export * from './alerts.ts'
+export * from './history.ts'
 import type { GroupingSettings, QueueGroup } from './grouping.ts'
 
 /** One job in a flow, in depth-first order. */

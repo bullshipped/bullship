@@ -45,6 +45,8 @@ export interface Config {
   logRequests: boolean
   /** The bearer token a Prometheus scraper sends to /api/metrics. */
   metricsToken?: string
+  /** BULLSHIP_HISTORY_DAYS: how long metrics history is kept, 1 to 90 days; 0 turns it off. */
+  historyDays: number
 }
 
 const URL_VAR = /^BULLSHIP_REDIS_URL_([A-Z0-9_]+)$/
@@ -104,7 +106,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     smtpUrl: env.BULLSHIP_SMTP_URL || undefined,
     smtpFrom: env.BULLSHIP_SMTP_FROM || undefined,
     metricsToken: env.BULLSHIP_METRICS_TOKEN || undefined,
+    historyDays: historyDays(env.BULLSHIP_HISTORY_DAYS),
   }
+}
+
+function historyDays(value: string | undefined): number {
+  if (value === undefined || value === '') return 30
+  const n = Number(value)
+  if (!Number.isInteger(n) || n < 0 || n > 90)
+    throw new Error('BULLSHIP_HISTORY_DAYS must be a whole number from 0 to 90')
+  return n
 }
 
 /** <base>_GROUP_SEP and <base>_GROUP_DEPTH, or undefined when neither is set. A bad value stops startup. */

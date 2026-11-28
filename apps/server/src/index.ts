@@ -7,6 +7,7 @@ import { Hono, type Context } from 'hono'
 import { secureHeaders } from 'hono/secure-headers'
 import { AlertService } from './alerts.ts'
 import { createApi } from './app.ts'
+import { HistoryService } from './history.ts'
 import { AuditLog } from './audit.ts'
 import { ConnectionMonitor } from './connection-health.ts'
 import { createAuth } from './auth.ts'
@@ -59,6 +60,12 @@ const alerts = await startup(`opening ${join(config.dataDir, 'alerts.db')}`, () 
 )
 const audit = await startup(`opening ${join(config.dataDir, 'audit.db')}`, () => AuditLog.open(config.dataDir))
 alerts.start()
+const history = config.historyDays
+  ? await startup(`opening ${join(config.dataDir, 'history.db')}`, () =>
+      HistoryService.open(service, { dataDir: config.dataDir, keepDays: config.historyDays })
+    )
+  : undefined
+history?.start(() => store.list().map((c) => c.id))
 const monitor = new ConnectionMonitor(pool, service)
 monitor.start(() => store.list().map((c) => c.id))
 
@@ -115,6 +122,7 @@ app.route(
     email: !!mail,
     trustedProxies: config.trustedProxies,
     metricsToken: config.metricsToken,
+    history,
   })
 )
 
@@ -146,6 +154,7 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, () => {
     server.close()
     alerts.stop()
+    history?.stop()
     monitor.stop()
     void pool.close().finally(() => process.exit(0))
   })

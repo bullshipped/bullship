@@ -1,4 +1,4 @@
-// One queue: the health overview, then section tabs (?view=jobs|errors|workers|schedulers|settings).
+// One queue: the health overview, then section tabs (?view=jobs|errors|workers|history|schedulers|settings).
 import { Pause, Pin, Play, Plus, RotateCcw } from 'lucide-react'
 import { useState } from 'react'
 import type { ErrorTabResponse, QueueDetail } from '@bullship/shared'
@@ -6,6 +6,7 @@ import { verdictOf } from '@bullship/shared'
 import { formatCount, post, usePolled } from './api.ts'
 import { Action, Frame, LoadError, NotFound, useConfirm } from './components.tsx'
 import { ErrorsTab } from './ErrorsTab.tsx'
+import { HistoryTab } from './HistoryTab.tsx'
 import { AddJobDialog } from './JobDialogs.tsx'
 import { JobsTab } from './JobsTab.tsx'
 import { usePins } from './pins.ts'
@@ -18,11 +19,12 @@ import { go, homeHref, queueHref, withParams } from './router.ts'
 import { useDenied } from './auth.tsx'
 
 const enc = encodeURIComponent
-const VIEWS = ['jobs', 'errors', 'workers', 'schedulers', 'settings'] as const
+const VIEWS = ['jobs', 'errors', 'workers', 'history', 'schedulers', 'settings'] as const
 const VIEW_LABEL: Record<(typeof VIEWS)[number], string> = {
   jobs: 'Jobs',
   errors: 'Errors',
   workers: 'Workers',
+  history: 'History',
   schedulers: 'Schedulers',
   settings: 'Settings',
 }
@@ -226,6 +228,8 @@ export function QueuePage({
           <ErrorsTab conn={conn} queue={queue} base={base} params={params} set={set} ask={ask} setNote={setNote} />
         ) : view === 'workers' ? (
           <WorkersTab conn={conn} queue={queue} base={base} />
+        ) : view === 'history' ? (
+          <HistoryTab base={base} params={params} set={set} />
         ) : view === 'schedulers' ? (
           <SchedulersTab conn={conn} queue={queue} base={base} ask={ask} setNote={setNote} />
         ) : (

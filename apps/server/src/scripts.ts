@@ -931,3 +931,61 @@ while budget > 0 do
 end
 return out
 `
+
+/**
+ * History: one 15-second reading of a queue. KEYS[1] queue key prefix ("bull:<queue>:"),
+ * ARGV[1] the previous reading's end (exclusive), ARGV[2] this one's end (ms), ARGV[3] the most
+ * jobs to sample per state, ARGV[4] a minute boundary inside the window (or 0).
+ *
+ * For completed and failed: how many jobs finished in the window and before the boundary, BullMQ's
+ * metrics counter (-1 when metrics are off), the finish time of the oldest job Redis still keeps and
+ * how many it keeps, then up to ARGV[3] jobs evenly spaced through the window by rank (ZRANGE by
+ * index is O(log N), so a busy minute costs the same as a quiet one).
+ * Returns {completed n, n before, counter, oldest kept, kept, k, the same six for failed, waiting, oldest
+ * ready time, then k × (timestamp, processedOn, finishedOn, delay, atm) for completed, then failed}.
+ */
+export const HISTORY_READING = `
+local base, from, to, cap, edge = KEYS[1], ARGV[1], ARGV[2], tonumber(ARGV[3]), tonumber(ARGV[4])
+local head, rows = {}, {}
+for _, state in ipairs({'completed', 'failed'}) do
+  local key = base .. state
+  local n = redis.call('ZCOUNT', key, '(' .. from, to)
+  local before = 0
+  if n > 0 and edge > 0 then before = redis.call('ZCOUNT', key, '(' .. from, '(' .. edge) end
+  local counter = redis.call('HGET', base .. 'metrics:' .. state, 'count')
+  local k = math.min(n, cap)
+  head[#head + 1] = n
+  head[#head + 1] = before
+  head[#head + 1] = counter and tonumber(counter) or -1
+  head[#head + 1] = tonumber(redis.call('ZRANGE', key, 0, 0, 'WITHSCORES')[2]) or 0
+  head[#head + 1] = redis.call('ZCARD', key)
+  head[#head + 1] = k
+  if k > 0 then
+    local first = redis.call('ZCOUNT', key, '-inf', from)
+    for i = 0, k - 1 do
+      local id = redis.call('ZRANGE', key, first + math.floor(i * n / k), first + math.floor(i * n / k))[1]
+      local f = id and redis.call('HMGET', base .. id, 'timestamp', 'processedOn', 'finishedOn', 'delay', 'atm', 'opts') or {}
+      -- BullMQ sets the hash's delay to 0 when it promotes a delayed job; opts keeps the delay asked for.
+      local delay = tonumber(f[4]) or 0
+      if f[6] and #f[6] < 65536 then delay = math.max(delay, tonumber(string.match(f[6], '"delay":(%d+)')) or 0) end
+      f[4] = delay
+      for j = 1, 5 do rows[#rows + 1] = tonumber(f[j]) or 0 end
+    end
+  end
+end
+local waiting = redis.call('LLEN', base .. 'wait') + redis.call('LLEN', base .. 'paused') + redis.call('ZCARD', base .. 'prioritized')
+local oldest = 0
+for _, list in ipairs({'wait', 'paused'}) do
+  local id = redis.call('LINDEX', base .. list, -1)
+  if id and string.sub(id, 1, 2) == '0:' then id = redis.call('LINDEX', base .. list, -2) end
+  if id then
+    local f = redis.call('HMGET', base .. id, 'timestamp', 'delay')
+    local ready = (tonumber(f[1]) or 0) + (tonumber(f[2]) or 0)
+    if ready > 0 and (oldest == 0 or ready < oldest) then oldest = ready end
+  end
+end
+head[#head + 1] = waiting
+head[#head + 1] = oldest
+for _, v in ipairs(rows) do head[#head + 1] = v end
+return head
+`

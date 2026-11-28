@@ -30,6 +30,12 @@ Bullship's releases, newest first. Upgrading is described in the README under **
   BullMQ's own metric names, completed and failed totals, oldest waiting age, workers and paused,
   and whether each connection answered. Prometheus authenticates with `BULLSHIP_METRICS_TOKEN`.
 
+### Metrics history
+- A History tab on each queue: throughput, wait time and run time (p50 and p95), and the age of
+  the oldest waiting job, over 1 h, 24 h, 7 d or 30 d, compared with the period before. Bullship
+  reads each queue every 15 seconds and keeps the readings in `history.db` in the data directory,
+  not in Redis. `BULLSHIP_HISTORY_DAYS` sets how long (default 30, up to 90; `0` turns it off).
+
 ### Security
 - Requests over 1 MB are refused before they are read (16 MB for editing a job's data). One
   anonymous 150 MB request could previously exhaust a small container's memory.

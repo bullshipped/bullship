@@ -28,6 +28,7 @@ import {
   atLeast,
   DEFAULT_REDACTED_FIELDS,
   ERROR_WINDOWS,
+  HISTORY_RANGE_IDS,
   JOB_SORTS,
   JOB_STATES,
   JOB_TABS,
@@ -35,6 +36,7 @@ import {
   QUEUE_SORTS,
 } from '@bullship/shared'
 import type { AlertService } from './alerts.ts'
+import type { HistoryService } from './history.ts'
 import { describeWrite, type AuditLog } from './audit.ts'
 import { testConnection, type ConnectionMonitor } from './connection-health.ts'
 import { me, requireRole, type Auth, type AuthEnv } from './auth.ts'
@@ -73,6 +75,8 @@ export function createApi(
     trustedProxies?: string[]
     /** BULLSHIP_METRICS_TOKEN: the bearer token a Prometheus scraper sends to /api/metrics. */
     metricsToken?: string
+    /** Metrics history; without it the history routes answer 404. */
+    history?: HistoryService
   } = { dataDir: '' }
 ) {
   const api = new Hono<AuthEnv>()
@@ -140,6 +144,9 @@ export function createApi(
       process: { rssBytes: memory.rss, heapUsedBytes: memory.heapUsed, uptimeSeconds: Math.round(process.uptime()) },
       redisClients: pool.openClients(),
       caches: service.cacheSizes(),
+      ...(general.history && {
+        history: { ...general.history.size(), rounds: Object.fromEntries(general.history.lastRound) },
+      }),
     }
     return c.json(body)
   })
@@ -253,6 +260,7 @@ export function createApi(
     // Alert data first: if removing the connection then fails, it still works, minus its alerts.
     store.assertRemovable(id)
     alerts.removeConnection(id)
+    general.history?.removeConnection(id)
     await store.remove(id)
     service.forgetQueues(id)
     monitor.forget(id)
@@ -281,6 +289,18 @@ export function createApi(
   q.post('/refresh', (c) => {
     service.forgetQueues(c.req.param('conn')!)
     return c.json({ ok: true })
+  })
+
+  const historyOf = (c: Context) => {
+    if (!general.history) throw new NotFoundError('Metrics history is off')
+    const range = oneOf(c.req.query('range'), HISTORY_RANGE_IDS, 'range') ?? '24h'
+    if (!general.history.ranges().includes(range))
+      throw new BadRequest(`This server keeps history for ${general.history.ranges().at(-1)}; pick a shorter range`)
+    return { history: general.history, range }
+  }
+  q.get('/:queue/history', (c) => {
+    const { history, range } = historyOf(c)
+    return c.json(history.queue(c.req.param('conn')!, c.req.param('queue'), range))
   })
 
   q.get('/:queue', async (c) => c.json(await service.queueDetail(c.req.param('conn')!, c.req.param('queue'))))

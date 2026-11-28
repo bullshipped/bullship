@@ -16,6 +16,10 @@ Every view lives in the URL, `⌘K` searches queues and jumps to jobs, and `j`/`
 rows. The job page shows when the job was added, started and finished, each attempt and backoff on
 one time bar (earlier attempts' times come from the queue's event stream), each attempt's stack
 trace, logs split by attempt, and the job's data, which you can edit or duplicate into a new job.
+The History tab shows each queue's throughput, wait time and run time (p50 and p95) and the age of
+its oldest waiting job over the last hour, 24 hours, 7 days or 30 days, compared with the period
+before. Bullship reads every queue once every 15 seconds and keeps the readings in its own data
+directory, not in your Redis. A round costs Redis about 2 ms for 40 queues.
 The Schedulers page lists every job scheduler on the connection, filterable by queue.
 The Flows page lists parent jobs and their children across queues, says when a parent is stuck behind
 a child that is out of attempts, and draws each flow as a waterfall.
@@ -87,7 +91,7 @@ All settings are environment variables:
 | `BULLSHIP_REDIS_URL_<NAME>_PREFIX` | `bull` | BullMQ key prefix for that connection |
 | `BULLSHIP_REDIS_URL_<NAME>_GROUP_SEP` | `.` | How the Queues page groups that connection's queues: `.` `:` `-` `_` `/`, or `off` (`BULLSHIP_GROUP_SEP` for `REDIS_URL`) |
 | `BULLSHIP_REDIS_URL_<NAME>_GROUP_DEPTH` | `1` | Group by the first 1 or 2 parts of the name (`BULLSHIP_GROUP_DEPTH` for `REDIS_URL`) |
-| `BULLSHIP_DATA_DIR` | `~/.bullship` (`/data` in the image) | Where accounts, connections added in the app, alerts and the activity log are saved |
+| `BULLSHIP_DATA_DIR` | `~/.bullship` (`/data` in the image) | Where accounts, connections added in the app, alerts, metrics history and the activity log are saved |
 | `BULLSHIP_SECRET_KEY` | | Encrypts the saved connection URLs |
 | `BULLSHIP_CONNECTIONS_EDITABLE` | `true` | `false` stops the app from adding or removing connections |
 | `BULLSHIP_AUTH` | `true` | `false` turns sign-in off: everyone who can open Bullship is an admin. `viewer` turns it off with everyone a viewer, for a public read-only Bullship such as a demo |
@@ -96,6 +100,7 @@ All settings are environment variables:
 | `BULLSHIP_TRUSTED_PROXIES` | | Addresses or CIDRs of your reverse proxies, comma-separated; sign-in rate limits then count the client address they forward (see [Behind a reverse proxy](#behind-a-reverse-proxy)) |
 | `BULLSHIP_SMTP_URL` | | An SMTP server, `smtp://user:pass@host:587` or `smtps://user:pass@host:465`: email alert destinations, and with `BULLSHIP_URL` password reset by email |
 | `BULLSHIP_SMTP_FROM` | `Bullship <bullship@<smtp host>>` | The From address of Bullship's email |
+| `BULLSHIP_HISTORY_DAYS` | `30` | Days of metrics history to keep, 1 to 90 (90 adds a 90-day range); `0` turns it off |
 | `BULLSHIP_LOG` | | `requests` prints one line per request |
 | `BULLSHIP_METRICS_TOKEN` | | The bearer token Prometheus sends to `/api/metrics` (see [Prometheus](#prometheus)) |
 | `PORT` | `3200` | |
@@ -121,12 +126,13 @@ if you may want to go back. [CHANGELOG.md](CHANGELOG.md) says what each version 
 ### Backups
 
 Everything Bullship keeps is in the data directory: `auth.db` (accounts and sessions), `alerts.db`
-(alert rules, destinations, history), `audit.db` (activity), `connections.json`, `redaction.json` and `auth-secret`.
+(alert rules, destinations, history), `audit.db` (activity), `history.db` (metrics history),
+`connections.json`, `redaction.json` and `auth-secret`.
 Your queues stay in Redis. The `.db` files run in SQLite's WAL mode, so copy them with SQLite's
 backup command while Bullship runs, or stop Bullship and copy the directory:
 
 ```sh
-for f in auth alerts audit; do sqlite3 /data/$f.db ".backup /backup/$f.db"; done
+for f in auth alerts audit history; do sqlite3 /data/$f.db ".backup /backup/$f.db"; done
 cp /data/connections.json /data/auth-secret /backup/
 cp /data/redaction.json /backup/  # once an admin has saved Settings › Redaction
 ```

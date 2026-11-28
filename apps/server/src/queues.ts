@@ -63,6 +63,7 @@ import {
   FLOW_ROOTS,
   FLOW_TREE,
   FRESH_JOBS,
+  HISTORY_READING,
   JOB_NAMES,
   JOB_DETAIL,
   JOB_RUNS,
@@ -151,6 +152,9 @@ type ScriptClient = Redis & {
   bsStalled(eventsKey: string, since: number, budget: number): Promise<number[]>
 }
 
+/** One queue's raw history reading (see HISTORY_READING), or null when Redis refused the script. */
+export type HistoryRow = number[] | null
+
 const withScripts = new WeakSet<Redis>()
 function scripts(client: Redis): ScriptClient {
   if (!withScripts.has(client)) {
@@ -170,6 +174,7 @@ function scripts(client: Redis): ScriptClient {
     client.defineCommand('bsFlowTree', { numberOfKeys: 1, lua: FLOW_TREE })
     client.defineCommand('bsBacklog', { numberOfKeys: 1, lua: QUEUE_BACKLOG })
     client.defineCommand('bsStalled', { numberOfKeys: 1, lua: STALLED_EVENTS })
+    client.defineCommand('bsHistory', { numberOfKeys: 1, lua: HISTORY_READING })
     withScripts.add(client)
   }
   return client as ScriptClient
@@ -1902,6 +1907,27 @@ export class QueueService {
       this.counts.invalidate(connectionId)
       this.heavyResults.invalidate(`${connectionId}\u0000`)
     }
+  }
+
+  /**
+   * One history reading for each queue, pipelined. Each script reads a bounded number of jobs
+   * (`sample` per state), so a batch blocks Redis for about a millisecond however busy the queues are.
+   */
+  async historyReadings(
+    connectionId: string,
+    queues: Array<{ name: string; from: number; edge: number }>,
+    to: number,
+    sample: number
+  ): Promise<HistoryRow[]> {
+    const redis = scripts(await this.pool.get(connectionId))
+    const pipeline = redis.pipeline() as unknown as {
+      bsHistory(...args: Array<string | number>): void
+      exec(): Promise<Array<[Error | null, unknown]> | null>
+    }
+    for (const q of queues) pipeline.bsHistory(this.queueKey(connectionId, q.name), q.from, to, sample, q.edge)
+    const results = (await pipeline.exec()) ?? []
+    throwIfLost(results)
+    return results.map(([error, value]) => (error ? null : (value as unknown[]).map(Number)))
   }
 
   forgetQueues(connectionId: string) {

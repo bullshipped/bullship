@@ -1,0 +1,534 @@
+// Metrics history. Every 15 seconds Bullship reads each queue once (HISTORY_READING: finished
+// counts, a small even sample of the jobs that finished, the waiting count and the oldest waiting
+// job) and keeps per-minute rows, rolled up into hours, in its own SQLite file
+// (<dataDir>/history.db). Nothing is written to the Redis being watched, and the current minute is
+// the only thing held in memory.
+//
+// Wait and run times are kept as log-scale histograms (buckets 15% wide), so minutes merge into
+// hours and hours into any range exactly, and a p95 is within about 7% of the true value.
+import { mkdirSync } from 'node:fs'
+import { join } from 'node:path'
+import type { DatabaseSync, StatementSync } from 'node:sqlite'
+import { HISTORY_RANGES, type HistoryRange, type Percentiles, type QueueHistory } from '@bullship/shared'
+import type { QueueService } from './queues.ts'
+
+export const READ_INTERVAL_MS = 15_000
+/** Finished jobs sampled per state and reading: up to 32 a minute each for wait and run times. */
+const SAMPLE = 8
+/** Queues per pipeline; each pipeline holds Redis for well under a millisecond per queue. */
+const BATCH = 25
+const MINUTE = 60_000
+const HOUR = 3_600_000
+const DAY = 24 * HOUR
+/** Minute rows are kept two days (the 24 h range and the 24 h before it), hours for `days`. */
+const KEEP_MINUTES_MS = 2 * DAY + HOUR
+
+const GROWTH = 1.15
+const LOG_GROWTH = Math.log(GROWTH)
+const bucketOf = (ms: number) => (ms < 1 ? 0 : 1 + Math.floor(Math.log(ms) / LOG_GROWTH))
+/** A bucket's geometric middle. */
+const valueOf = (b: number) => (b === 0 ? 0 : GROWTH ** (b - 0.5))
+
+/** Weighted counts per bucket, and the longest value seen. */
+interface Hist {
+  b: Map<number, number>
+  max: number
+}
+const newHist = (): Hist => ({ b: new Map(), max: 0 })
+
+function add(h: Hist, ms: number, weight: number) {
+  const k = bucketOf(ms)
+  h.b.set(k, (h.b.get(k) ?? 0) + weight)
+  if (ms > h.max) h.max = ms
+}
+
+/** Stored as JSON: [max, bucket, weight, bucket, weight, …]. */
+function encode(h: Hist): string | null {
+  if (!h.b.size) return null
+  const out = [Math.round(h.max)]
+  for (const [k, w] of h.b) out.push(k, Math.round(w * 100) / 100)
+  return JSON.stringify(out)
+}
+
+function decodeInto(into: Hist, text: string | null) {
+  if (!text) return
+  const a = JSON.parse(text) as number[]
+  if (a[0] > into.max) into.max = a[0]
+  for (let i = 1; i < a.length; i += 2) into.b.set(a[i], (into.b.get(a[i]) ?? 0) + a[i + 1])
+}
+
+export function percentiles(h: Hist): Percentiles | null {
+  let total = 0
+  for (const w of h.b.values()) total += w
+  if (total <= 0) return null
+  const keys = [...h.b.keys()].sort((a, b) => a - b)
+  const at = (q: number) => {
+    let cum = 0
+    for (const k of keys) {
+      cum += h.b.get(k)!
+      if (cum >= q * total) return Math.min(Math.round(valueOf(k)), Math.round(h.max))
+    }
+    return Math.round(h.max)
+  }
+  return { p50: at(0.5), p95: at(0.95), p99: at(0.99), max: Math.round(h.max), n: Math.round(total) }
+}
+
+/** One minute (or hour) of one queue. */
+interface Point {
+  at: number
+  completed: number
+  failed: number
+  waiting: number | null
+  oldest: number | null
+  wait: Hist
+  run: Hist
+  exact: boolean
+}
+const newPoint = (at: number): Point => ({
+  at,
+  completed: 0,
+  failed: 0,
+  waiting: null,
+  oldest: null,
+  wait: newHist(),
+  run: newHist(),
+  exact: true,
+})
+
+/** What the sampler remembers between readings of one queue. */
+interface QueueState {
+  to: number
+  /** BullMQ's completed and failed counters at the last reading, -1 when metrics are off. */
+  counters: [number, number]
+  /** How many completed and failed jobs Redis kept at the last reading. */
+  kept: [number, number]
+  /** The minutes not yet written: at most the previous and the current one. */
+  points: Map<number, Point>
+}
+
+type Row = {
+  queue?: string
+  at: number
+  completed: number
+  failed: number
+  waiting: number | null
+  oldest: number | null
+  wait: string | null
+  run: string | null
+  exact: number
+}
+
+export class HistoryService {
+  private readonly db: DatabaseSync
+  private readonly service: QueueService
+  private readonly keepMs: number
+  private readonly states = new Map<string, Map<string, QueueState>>()
+  /** Per connection, the coverage run being extended (its rowid) and where it ends. */
+  private readonly runs = new Map<string, { id: number; end: number }>()
+  private readonly busy = new Set<string>()
+  private timer?: ReturnType<typeof setInterval>
+  private connections: () => string[] = () => []
+  private readonly upsert: StatementSync
+  private readonly existing: StatementSync
+  /** How long the last round took per connection, and how many queues it read, for /api/health. */
+  readonly lastRound = new Map<string, { ms: number; queues: number; at: number }>()
+
+  private constructor(db: DatabaseSync, service: QueueService, keepDays: number) {
+    this.db = db
+    this.service = service
+    this.keepMs = keepDays * DAY
+    this.existing = db.prepare(
+      'SELECT at, completed, failed, waiting, oldest, wait, run, exact FROM points WHERE conn = ? AND queue = ? AND res = ? AND at = ?'
+    )
+    this.upsert = db.prepare(
+      `INSERT INTO points (conn, queue, res, at, completed, failed, waiting, oldest, wait, run, exact)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (conn, queue, res, at) DO UPDATE SET completed = excluded.completed, failed = excluded.failed,
+         waiting = excluded.waiting, oldest = excluded.oldest, wait = excluded.wait, run = excluded.run, exact = excluded.exact`
+    )
+  }
+
+  static async open(service: QueueService, opts: { dataDir: string; keepDays?: number }): Promise<HistoryService> {
+    const { DatabaseSync } = await import('node:sqlite')
+    mkdirSync(opts.dataDir, { recursive: true, mode: 0o700 })
+    const db = new DatabaseSync(join(opts.dataDir, 'history.db'))
+    db.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = NORMAL;
+      PRAGMA cache_size = -1024;
+      CREATE TABLE IF NOT EXISTS points (conn TEXT NOT NULL, queue TEXT NOT NULL, res INTEGER NOT NULL, at INTEGER NOT NULL,
+        completed REAL NOT NULL, failed REAL NOT NULL, waiting INTEGER, oldest INTEGER, wait TEXT, run TEXT, exact INTEGER NOT NULL,
+        PRIMARY KEY (conn, queue, res, at)) WITHOUT ROWID;
+      CREATE INDEX IF NOT EXISTS points_at ON points (conn, res, at);
+      CREATE TABLE IF NOT EXISTS coverage (id INTEGER PRIMARY KEY AUTOINCREMENT, conn TEXT NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS rolled (conn TEXT PRIMARY KEY, upto INTEGER NOT NULL);
+    `)
+    return new HistoryService(db, service, opts.keepDays ?? 30)
+  }
+
+  start(connections: () => string[]) {
+    this.connections = connections
+    this.timer = setInterval(() => void this.tick(), READ_INTERVAL_MS)
+    this.timer.unref()
+    void this.tick()
+  }
+
+  stop() {
+    clearInterval(this.timer)
+    // Keep the minute in progress, so a restart loses at most the 15 s since the last reading.
+    for (const [conn, queues] of this.states) for (const [queue, s] of queues) this.flush(conn, queue, s, Infinity)
+  }
+
+  /** Forgets a removed connection's history. */
+  removeConnection(conn: string) {
+    this.states.delete(conn)
+    this.runs.delete(conn)
+    for (const t of ['points', 'coverage', 'rolled']) this.db.prepare(`DELETE FROM ${t} WHERE conn = ?`).run(conn)
+  }
+
+  /** One reading of every connection; a connection still reading from the last tick is skipped. */
+  async tick(now = Date.now(), connections = this.connections()) {
+    await Promise.all(
+      connections.map(async (conn) => {
+        if (this.busy.has(conn)) return
+        this.busy.add(conn)
+        try {
+          await this.read(conn, now)
+        } catch {
+          // Redis is down or reconnecting: the gap shows as no data, and reading resumes next tick.
+        } finally {
+          this.busy.delete(conn)
+        }
+      })
+    )
+    this.prune(now)
+  }
+
+  private async read(conn: string, to: number) {
+    const started = performance.now()
+    const { names } = await this.service.listNames(conn)
+    let states = this.states.get(conn)
+    if (!states) this.states.set(conn, (states = new Map()))
+    const edge = Math.floor(to / MINUTE) * MINUTE
+    for (let i = 0; i < names.length; i += BATCH) {
+      const batch = names.slice(i, i + BATCH).map((name) => {
+        const prev = states.get(name)
+        // After a gap (Redis down, Bullship paused) start over instead of smearing it into one minute.
+        const from = prev && to - prev.to <= 2 * READ_INTERVAL_MS + 5_000 ? prev.to : to - READ_INTERVAL_MS
+        return { name, from, edge: edge > from ? edge : 0 }
+      })
+      const rows = await this.service.historyReadings(conn, batch, to, SAMPLE)
+      this.db.exec('BEGIN')
+      try {
+        batch.forEach((q, j) => {
+          const row = rows[j]
+          if (row) this.apply(conn, q.name, states, row, q.from, to, q.edge)
+        })
+        this.db.exec('COMMIT')
+      } catch (e) {
+        this.db.exec('ROLLBACK')
+        throw e
+      }
+    }
+    // Queues that went away keep their rows; only their state in memory goes.
+    const live = new Set(names)
+    for (const [name, s] of states)
+      if (!live.has(name)) {
+        this.flush(conn, name, s, Infinity)
+        states.delete(name)
+      }
+    this.cover(conn, to)
+    this.rollup(conn, to)
+    this.lastRound.set(conn, { ms: Math.round(performance.now() - started), queues: names.length, at: to })
+  }
+
+  private apply(
+    conn: string,
+    queue: string,
+    states: Map<string, QueueState>,
+    row: number[],
+    from: number,
+    to: number,
+    edge: number
+  ) {
+    const prev = states.get(queue)
+    const s: QueueState =
+      prev && prev.to === from
+        ? prev
+        : { to: from, counters: [-1, -1], kept: [-1, -1], points: prev?.points ?? new Map() }
+    const minuteOf = (t: number) => Math.floor(t / MINUTE) * MINUTE
+    const point = (t: number) => {
+      const m = minuteOf(t)
+      let p = s.points.get(m)
+      if (!p) s.points.set(m, (p = newPoint(m)))
+      return p
+    }
+    const current = point(to - 1)
+    let k = 0
+    const heads: Array<{ n: number; before: number; counter: number; oldestKept: number; kept: number; take: number }> =
+      []
+    for (let st = 0; st < 2; st++) {
+      const [n, before, counter, oldestKept, kept, take] = row.slice(k, k + 6)
+      heads.push({ n, before, counter, oldestKept, kept, take })
+      k += 6
+    }
+    const waiting = row[k]
+    const oldestReady = row[k + 1]
+    k += 2
+    heads.forEach((h, st) => {
+      const fresh = !!prev && prev.to === from
+      const was = fresh ? s.counters[st] : -1
+      const keptBefore = fresh ? s.kept[st] : -1
+      // BullMQ's own counter is exact even when removeOnComplete deletes jobs at once; without
+      // metrics, count the finished jobs Redis still keeps from the window.
+      const counted = h.counter >= 0 && was >= 0 && h.counter >= was
+      const total = counted ? h.counter - was : h.n
+      const early = edge && h.n ? Math.round((total * h.before) / h.n) : 0
+      const field = st === 0 ? 'completed' : 'failed'
+      if (early) point(edge - 1)[field] += early
+      current[field] += total - early
+      // Without the counter, jobs from this window may be gone already: Redis keeps nothing older than
+      // the window, and it dropped jobs since the last reading (removeOnComplete below 15 s of jobs).
+      if (!counted && keptBefore >= 0 && h.oldestKept > from && h.kept < keptBefore + h.n) current.exact = false
+      s.counters[st] = h.counter
+      s.kept[st] = h.kept
+      const weight = h.take ? h.n / h.take : 0
+      for (let i = 0; i < h.take; i++, k += 5) {
+        const [timestamp, processedOn, finishedOn, delay, atm] = row.slice(k, k + 5)
+        if (!finishedOn) continue
+        const p = point(finishedOn)
+        if (processedOn && finishedOn >= processedOn) add(p.run, finishedOn - processedOn, weight)
+        // processedOn is the latest attempt's start, so only a first attempt tells how long the job waited.
+        if (processedOn && timestamp && atm <= 1) add(p.wait, Math.max(0, processedOn - timestamp - delay), weight)
+      }
+    })
+    current.waiting = Math.max(current.waiting ?? 0, waiting)
+    current.oldest = Math.max(current.oldest ?? 0, oldestReady ? Math.max(0, to - oldestReady) : 0)
+    s.to = to
+    states.set(queue, s)
+    this.flush(conn, queue, s, minuteOf(to))
+  }
+
+  /** Writes the minutes before `before`. Quiet minutes (nothing finished, nothing waiting) write nothing. */
+  private flush(conn: string, queue: string, s: QueueState, before: number) {
+    for (const [m, p] of s.points) {
+      if (m >= before) continue
+      s.points.delete(m)
+      this.write(conn, queue, MINUTE, p)
+    }
+  }
+
+  /** Adds a point to the row already stored for its minute or hour, if any (after a restart, say). */
+  private write(conn: string, queue: string, res: number, p: Point) {
+    if (!p.completed && !p.failed && !p.waiting && !p.wait.b.size && !p.run.b.size) return
+    const old = this.existing.get(conn, queue, res, p.at) as Row | undefined
+    if (old) fold(p, old)
+    this.upsert.run(
+      conn,
+      queue,
+      res,
+      p.at,
+      p.completed,
+      p.failed,
+      p.waiting,
+      p.oldest,
+      encode(p.wait),
+      encode(p.run),
+      p.exact ? 1 : 0
+    )
+  }
+
+  /** Records that Bullship was reading at `to`, so a chart tells a quiet minute from one it missed. */
+  private cover(conn: string, to: number) {
+    let run = this.runs.get(conn)
+    if (!run) {
+      const last = this.db
+        .prepare('SELECT id, end FROM coverage WHERE conn = ? ORDER BY end DESC LIMIT 1')
+        .get(conn) as { id: number; end: number } | undefined
+      if (last) run = { id: Number(last.id), end: Number(last.end) }
+    }
+    if (run && to - run.end <= 2 * READ_INTERVAL_MS + 5_000) {
+      this.db.prepare('UPDATE coverage SET end = ? WHERE id = ?').run(to, run.id)
+      run.end = to
+    } else {
+      const r = this.db
+        .prepare('INSERT INTO coverage (conn, start, end) VALUES (?, ?, ?)')
+        .run(conn, to - READ_INTERVAL_MS, to)
+      run = { id: Number(r.lastInsertRowid), end: to }
+    }
+    this.runs.set(conn, run)
+  }
+
+  /** Sums each finished hour's minute rows into one hour row. */
+  private rollup(conn: string, now: number) {
+    const hour = Math.floor(now / HOUR) * HOUR
+    const row = this.db.prepare('SELECT upto FROM rolled WHERE conn = ?').get(conn) as { upto: number } | undefined
+    const from = row ? Number(row.upto) : hour - KEEP_MINUTES_MS
+    if (from >= hour) return
+    const rows = this.db
+      .prepare(
+        'SELECT queue, at, completed, failed, waiting, oldest, wait, run, exact FROM points WHERE conn = ? AND res = ? AND at >= ? AND at < ?'
+      )
+      .all(conn, MINUTE, from, hour) as unknown as Row[]
+    const hours = new Map<string, Point>()
+    for (const r of rows) {
+      const at = Math.floor(r.at / HOUR) * HOUR
+      const key = `${r.queue}\u0000${at}`
+      let p = hours.get(key)
+      if (!p) hours.set(key, (p = newPoint(at)))
+      fold(p, r)
+    }
+    this.db.exec('BEGIN')
+    try {
+      for (const [key, p] of hours) this.write(conn, key.split('\u0000')[0], HOUR, p)
+      this.db
+        .prepare('INSERT INTO rolled (conn, upto) VALUES (?, ?) ON CONFLICT (conn) DO UPDATE SET upto = excluded.upto')
+        .run(conn, hour)
+      this.db.exec('COMMIT')
+    } catch (e) {
+      this.db.exec('ROLLBACK')
+      throw e
+    }
+  }
+
+  private prunedAt = 0
+  private prune(now: number) {
+    if (now - this.prunedAt < HOUR) return
+    this.prunedAt = now
+    this.db.prepare('DELETE FROM points WHERE res = ? AND at < ?').run(MINUTE, now - KEEP_MINUTES_MS)
+    this.db.prepare('DELETE FROM points WHERE res = ? AND at < ?').run(HOUR, now - this.keepMs - DAY)
+    this.db.prepare('DELETE FROM coverage WHERE end < ?').run(now - this.keepMs - DAY)
+  }
+
+  // Reading back
+
+  /** The ranges this server keeps. */
+  ranges(): HistoryRange[] {
+    return (Object.keys(HISTORY_RANGES) as HistoryRange[]).filter((r) => HISTORY_RANGES[r].ms <= this.keepMs)
+  }
+
+  /** Rows of one queue (or all, with queue undefined) between from and to, minutes or hours. */
+  private rows(conn: string, queue: string | undefined, from: number, to: number, fine: boolean): Row[] {
+    const q = queue === undefined ? '' : 'AND queue = ?'
+    const args = queue === undefined ? [] : [queue]
+    const sel = 'SELECT queue, at, completed, failed, waiting, oldest, wait, run, exact FROM points'
+    if (fine)
+      return this.db
+        .prepare(`${sel} WHERE conn = ? AND res = ? AND at >= ? AND at < ? ${q}`)
+        .all(conn, MINUTE, from, to, ...args) as unknown as Row[]
+    // Whole hours from the rollup, and the minutes of the hours not rolled up yet.
+    const upto = Number(
+      (this.db.prepare('SELECT upto FROM rolled WHERE conn = ?').get(conn) as { upto: number } | undefined)?.upto ?? 0
+    )
+    const hours = this.db
+      .prepare(`${sel} WHERE conn = ? AND res = ? AND at >= ? AND at < ? ${q}`)
+      .all(conn, HOUR, Math.floor(from / HOUR) * HOUR, Math.min(to, upto), ...args) as unknown as Row[]
+    const minutes = this.db
+      .prepare(`${sel} WHERE conn = ? AND res = ? AND at >= ? AND at < ? ${q}`)
+      .all(conn, MINUTE, Math.max(from, upto), to, ...args) as unknown as Row[]
+    return [...hours, ...minutes]
+  }
+
+  private coverage(conn: string, from: number, to: number): Array<[number, number]> {
+    return (
+      this.db
+        .prepare('SELECT start, end FROM coverage WHERE conn = ? AND end > ? AND start < ? ORDER BY start')
+        .all(conn, from, to) as Array<{ start: number; end: number }>
+    ).map((r) => [Number(r.start), Number(r.end)])
+  }
+
+  private frame(range: HistoryRange, now: number) {
+    const { ms, stepMs } = HISTORY_RANGES[range]
+    // Charts end at the last full minute, like the queue overview and Alerts.
+    const end = Math.floor(now / MINUTE) * MINUTE
+    const steps = Math.round(ms / stepMs)
+    // Steps sit on their own boundaries (hours on the hour), so hour rows fall in one step and day
+    // labels land at midnight; the last step is the one in progress, up to the last full minute.
+    const start = Math.floor((end - 1) / stepMs) * stepMs - (steps - 1) * stepMs
+    return { ms, stepMs, end, steps, start, fine: stepMs < HOUR }
+  }
+
+  queue(conn: string, queue: string, range: HistoryRange, now = Date.now()): QueueHistory {
+    const f = this.frame(range, now)
+    const points = Array.from({ length: f.steps }, (_, i) => newPoint(f.start + i * f.stepMs))
+    const all = newPoint(f.start)
+    const rows = this.rows(conn, queue, f.start, f.end, f.fine)
+    for (const r of rows) {
+      const i = Math.floor((r.at - f.start) / f.stepMs)
+      if (i < 0 || i >= f.steps) continue
+      fold(points[i], r)
+      fold(all, r)
+    }
+    const covered = this.coveredSteps(conn, f)
+    const prev = newPoint(f.start - f.ms)
+    for (const r of this.rows(conn, queue, f.start - f.ms, f.start, f.fine)) fold(prev, r)
+    const first = this.db.prepare('SELECT min(at) AS at FROM points WHERE conn = ? AND queue = ?').get(conn, queue) as {
+      at: number | null
+    }
+    const firstCover = this.db.prepare('SELECT min(start) AS at FROM coverage WHERE conn = ?').get(conn) as {
+      at: number | null
+    }
+    const since = firstCover.at ?? first.at
+    const perMin = f.stepMs / MINUTE
+    return {
+      range,
+      ranges: this.ranges(),
+      start: f.start,
+      stepMs: f.stepMs,
+      end: f.end,
+      completedPerMin: points.map((p, i) => (covered[i] ? round(p.completed / perMin) : null)),
+      failedPerMin: points.map((p, i) => (covered[i] ? round(p.failed / perMin) : null)),
+      wait: points.map((p) => percentiles(p.wait)),
+      run: points.map((p) => percentiles(p.run)),
+      waiting: points.map((p, i) => (covered[i] ? (p.waiting ?? 0) : null)),
+      oldestMs: points.map((p, i) => (covered[i] ? (p.oldest ?? 0) : null)),
+      summary: {
+        completed: Math.round(all.completed),
+        failed: Math.round(all.failed),
+        wait: percentiles(all.wait),
+        run: percentiles(all.run),
+        waitingMax: all.waiting,
+        oldestMaxMs: all.oldest,
+      },
+      previous: {
+        wait: percentiles(prev.wait),
+        run: percentiles(prev.run),
+        completed: Math.round(prev.completed),
+        failed: Math.round(prev.failed),
+      },
+      ...(since !== null && since !== undefined && { since: Number(since) }),
+      exactCounts: all.exact,
+    }
+  }
+
+  /** Which steps Bullship was reading during, at least partly. */
+  private coveredSteps(conn: string, f: { start: number; end: number; stepMs: number; steps: number }): boolean[] {
+    const out = Array<boolean>(f.steps).fill(false)
+    for (const [a, b] of this.coverage(conn, f.start, f.end)) {
+      const i0 = Math.max(0, Math.floor((a - f.start) / f.stepMs))
+      const i1 = Math.min(f.steps - 1, Math.floor((b - 1 - f.start) / f.stepMs))
+      for (let i = i0; i <= i1; i++) out[i] = true
+    }
+    return out
+  }
+
+  /** Rows on disk and the file's size, for /api/health. */
+  size(): { rows: number; bytes: number } {
+    const rows = this.db.prepare('SELECT count(*) AS n FROM points').get() as { n: number }
+    const pages = this.db.prepare('PRAGMA page_count').get() as { page_count: number }
+    const size = this.db.prepare('PRAGMA page_size').get() as { page_size: number }
+    return { rows: Number(rows.n), bytes: Number(pages.page_count) * Number(size.page_size) }
+  }
+}
+
+function fold(p: Point, r: Row) {
+  p.completed += r.completed
+  p.failed += r.failed
+  if (r.waiting !== null) p.waiting = Math.max(p.waiting ?? 0, r.waiting)
+  if (r.oldest !== null) p.oldest = Math.max(p.oldest ?? 0, r.oldest)
+  decodeInto(p.wait, r.wait)
+  decodeInto(p.run, r.run)
+  if (!r.exact) p.exact = false
+}
+
+const round = (n: number) => Math.round(n * 100) / 100

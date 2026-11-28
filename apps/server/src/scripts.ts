@@ -302,6 +302,62 @@ return {enabled, out[1][1], out[2][1], out[1][2], out[2][2], out[1][3], out[2][3
 `
 
 /**
+ * The queue list's reads for a batch of queues in one call: each state's LLEN or ZCARD, whether
+ * the queue is paused, and the per-minute values QUEUE_METRICS sums for its 30-minute window. One
+ * reply per batch instead of one per command keeps a long list cheap to decode.
+ * KEYS[1] the connection's prefix ("bull"). ARGV[1] now (ms), ARGV[2] the number of states n,
+ * then n pairs of state key ("wait") and 'l' (a list) or 'z' (a sorted set), then queue names.
+ * Returns one string, a line per queue: "<n counts>,<paused 0/1>;<completed>;<failed>", where
+ * completed and failed are 31 comma-separated per-minute values, minutes now-30 to now (the
+ * last is the current minute, counted as QUEUE_METRICS counts it), or empty where BullMQ has
+ * no metrics for them.
+ * The values stay strings as BullMQ stored them: converting them in Lua took most of the time.
+ * A key of the wrong type counts 0, as a failed command did in the pipeline this replaces.
+ */
+export const QUEUE_LIST = `
+local nowMin = math.floor(tonumber(ARGV[1]) / 60000)
+local n = tonumber(ARGV[2])
+local function count(command, key)
+  local v = redis.pcall(command, key)
+  if type(v) == 'number' then return v end
+  return 0
+end
+local function minutes(key)
+  local meta = redis.call('HMGET', key, 'count', 'prevTS', 'prevCount')
+  if not meta[2] then return '' end
+  local prevMin = math.floor(tonumber(meta[2]) / 60000)
+  local first = nowMin - 30
+  local need = math.min(prevMin - 1 - first, 31)
+  local data = {}
+  if need >= 0 then data = redis.call('LRANGE', key .. ':data', 0, need) end
+  local out = {}
+  for m = first, nowMin do
+    local v = '0'
+    if m == prevMin then
+      v = tostring(tonumber(meta[1] or 0) - tonumber(meta[3] or 0))
+    elseif m < prevMin then
+      v = data[prevMin - m] or '0'
+    end
+    out[#out + 1] = v
+  end
+  return table.concat(out, ',')
+end
+local lines = {}
+for i = 3 + 2 * n, #ARGV do
+  local base = KEYS[1] .. ':' .. ARGV[i] .. ':'
+  local row = {}
+  for s = 1, n do row[s] = count(ARGV[2 + 2 * s] == 'l' and 'LLEN' or 'ZCARD', base .. ARGV[1 + 2 * s]) end
+  row[n + 1] = redis.pcall('HEXISTS', base .. 'meta', 'paused') == 1 and 1 or 0
+  local ok, completed = pcall(minutes, base .. 'metrics:completed')
+  local ok2, failed = pcall(minutes, base .. 'metrics:failed')
+  -- A key of the wrong type reads as metrics off, as QUEUE_METRICS failing did.
+  if not (ok and ok2) then completed, failed = '', '' end
+  lines[#lines + 1] = table.concat(row, ',') .. ';' .. completed .. ';' .. failed
+end
+return table.concat(lines, '\\n')
+`
+
+/**
  * Lua: an error's fingerprint, its first line with the parts that vary swapped out, so one
  * problem is one group: emails become <email>, UUIDs and hex ids <id>, the property in
  * "reading 'x'" <key>, and numbers of 4+ digits <n>. Short numbers stay, so SMTP 421 and 550

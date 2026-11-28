@@ -21,7 +21,11 @@ const V: Record<VerdictWord, Omit<QueueVerdict, 'word'>> = {
   Idle: { rank: 3, attention: false },
   Paused: { tone: 'paused', rank: 4, attention: false },
 }
-const of = (word: VerdictWord): QueueVerdict => ({ word, ...V[word] })
+// One frozen verdict per word: verdictOf runs for every queue on every sort and count.
+const VERDICTS = Object.fromEntries(
+  Object.entries(V).map(([word, v]) => [word, Object.freeze({ word: word as VerdictWord, ...v })])
+) as Record<VerdictWord, QueueVerdict>
+const of = (word: VerdictWord): QueueVerdict => VERDICTS[word]
 
 /**
  * Checked in order: paused; stalled (jobs waiting and no workers, when CLIENT LIST works);
@@ -70,13 +74,14 @@ const QUEUE_SORT_VALUE: Record<QueueSort, (q: QueueSummary) => number | string |
 export function sortQueues(queues: QueueSummary[], sort: QueueSort, dir: SortDir): QueueSummary[] {
   const value = QUEUE_SORT_VALUE[sort]
   const sign = dir === 'desc' ? -1 : 1
-  return [...queues].sort((a, b) => {
-    const x = value(a)
-    const y = value(b)
+  // Each queue's value once, not once per comparison: a health sort of 3,000 queues would
+  // otherwise work out about 70,000 verdicts.
+  const rows = queues.map((q) => ({ q, v: value(q) }))
+  rows.sort(({ q: a, v: x }, { q: b, v: y }) => {
     if (x === null || y === null) {
       if (x !== y) return x === null ? 1 : -1
     } else if (x !== y) {
-      return sign * (typeof x === 'string' ? x.localeCompare(String(y)) : x - (y as number))
+      return sign * (typeof x === 'string' ? collator.compare(x, String(y)) : x - (y as number))
     }
     if (sort === 'health') {
       const tie =
@@ -84,6 +89,12 @@ export function sortQueues(queues: QueueSummary[], sort: QueueSort, dir: SortDir
         b.counts.waiting - a.counts.waiting
       if (tie) return tie
     }
-    return a.name.localeCompare(b.name)
+    return collator.compare(a.name, b.name)
   })
+  return rows.map((r) => r.q)
 }
+
+// What localeCompare uses, made once (localeCompare looks it up on every call) and on first use,
+// so loading the module doesn't load locale data.
+let shared: Intl.Collator | undefined
+const collator = { compare: (a: string, b: string) => (shared ??= new Intl.Collator()).compare(a, b) }

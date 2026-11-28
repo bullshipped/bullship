@@ -75,15 +75,30 @@ export class BoundedCache<K, V> {
 /**
  * Caches the promise of an async computation for ttlMs, so concurrent and repeated callers
  * share one Redis round trip instead of each starting their own.
+ *
+ * With refreshAhead, a key polled at least every refreshAhead ms (reads under a second apart
+ * count as one poll) is recomputed in the background just before its next poll is due, so the
+ * poll finds a fresh value instead of waiting for the computation. That is at most one
+ * computation per poll, as without it, and none when the cached value will still be fresh then;
+ * a value is never served more than ttlMs after it settled.
  */
 export class SharedResults<V> {
-  private readonly cache: BoundedCache<string, { promise: Promise<V>; settledAt?: number }>
+  private readonly cache: BoundedCache<string, Entry<V>>
+  private readonly polls?: BoundedCache<string, Poll<V>>
   private readonly ttlMs: number
+  private readonly refreshAhead?: number
 
-  constructor(options: { max: number; ttlMs: number }) {
+  constructor(options: { max: number; ttlMs: number; refreshAhead?: number }) {
     this.ttlMs = options.ttlMs
+    this.refreshAhead = options.refreshAhead
     // Idle TTL is generous; freshness is enforced by settledAt below.
     this.cache = new BoundedCache({ max: options.max, ttlMs: Math.max(options.ttlMs * 4, 60_000) })
+    if (options.refreshAhead !== undefined)
+      this.polls = new BoundedCache({
+        max: options.max,
+        ttlMs: 60_000,
+        onEvict: (_, poll) => clearTimeout(poll.timer),
+      })
   }
 
   get size(): number {
@@ -91,14 +106,26 @@ export class SharedResults<V> {
   }
 
   run(key: string, compute: () => Promise<V>): Promise<V> {
+    const now = Date.now()
     const existing = this.cache.get(key)
-    if (existing && (existing.settledAt === undefined || Date.now() - existing.settledAt < this.ttlMs)) {
-      return existing.promise
-    }
-    const entry: { promise: Promise<V>; settledAt?: number } = { promise: compute() }
+    let result: Promise<V>
+    if (existing && (existing.settledAt === undefined || now - existing.settledAt < this.ttlMs))
+      result = existing.promise
+    // A background refresh is already reading: wait for it instead of starting a second read.
+    else if (existing?.next) result = existing.next
+    else result = this.start(key, compute)
+    this.polled(key, compute, now)
+    return result
+  }
+
+  private start(key: string, compute: () => Promise<V>): Promise<V> {
+    const startedAt = Date.now()
+    const entry: Entry<V> = { promise: compute() }
     entry.promise.then(
       () => {
         entry.settledAt = Date.now()
+        const poll = this.polls?.get(key)
+        if (poll) poll.durationMs = entry.settledAt - startedAt
       },
       () => {
         if (this.cache.get(key) === entry) this.cache.delete(key)
@@ -108,7 +135,75 @@ export class SharedResults<V> {
     return entry.promise
   }
 
+  /** Counts a poll of `key` and, while it is polled often enough, plans a refresh just before the next one. */
+  private polled(key: string, compute: () => Promise<V>, now: number) {
+    if (!this.polls) return
+    const poll = this.polls.get(key)
+    if (!poll) {
+      this.polls.set(key, { at: now, gap: Infinity, durationMs: 0, compute })
+      return
+    }
+    poll.compute = compute
+    if (now - poll.at < 1_000) return
+    poll.gap = now - poll.at
+    poll.at = now
+    clearTimeout(poll.timer)
+    poll.timer = undefined
+    if (poll.gap >= this.refreshAhead!) return
+    // Early enough for the new value to land before the poll, late enough to be as fresh as it can.
+    const lead = Math.max(250, 1.5 * poll.durationMs)
+    poll.timer = setTimeout(() => this.refresh(key, poll), Math.max(0, poll.gap - lead))
+    poll.timer.unref()
+  }
+
+  private refresh(key: string, poll: Poll<V>) {
+    poll.timer = undefined
+    if (this.polls!.get(key) !== poll) return
+    const entry = this.cache.get(key)
+    if (!entry) {
+      void this.start(key, poll.compute).catch(() => {})
+      return
+    }
+    // Still reading, or still fresh when the next poll is due: nothing to do.
+    if (entry.next || entry.settledAt === undefined || poll.at + poll.gap - entry.settledAt < this.ttlMs) return
+    const startedAt = Date.now()
+    const next = poll.compute()
+    entry.next = next
+    next.then(
+      () => {
+        // Replaced or invalidated meanwhile (a write, say): that newer state wins.
+        if (this.cache.get(key) !== entry) return
+        const settledAt = Date.now()
+        poll.durationMs = settledAt - startedAt
+        this.cache.set(key, { promise: next, settledAt })
+      },
+      () => {
+        // The next poll computes again and sees the error itself.
+        if (this.cache.get(key) === entry) this.cache.delete(key)
+      }
+    )
+  }
+
   invalidate(prefix: string): void {
     for (const key of this.cache.keys()) if (key.startsWith(prefix)) this.cache.delete(key)
   }
+}
+
+interface Entry<V> {
+  promise: Promise<V>
+  settledAt?: number
+  /** A background refresh in flight. */
+  next?: Promise<V>
+}
+
+/** How a key is polled, kept across invalidations so a write doesn't reset it. */
+interface Poll<V> {
+  /** When the key was last polled, and the time between its last two polls. */
+  at: number
+  gap: number
+  /** How long its last computation took. */
+  durationMs: number
+  /** The latest caller's computation, which a refresh repeats. */
+  compute: () => Promise<V>
+  timer?: ReturnType<typeof setTimeout>
 }

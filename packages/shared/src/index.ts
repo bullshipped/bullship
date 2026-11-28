@@ -357,6 +357,8 @@ export interface JobDetail {
   /** For example "exponential · 2 s" (the base delay). */
   backoff?: string
   delay: number
+  /** When a delayed job runs, from the delayed set; changing the delay moves it, not timestamp + delay. */
+  runsAt?: number
   priority: number
   progress?: string
   data: TextField

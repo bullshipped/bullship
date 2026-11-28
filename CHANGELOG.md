@@ -23,6 +23,11 @@ Bullship's releases, newest first. Upgrading is described in the README under **
 - Pages carry a Content-Security-Policy, `X-Frame-Options: DENY`, `nosniff` and
   `Referrer-Policy: no-referrer`, and HSTS when `BULLSHIP_URL` is https.
 
+### Jobs
+- Add a job to a queue from its page (Add job): name, JSON data, and optionally a delay, priority
+  and attempts. Change a waiting job's priority, or a delayed job's delay and priority, from the
+  job page's ⋯ menu. Both need the operator role and go in the activity log.
+
 ### Redis
 - Scripts that read many jobs (payload filters, the Errors and Workers tabs, sorting) run one at a
   time per connection, identical ones within 2 s share one run, and a payload filter stops after

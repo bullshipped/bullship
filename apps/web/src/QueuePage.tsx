@@ -1,11 +1,12 @@
 // One queue: the health overview, then section tabs (?view=jobs|errors|workers|schedulers|settings).
-import { Pause, Pin, Play, RotateCcw } from 'lucide-react'
+import { Pause, Pin, Play, Plus, RotateCcw } from 'lucide-react'
 import { useState } from 'react'
 import type { ErrorTabResponse, QueueDetail } from '@bullship/shared'
 import { verdictOf } from '@bullship/shared'
 import { formatCount, post, usePolled } from './api.ts'
 import { Action, Frame, LoadError, NotFound, useConfirm } from './components.tsx'
 import { ErrorsTab } from './ErrorsTab.tsx'
+import { AddJobDialog } from './JobDialogs.tsx'
 import { JobsTab } from './JobsTab.tsx'
 import { usePins } from './pins.ts'
 import { tzOffset } from './prefs.ts'
@@ -54,6 +55,7 @@ export function QueuePage({
   const [confirmDialog, ask] = useConfirm()
   const [busy, setBusy] = useState(false)
   const [note, setNote] = useState<string>()
+  const [adding, setAdding] = useState(false)
 
   const togglePause = async () => {
     setBusy(true)
@@ -108,6 +110,10 @@ export function QueuePage({
           Retry {formatCount(failedCount)} failed
         </Action>
       )}
+      <Action onClick={() => setAdding(true)} disabledReason={denied} quiet>
+        <Plus size={14} aria-hidden="true" />
+        Add job
+      </Action>
       <Action busy={busy} onClick={togglePause} disabledReason={denied} quiet>
         {detail?.isPaused ? <Play size={14} aria-hidden="true" /> : <Pause size={14} aria-hidden="true" />}
         {detail?.isPaused ? 'Resume' : 'Pause'}
@@ -158,6 +164,7 @@ export function QueuePage({
     >
       <div className={`page queue${httpStatus === 503 ? ' stale' : ''}`}>
         {confirmDialog}
+        {adding && <AddJobDialog conn={conn} queue={queue} base={base} onClose={() => (setAdding(false), reload())} />}
         {detail ? (
           <QueueHealth
             q={detail}

@@ -2,13 +2,14 @@
 // started and finished, then each attempt on a lifecycle bar), tabs for the error, logs, data and
 // options, and a properties rail on the right. Everything comes from the job hash, its logs, and
 // the queue's event stream for earlier attempts' times while the stream still has them.
-import { Check, Copy, Ellipsis, Pencil, RotateCcw, Trash2, Zap } from 'lucide-react'
+import { Check, Clock, Copy, Ellipsis, Pencil, RotateCcw, Trash2, Zap } from 'lucide-react'
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { JobAttempt, JobDetail, JobLogsResponse, TextField } from '@bullship/shared'
 import { JOB_TABS } from '@bullship/shared'
 import { api, formatBytes, formatCount, post, usePolled } from './api.ts'
 import { useDenied } from './auth.tsx'
 import { Frame, KV, NotFound, Pager, Skeleton, useConfirm } from './components.tsx'
+import { ChangeJobDialog, UNSTARTED } from './JobDialogs.tsx'
 import { go, homeHref, isTyping, jobHref, queueHref, withParams } from './router.ts'
 import { wall } from './prefs.ts'
 
@@ -232,7 +233,9 @@ function Timeline({ job, now }: { job: JobDetail; now: number }) {
             <>
               <b className="ji-time not-yet">Not yet</b>
               <span className="ji-sub">
-                {job.state === 'delayed' ? `runs at ${clock(job.timestamp + job.delay).slice(0, 8)}` : ' '}
+                {job.state === 'delayed'
+                  ? `runs at ${clock(job.runsAt ?? job.timestamp + job.delay).slice(0, 8)}`
+                  : ' '}
               </span>
             </>
           )}
@@ -678,6 +681,7 @@ export function JobPage({
   const [busy, setBusy] = useState(false)
   const [now, setNow] = useState(Date.now())
   const [dialog, ask] = useConfirm()
+  const [changing, setChanging] = useState(false)
   const denied = useDenied('operator')
 
   const running = job?.state === 'active'
@@ -903,6 +907,16 @@ export function JobPage({
                 <CopyButton text={id} label="Copy ID" />
                 <JobMenu
                   items={[
+                    ...(UNSTARTED.has(job.state)
+                      ? [
+                          {
+                            label: job.state === 'delayed' ? 'Change delay or priority…' : 'Change priority…',
+                            icon: <Clock size={14} aria-hidden="true" />,
+                            onClick: () => setChanging(true),
+                            disabled: denied,
+                          },
+                        ]
+                      : []),
                     ...(job.state === 'delayed'
                       ? [
                           {
@@ -1064,6 +1078,18 @@ export function JobPage({
         )}
       </div>
       {dialog}
+      {changing && job && (
+        <ChangeJobDialog
+          job={job}
+          base={base}
+          onClose={() => setChanging(false)}
+          onDone={(text) => {
+            setChanging(false)
+            setNote(text)
+            reload()
+          }}
+        />
+      )}
     </Frame>
   )
 }

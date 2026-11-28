@@ -97,6 +97,26 @@ export function describeWrite(
     let m: RegExpExecArray | null
     if ((m = /^\/jobs\/([^/]+)\/(retry|promote|remove|duplicate)$/.exec(rest)))
       return { ...where, action: `${m[2]} job`, detail: `job ${dec(m[1])}` }
+    if (rest === '/jobs' && method === 'POST')
+      return {
+        ...where,
+        action: 'add job',
+        detail: [f('name'), f('delay') && `delay ${f('delay')} ms`, f('priority') && `priority ${f('priority')}`]
+          .filter(Boolean)
+          .join(', '),
+      }
+    if ((m = /^\/jobs\/([^/]+)$/.exec(rest)) && method === 'PATCH')
+      return {
+        ...where,
+        action: 'change job',
+        detail: [
+          `job ${dec(m[1])}`,
+          f('delay') && `delay ${f('delay')} ms`,
+          f('priority') && `priority ${f('priority')}`,
+        ]
+          .filter(Boolean)
+          .join(', '),
+      }
     if ((m = /^\/jobs\/([^/]+)\/data$/.exec(rest)))
       return { ...where, action: 'edit job data', detail: `job ${dec(m[1])}` }
     if ((m = /^\/jobs-bulk\/(retry|promote|remove)$/.exec(rest))) {

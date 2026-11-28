@@ -1332,6 +1332,8 @@ export class QueueService {
       )
       addRunTimes(attempts, runs)
     }
+    // The delayed set's score is the run time times 0x1000; changeDelay moves it without touching timestamp.
+    const score = state === 'delayed' ? await redis.zscore(`${base}delayed`, id) : null
     const parentParts = parentKey ? parentKey.split(':') : []
     const parentId = parentParts.pop()
     const parentQueue = parentParts.pop()
@@ -1346,6 +1348,7 @@ export class QueueService {
       maxAttempts,
       backoff,
       delay: Number(delay) || 0,
+      runsAt: score ? Math.floor(Number(score) / 0x1000) : undefined,
       priority: Number(priority) || 0,
       progress: progress || undefined,
       data: at(0),

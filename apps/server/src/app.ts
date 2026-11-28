@@ -34,6 +34,10 @@ import { TokenInputError } from './tokens.ts'
 import { RedisUnavailableError, UnknownConnectionError, type RedisPool } from './redis-pool.ts'
 
 const RETRYABLE = new Set<JobState>(['failed', 'completed'])
+/** States whose priority BullMQ still uses: changePriority reorders waiting jobs and stores it on the rest. */
+const UNSTARTED = new Set<string>(['waiting', 'prioritized', 'paused', 'delayed', 'waiting-children'])
+/** BullMQ's PRIORITY_LIMIT, 2^21 - 1. */
+const PRIORITY_MAX = 2 ** 21 - 1
 /** Request bodies are small JSON; job data can be edited up to JOB_DATA_MAX. */
 const BODY_MAX = 1024 * 1024
 const JOB_DATA_MAX = 16 * 1024 * 1024
@@ -80,7 +84,10 @@ export function createApi(
 
   // Before anything reads a body, signed in or not: a huge body is refused unread.
   api.use('*', (c, next) => {
-    const max = c.req.method === 'PUT' && /\/jobs\/[^/]+\/data$/.test(c.req.path) ? JOB_DATA_MAX : BODY_MAX
+    const withData =
+      (c.req.method === 'PUT' && /\/jobs\/[^/]+\/data$/.test(c.req.path)) ||
+      (c.req.method === 'POST' && /\/queues\/[^/]+\/jobs$/.test(c.req.path))
+    const max = withData ? JOB_DATA_MAX : BODY_MAX
     return bodyLimit({
       maxSize: max,
       onError: (c) => c.json({ error: `The request is over ${max / 1024 / 1024} MB` }, 413),
@@ -422,6 +429,48 @@ export function createApi(
       return (await queue.add(job.name, job.data, opts)).id
     })
     return c.json({ id: newId })
+  })
+
+  /** Adds a job: body { name, data?, delay?, priority?, attempts? }. Returns the new job's id. */
+  q.post('/:queue/jobs', async (c) => {
+    const body = ((await c.req.json().catch(() => undefined)) ?? {}) as Record<string, unknown>
+    const name = typeof body.name === 'string' ? body.name.trim() : ''
+    if (!name) throw new BadRequest('Give the job a name')
+    const opts = {
+      delay: whole(body.delay, 'The delay', 0),
+      priority: whole(body.priority, 'The priority', 0, PRIORITY_MAX),
+      attempts: whole(body.attempts, 'Attempts', 1),
+    }
+    const id = await service.mutate(c.req.param('conn')!, c.req.param('queue'), async (queue) => {
+      // Options left out fall back to the queue's defaultJobOptions in the app, which Bullship can't see.
+      const set = Object.fromEntries(Object.entries(opts).filter(([, v]) => v !== undefined))
+      return (await queue.add(name, body.data ?? {}, set)).id
+    })
+    return c.json({ id })
+  })
+
+  /**
+   * Changes a job's delay or priority: body { delay?, priority? }. The delay counts from now and
+   * only a delayed job has one; the priority applies to a job that hasn't started.
+   */
+  q.patch('/:queue/jobs/:id', async (c) => {
+    const id = c.req.param('id')
+    const body = ((await c.req.json().catch(() => undefined)) ?? {}) as Record<string, unknown>
+    const delay = whole(body.delay, 'The delay', 0)
+    const priority = whole(body.priority, 'The priority', 0, PRIORITY_MAX)
+    if (delay === undefined && priority === undefined) throw new BadRequest('Give a delay or a priority')
+    await service.mutate(c.req.param('conn')!, c.req.param('queue'), async (queue) => {
+      const job = await queue.getJob(id)
+      if (!job) throw new NotFoundError(`Job not found: ${id}`)
+      const state = await job.getState()
+      if (delay !== undefined && state !== 'delayed')
+        throw new BadRequest(`Only a delayed job has a delay to change; this one is ${state}`)
+      if (priority !== undefined && !UNSTARTED.has(state))
+        throw new BadRequest(`The priority only matters before a job starts; this one is ${state}`)
+      if (priority !== undefined) await job.changePriority({ priority })
+      if (delay !== undefined) await job.changeDelay(delay)
+    })
+    return c.json({ ok: true })
   })
 
   /** Replaces the job's data (body { data }) with BullMQ's updateData. */
@@ -804,6 +853,17 @@ function jobFilterFrom(get: (key: string) => string | undefined): JobFilter {
 function num(c: Context, name: string, fallback: number): number {
   const value = Number(c.req.query(name))
   return Number.isFinite(value) && c.req.query(name) !== undefined ? value : fallback
+}
+
+/** A whole number from a JSON body, at least min (and at most max); undefined when left out. */
+function whole(value: unknown, what: string, min: number, max = Number.MAX_SAFE_INTEGER): number | undefined {
+  if (value === undefined || value === null || value === '') return undefined
+  const n = Number(value)
+  if (!Number.isInteger(n) || n < min || n > max)
+    throw new BadRequest(
+      `${what} must be a whole number from ${min}${max < Number.MAX_SAFE_INTEGER ? ` to ${max}` : ' up'}`
+    )
+  return n
 }
 
 function oneOf<T extends string>(value: string | undefined, allowed: readonly T[], name: string): T | undefined {

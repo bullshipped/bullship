@@ -8,7 +8,7 @@
     "url": "https://github.com/bullshipped/bullship",
     "source": "github"
   },
-  "version": "0.1.1",
+  "version": "0.1.2",
   "remotes": [
     {
       "type": "streamable-http",

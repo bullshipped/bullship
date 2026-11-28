@@ -1,6 +1,6 @@
 {
   "name": "bullship",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Self-hosted BullMQ dashboard with an MCP server for AI agents: queues, jobs, grouped errors, alerts and roles, in flat memory",
   "keywords": [
     "bullmq",

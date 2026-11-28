@@ -2,6 +2,17 @@
 
 Bullship's releases, newest first. Upgrading is described in the README under **Upgrading**.
 
+## 0.1.2 (2026-11-28)
+
+### Security
+- With `BULLSHIP_AUTH=viewer`, `/api/health` answers visitors with only `{"ok":true}`, as it does
+  for anyone not signed in elsewhere. 0.1.1 showed a public read-only Bullship's process memory,
+  Redis clients and caches to everyone.
+
+### Package
+- The npm package describes itself for search, with keywords, bullship.app as its homepage, and
+  `mcpName` naming its MCP Registry entry, `io.github.bullshipped/bullship`.
+
 ## 0.1.1 (2026-11-28)
 
 Security fixes, far fewer Redis commands, and steadier pages.

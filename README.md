@@ -200,6 +200,33 @@ admin account again (Bullship warns at start when `/data` isn't a volume). If Bu
 proxy that already signs people in, set `BULLSHIP_AUTH=false` to turn sign-in off; everyone is
 then an admin, so keep it on a private network.
 
+### API tokens and MCP
+
+Scripts, CI and AI agents use API tokens instead of a person's password. Make one in Settings ›
+API tokens and send it as `Authorization: Bearer bsk_…` to any `/api` route the token's role
+allows. A token is a viewer or an operator, never an admin: connections, alert destinations,
+settings and people stay with people signed in, and a token can't make or revoke tokens.
+Everyone makes their own tokens, at most their own role; a token never acts above its owner's
+current role, so demoting someone demotes their tokens, and removing them revokes their tokens.
+Admins see everyone's tokens and can make service tokens, which belong to the instance. Tokens
+expire after 30, 90 or 365 days, or never; Bullship stores only a SHA-256 hash of each, in
+`auth.db`, and every change a token makes is in Settings › Activity as "Ada via token “ci”".
+
+The same tokens connect MCP clients (Claude, Cursor, Codex) to `/api/mcp`, over Streamable HTTP:
+
+```sh
+claude mcp add --transport http bullship https://bullship.example.com/api/mcp \
+  --header "Authorization: Bearer bsk_…"
+```
+
+Viewer tokens get read tools: `list_connections`, `list_queues`, `get_queue`, `list_jobs`,
+`get_job`, `get_job_logs`, `list_errors` (failed jobs grouped by error), `list_workers` and
+`list_alerts`. Operator tokens also get `retry_job`, `retry_failed_jobs` (optionally only the
+jobs with one error), `promote_job`, `pause_queue` and `resume_queue`. Nothing over MCP deletes
+jobs or queues. Each tool calls the same routes the app does, with the same role checks, limits
+and bounded Redis scripts, and at most 4 tool calls per caller run at once. With
+`BULLSHIP_AUTH=false` the API and MCP need no token, like the app.
+
 Connections can also be added through the API by an admin (`POST /api/connections`, and
 `DELETE /api/connections/<id>` for saved ones); they are checked against Redis and saved to
 `connections.json` in the data directory. The data directory is readable only by Bullship's user

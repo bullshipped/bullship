@@ -142,6 +142,14 @@ export function describeWrite(
     return { ...where, action: `${method} ${rest}` }
   }
   let m: RegExpExecArray | null
+  // Revokes are recorded by their route, which knows the token's name before it is gone.
+  if (/^\/tokens(\/|$)/.test(p))
+    return method === 'POST'
+      ? {
+          action: body?.service === true ? 'add service token' : 'add API token',
+          detail: [f('name'), f('role')].filter(Boolean).join(', ') || undefined,
+        }
+      : undefined
   if ((m = /^\/c\/([^/]+)\/alerts(?:\/([^/]+))?(\/mute)?$/.exec(p))) {
     const action = m[3] ? (body?.until ? 'mute alert rule' : 'unmute alert rule') : `${verb(method)} alert rule`
     return { action, conn: dec(m[1]), detail: f('name') || m[2] || undefined }

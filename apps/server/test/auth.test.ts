@@ -223,3 +223,74 @@ test('without BULLSHIP_URL, alerts link to where an admin last opened Bullship, 
   const pinned = await AlertService.open(pool, new QueueService(pool), { dataDir, url: 'https://pinned.example' })
   assert.equal(pinned.url, 'https://pinned.example', 'BULLSHIP_URL wins')
 })
+
+test('API tokens act as their owner, never above the owner’s role, and stop when revoked', async () => {
+  const admin = await signIn('ada@example.com')
+  const operator = await signIn('operator@example.com')
+  const make = (cookie: string, body: object) => call('/tokens', { cookie, body })
+  const bearer = async (token: string, path: string, init: { method?: string; body?: unknown } = {}) => {
+    const r = await app.request(`${base}/api${path}`, {
+      method: init.method ?? (init.body ? 'POST' : 'GET'),
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: init.body ? JSON.stringify(init.body) : undefined,
+    })
+    return { status: r.status, body: (await r.json()) as any }
+  }
+
+  assert.equal((await make(operator, { name: 'admin?', role: 'admin', days: 30 })).status, 400, 'no admin tokens')
+  assert.equal((await make(operator, { name: 'svc', role: 'viewer', days: 30, service: true })).status, 403)
+  const op = (await make(operator, { name: 'ci', role: 'operator', days: 30 })).body.token as string
+  assert.match(op, /^bsk_/)
+  assert.equal((await bearer(op, '/c/none/queues/q/pause', { method: 'POST' })).status, 404, 'passes the role check')
+  assert.equal((await bearer(op, '/connections', { body: { name: 'x', url: 'redis://127.0.0.1:1' } })).status, 403)
+  assert.equal((await bearer(op, '/tokens', { body: { name: 'more', role: 'viewer', days: 30 } })).status, 403)
+  assert.equal((await bearer(`${op}x`, '/connections')).status, 401)
+  // A wrong token is refused even with a valid session alongside it.
+  const mixed = await app.request(`${base}/api/connections`, {
+    headers: { authorization: 'Bearer bsk_x', cookie: admin },
+  })
+  assert.equal(mixed.status, 401)
+  const garbled = await app.request(`${base}/api/connections`, {
+    headers: { authorization: 'Bearer a b', cookie: admin },
+  })
+  assert.equal(garbled.status, 401, 'a malformed token is refused, not swapped for the session')
+
+  // Demoting the owner demotes the token; making them operator again restores it.
+  const { id } = (await call('/me', { cookie: operator })).body.user
+  await call('/auth/admin/set-role', { cookie: admin, body: { userId: id, role: 'viewer' } })
+  assert.equal((await bearer(op, '/c/none/queues/q/pause', { method: 'POST' })).status, 403)
+  const mcp = (token: string, method: string, params?: object) =>
+    bearer(token, '/mcp', { body: { jsonrpc: '2.0', id: 1, method, params } })
+  const names = async (token: string) =>
+    ((await mcp(token, 'tools/list')).body.result.tools as any[]).map((t) => t.name)
+  assert.ok(!(await names(op)).includes('pause_queue'), 'a viewer is offered no write tools')
+  const refused = await mcp(op, 'tools/call', { name: 'pause_queue', arguments: { connection: 'none', queue: 'q' } })
+  assert.equal(refused.body.result.isError, true)
+  await call('/auth/admin/set-role', { cookie: admin, body: { userId: id, role: 'operator' } })
+  assert.ok((await names(op)).includes('pause_queue'))
+  // A tool reaches the route as the caller, and its error comes back as a tool error.
+  const unknown = await mcp(op, 'tools/call', { name: 'pause_queue', arguments: { connection: 'none', queue: 'q' } })
+  assert.match(unknown.body.result.content[0].text, /Unknown connection/)
+
+  const { tokens } = (await call('/tokens', { cookie: operator })).body
+  assert.deepEqual(
+    tokens.map((t: any) => [t.name, t.role, t.owner.id]),
+    [['ci', 'operator', id]]
+  )
+  assert.equal(JSON.stringify(tokens).includes(op), false, 'the secret is never listed')
+  // A service token belongs to the instance and is limited to its own role. Only an admin or a
+  // token's owner revokes it; to anyone else it doesn't exist.
+  const svc = (await make(admin, { name: 'grafana', role: 'viewer', days: 90, service: true })).body
+  assert.equal(svc.info.owner, null)
+  assert.equal((await bearer(svc.token, '/c/none/queues/q/pause', { method: 'POST' })).status, 403)
+  assert.equal((await call(`/tokens/${svc.info.id}`, { cookie: operator, method: 'DELETE' })).status, 404)
+  assert.equal((await call(`/tokens/${svc.info.id}`, { cookie: admin, method: 'DELETE' })).status, 200)
+  assert.equal((await call(`/tokens/${tokens[0].id}`, { cookie: operator, method: 'DELETE' })).status, 200)
+  assert.equal((await bearer(op, '/connections')).status, 401)
+
+  // A removed person's tokens stop working.
+  const again = (await make(operator, { name: 'ci2', role: 'viewer', days: null })).body.token as string
+  assert.equal((await bearer(again, '/connections')).status, 200)
+  await call('/auth/admin/remove-user', { cookie: admin, body: { userId: id } })
+  assert.equal((await bearer(again, '/connections')).status, 401)
+})

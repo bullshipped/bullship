@@ -19,6 +19,8 @@ import type {
   JobTab,
   NewConnection,
   NewDestination,
+  ApiTokensResponse,
+  NewApiToken,
 } from '@bullship/shared'
 import { atLeast, ERROR_WINDOWS, JOB_SORTS, JOB_STATES, JOB_TABS, QUEUE_FILTERS, QUEUE_SORTS } from '@bullship/shared'
 import type { AlertService } from './alerts.ts'
@@ -27,6 +29,8 @@ import { testConnection, type ConnectionMonitor } from './connection-health.ts'
 import { me, requireRole, type Auth, type AuthEnv } from './auth.ts'
 import { ConnectionInputError, connectionPrefix, connectionUrl, type ConnectionStore } from './connections.ts'
 import { LIMITS, NotFoundError, type JobFilter, type QueueService } from './queues.ts'
+import { mcp, ToolError, type ApiCall } from './mcp.ts'
+import { TokenInputError } from './tokens.ts'
 import { RedisUnavailableError, UnknownConnectionError, type RedisPool } from './redis-pool.ts'
 
 const RETRYABLE = new Set<JobState>(['failed', 'completed'])
@@ -55,7 +59,7 @@ export function createApi(
   api.onError((error, c) => {
     if (error instanceof NotFoundError || error instanceof UnknownConnectionError)
       return c.json({ error: error.message }, 404)
-    if (error instanceof BadRequest) return c.json({ error: error.message }, 400)
+    if (error instanceof BadRequest || error instanceof TokenInputError) return c.json({ error: error.message }, 400)
     if (error instanceof ConnectionInputError) return c.json({ error: error.message }, error.status)
     if (error instanceof RedisUnavailableError) {
       c.header('Retry-After', String(Math.max(1, Math.ceil((error.retryAt - Date.now()) / 1000))))
@@ -95,7 +99,10 @@ export function createApi(
     const res = await auth.handler(c.req.raw, clientIp(c))
     if (admin && res.ok) {
       const what = describeWrite('POST', c.req.path, input)
-      const user = await auth.user(c.req.raw.headers)
+      // Better Auth acted on the session, so record the session's person, whatever token came along.
+      const headers = new Headers(c.req.raw.headers)
+      headers.delete('authorization')
+      const user = await auth.user(headers)
       if (what && user) general.audit!.record({ who: user.name || user.email, ...what })
     }
     return res
@@ -538,6 +545,71 @@ export function createApi(
     return c.json<ActivityResponse>(
       general.audit?.list(num(c, 'before', 0) || undefined) ?? { entries: [], more: false }
     )
+  })
+  // API tokens: everyone has their own, at most their role; admins also see everyone's and make
+  // service tokens. A token can't make or revoke tokens, so a leaked one can't outlive its revocation.
+  api.get('/tokens', (c) => {
+    const user = c.get('user')
+    const tokens = auth.tokens
+    return c.json<ApiTokensResponse>({
+      enabled: !!tokens,
+      tokens: !tokens ? [] : atLeast(user.role, 'admin') ? tokens.list() : tokens.list(user.id),
+    })
+  })
+  api.post('/tokens', async (c) => {
+    const user = c.get('user')
+    if (!auth.tokens) throw new BadRequest('Sign-in is off (BULLSHIP_AUTH=false), so the API needs no token')
+    if (user.token) return c.json({ error: 'Make tokens signed in, not with another token' }, 403)
+    const input = await body<Partial<NewApiToken> | null>(c)
+    if (!input || typeof input !== 'object') throw new BadRequest('Expected a JSON object')
+    if (input.service !== undefined && typeof input.service !== 'boolean')
+      throw new BadRequest('service is true or false')
+    if (input.service && !atLeast(user.role, 'admin')) return c.json({ error: 'Only admins make service tokens' }, 403)
+    const owner = input.service ? null : { id: user.id, name: user.name || user.email, role: user.role }
+    return c.json(auth.tokens.create(input, owner, user.name || user.email), 201)
+  })
+  api.delete('/tokens/:id', (c) => {
+    const user = c.get('user')
+    const found = auth.tokens?.get(c.req.param('id'))
+    if (user.token) return c.json({ error: 'Revoke tokens signed in, not with another token' }, 403)
+    if (!found || (found.owner?.id !== user.id && !atLeast(user.role, 'admin')))
+      throw new NotFoundError(`Unknown token: ${c.req.param('id')}`)
+    auth.tokens!.revoke(found.id)
+    general.audit?.record({
+      who: user.name || user.email,
+      action: found.owner ? 'revoke API token' : 'revoke service token',
+      detail: found.owner && found.owner.id !== user.id ? `${found.name}, ${found.owner.name}'s` : found.name,
+    })
+    return c.json({ ok: true })
+  })
+  // MCP: each tool calls the routes above as the caller, with their token or session, through
+  // this same app, so role checks, limits and the activity log apply to agents as to people.
+  let self: Hono | undefined
+  const asCaller =
+    (c: Context<AuthEnv>): ApiCall =>
+    async (path, init = {}) => {
+      self ??= new Hono().route('/api', api)
+      const headers = new Headers({ 'content-type': 'application/json' })
+      for (const h of ['authorization', 'cookie']) {
+        const v = c.req.header(h)
+        if (v) headers.set(h, v)
+      }
+      const res = await self.fetch(
+        new Request(new URL(`/api${path}`, c.req.url), {
+          method: init.method ?? 'GET',
+          headers,
+          body: init.body === undefined ? undefined : JSON.stringify(init.body),
+        })
+      )
+      const data = (await res.json().catch(() => ({}))) as { error?: string }
+      if (!res.ok) throw new ToolError(data.error ?? `Bullship answered ${res.status}`)
+      return data
+    }
+  api.post('/mcp', (c) => mcp(c, asCaller(c)))
+  // Stateless: no event stream to open and no session to end.
+  api.on(['GET', 'DELETE'], '/mcp', (c) => {
+    c.header('Allow', 'POST')
+    return c.json({ error: 'Send MCP messages with POST' }, 405)
   })
   /** Settings › Your account: what Better Auth's session doesn't say. */
   api.get('/account', (c) => c.json({ passwordChangedAt: auth.passwordChangedAt(c.get('user').id) ?? null }))

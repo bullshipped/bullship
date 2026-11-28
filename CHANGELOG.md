@@ -4,6 +4,14 @@ Bullship's releases, newest first. Upgrading is described in the README under **
 
 ## Unreleased
 
+### API tokens and MCP
+- API tokens, in Settings › API tokens: `Authorization: Bearer bsk_…` on any `/api` route. A
+  token is a viewer or operator, never above its owner's current role, expires when you choose,
+  and its changes show in Activity. Admins also make service tokens.
+- An MCP server at `/api/mcp` for Claude, Cursor and Codex: read tools for queues, jobs, logs,
+  grouped errors, workers and alerts, and for operator tokens retry, promote, pause and resume.
+  Nothing over MCP deletes jobs or queues.
+
 ### Security
 - Requests over 1 MB are refused before they are read (16 MB for editing a job's data). One
   anonymous 150 MB request could previously exhaust a small container's memory.

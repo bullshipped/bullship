@@ -671,3 +671,49 @@ export interface ActivityResponse {
   /** More, older entries: ask again with ?before=<last id>. */
   more: boolean
 }
+
+/**
+ * Roles an API token can have. Admin work (connections, destinations, people, settings) stays with
+ * a person signed in, so a leaked token can never change who has access or where alerts go.
+ */
+export const TOKEN_ROLES = ['viewer', 'operator'] as const
+export type TokenRole = (typeof TOKEN_ROLES)[number]
+/** How long a new token works, in days; null never expires. */
+export const TOKEN_EXPIRY_DAYS = [30, 90, 365, null] as const
+
+/** An API token, without its secret, which is shown once when it is made. */
+export interface ApiTokenInfo {
+  id: string
+  name: string
+  role: TokenRole
+  /** The person it acts for; null for a service token, which belongs to this Bullship. */
+  owner: { id: string; name: string } | null
+  createdBy: string
+  createdAt: number
+  expiresAt: number | null
+  lastUsedAt: number | null
+  /** The first characters of the token, such as "bsk_4fQm", to tell tokens apart. */
+  start: string
+}
+
+export interface ApiTokensResponse {
+  /** False with BULLSHIP_AUTH=false: no tokens, and the API and MCP need none. */
+  enabled: boolean
+  /** Yours; an admin gets everyone's. */
+  tokens: ApiTokenInfo[]
+}
+
+export interface NewApiToken {
+  name: string
+  role: TokenRole
+  /** One of TOKEN_EXPIRY_DAYS. */
+  days: number | null
+  /** Admins only: a token that belongs to this Bullship instead of to you. */
+  service?: boolean
+}
+
+export interface CreatedApiToken {
+  /** The secret, `bsk_…`. Bullship keeps only its hash. */
+  token: string
+  info: ApiTokenInfo
+}

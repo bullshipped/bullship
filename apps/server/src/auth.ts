@@ -9,8 +9,12 @@ import type { BetterAuthOptions } from 'better-auth'
 import type { Context, MiddlewareHandler } from 'hono'
 import { atLeast, ROLES, type MeResponse, type Role } from '@bullship/shared'
 import type { Mailer } from './mail.ts'
+import { TokenStore } from './tokens.ts'
 
-export type User = NonNullable<MeResponse['user']>
+export type User = NonNullable<MeResponse['user']> & {
+  /** Set when the request came with an API token instead of a session. */
+  token?: { id: string; name: string }
+}
 export type AuthEnv = { Variables: { user: User } }
 
 export interface Auth {
@@ -30,6 +34,8 @@ export interface Auth {
   activity(): { lastActive: Record<string, number>; firstUser?: string }
   /** When the person last changed their password. */
   passwordChangedAt(userId: string): number | undefined
+  /** API tokens; undefined with sign-in off, when the API needs none. */
+  tokens?: TokenStore
 }
 
 /** Who may call each API route. Reads need a signed-in viewer; writes need an operator, and
@@ -37,7 +43,15 @@ export interface Auth {
 export function minimumRole(method: string, path: string): Role {
   if (/^\/api\/(connections|destinations|alert-destinations|c\/[^/]+\/settings)(\/|$)/.test(path))
     return method === 'GET' ? 'viewer' : 'admin'
-  if (method === 'GET' || method === 'HEAD' || path.endsWith('/queues/refresh')) return 'viewer'
+  // Everyone manages their own API tokens; the routes check whose a token is. MCP tool calls
+  // go through the other routes as the caller, so each is checked there.
+  if (
+    method === 'GET' ||
+    method === 'HEAD' ||
+    path.endsWith('/queues/refresh') ||
+    /^\/api\/(tokens|mcp)(\/|$)/.test(path)
+  )
+    return 'viewer'
   return 'operator'
 }
 
@@ -156,6 +170,7 @@ export async function createAuth(opts: {
   } satisfies BetterAuthOptions
   await (await getMigrations(options)).runMigrations()
   const auth = betterAuth(options)
+  const tokens = new TokenStore(db)
 
   let signingUp = false
   // Better Auth's SQLite columns hold dates as ISO text or epoch ms, depending on the column.
@@ -163,6 +178,7 @@ export async function createAuth(opts: {
     typeof v === 'number' ? v : typeof v === 'string' ? Date.parse(v) : v instanceof Date ? v.getTime() : undefined
   return {
     enabled: true,
+    tokens,
     setup: () => userCount() === 0,
     reset,
     activity() {
@@ -185,6 +201,10 @@ export async function createAuth(opts: {
       return ms(row?.updatedAt)
     },
     async user(headers) {
+      // A token, when one is sent, decides alone: a wrong or expired one is refused, never
+      // replaced by a session cookie that happens to come along.
+      const bearer = /^Bearer(?:\s+(.*))?$/i.exec(headers.get('authorization')?.trim() ?? '')
+      if (bearer) return tokens.verify(bearer[1]?.trim() ?? '')
       const session = await auth.api.getSession({ headers })
       if (!session) return null
       const { id, name, email, role } = session.user as typeof session.user & { role?: string }
@@ -232,6 +252,16 @@ export async function createAuth(opts: {
         if (res.ok && userId) db.prepare('DELETE FROM session WHERE userId = ?').run(userId)
         return res
       }
+      // A removed person's tokens go with them (verify refuses them anyway; this tidies up).
+      if (path === '/api/auth/admin/remove-user' && request.method === 'POST') {
+        const { userId } = (await request
+          .clone()
+          .json()
+          .catch(() => ({}))) as { userId?: string }
+        const res = await auth.handler(request)
+        if (res.ok && userId) tokens.revokeUser(userId)
+        return res
+      }
       return auth.handler(request)
     },
   }
@@ -257,7 +287,10 @@ function withClientIp(request: Request, ip: string | undefined, behindProxies: b
 export function requireRole(auth: Auth): MiddlewareHandler<AuthEnv> {
   return async (c, next) => {
     const user = await auth.user(c.req.raw.headers)
-    if (!user) return c.json({ error: 'Sign in to use Bullship' }, 401)
+    if (!user)
+      return c.req.header('authorization')
+        ? c.json({ error: 'This API token is wrong, expired or revoked' }, 401)
+        : c.json({ error: 'Sign in to use Bullship' }, 401)
     const min = minimumRole(c.req.method, c.req.path)
     if (!atLeast(user.role, min))
       return c.json({ error: `This needs the ${min} role; you are ${article(user.role)} ${user.role}.` }, 403)

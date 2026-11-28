@@ -1,7 +1,21 @@
 // Settings, in sections: General (this server and your display preferences), Members (admins),
 // Alert destinations, Queue grouping for the current connection, and Your account. Each section is
 // a card of rows: the label and help on the left, the control on the right.
-import { Bell, Check, History, Pencil, Plus, Send, Server, Settings, Trash2, User, Users, Layers } from 'lucide-react'
+import {
+  Bell,
+  Check,
+  History,
+  KeyRound,
+  Pencil,
+  Plus,
+  Send,
+  Server,
+  Settings,
+  Trash2,
+  User,
+  Users,
+  Layers,
+} from 'lucide-react'
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import {
   assignGroups,
@@ -17,6 +31,7 @@ import { api, formatAgo, formatCount, usePolled } from './api.ts'
 import { browserOf, ChangePasswordDialog, reloadMe, useDenied, useMe, useSessions } from './auth.tsx'
 import { UsersSection } from './UsersSection.tsx'
 import { ActivitySection } from './ActivitySection.tsx'
+import { TokensSection } from './TokensSection.tsx'
 import { DEST_ICON } from './AlertsPage.tsx'
 import { DestinationDialog } from './DestinationDialog.tsx'
 import { Frame, RowMenu, useConfirm, useFlash } from './components.tsx'
@@ -80,7 +95,10 @@ export function SettingsPage({
         ? [
             {
               label: 'You',
-              items: [{ id: 'account', label: 'Your account', icon: <User size={15} aria-hidden="true" /> }],
+              items: [
+                { id: 'account', label: 'Your account', icon: <User size={15} aria-hidden="true" /> },
+                { id: 'tokens', label: 'API tokens', icon: <KeyRound size={15} aria-hidden="true" /> },
+              ],
             },
           ]
         : []),
@@ -130,6 +148,8 @@ export function SettingsPage({
               <DestinationsSection />
             ) : current === 'grouping' ? (
               <GroupingSection conn={conn} connName={connName} locked={locked} />
+            ) : current === 'tokens' ? (
+              <TokensSection />
             ) : current === 'account' ? (
               <AccountSection />
             ) : (

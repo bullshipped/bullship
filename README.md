@@ -327,86 +327,72 @@ Throughput sparklines and health use BullMQ's worker metrics; enable them on you
 `metrics: { maxDataPoints: MetricsTime.ONE_WEEK }`. Without metrics, health falls back to the
 failed count.
 
-## Compared with Durabull
+## How it stays small
 
-Durabull has had repeated production memory problems: queue connections retrying forever and
-reaching about 1.9 GB ([#49](https://github.com/durabullhq/durabull/issues/49)), memory growing to
-its 2 GB limit every few days from failed Redis connects
-([#180](https://github.com/durabullhq/durabull/pull/180)), and cached queues that break after an
-outage ([#182](https://github.com/durabullhq/durabull/pull/182)). Those fixes treat symptoms. The
-causes are in how it reads Redis, and they are still there:
+Bullship's memory doesn't grow with the size of your Redis or with the number of people using it,
+because of how it reads Redis:
 
-| Durabull (v1.49.0) | Bullship |
-| --- | --- |
-| A BullMQ `Queue`, with its own Redis connection, for every queue ever viewed, kept until the process exits | One Redis connection per configured Redis, shared by every request |
-| Job search loads every job in the state, payloads included, into memory | Search and filters run in Redis over at most 5,000 jobs per request and return one page |
-| Job lists send each job's full `data` to the browser | Lists send the payload's size; the payload is only read on the job page, capped at 256 KB per field |
-| Queue list and workers page each run their own `CLIENT LIST` per queue | One `CLIENT LIST` per connection, shared for 5 seconds |
-| Offline command queue grows while Redis is down | Offline queue off; commands fail fast while a down host backs off up to 60 s |
+- One Redis connection per configured Redis, shared by every request.
+- Search and filters run in Redis over at most 5,000 jobs per request and return one page.
+- Job lists send each payload's size, not the payload. The payload is only read on the job page,
+  capped at 256 KB per field.
+- One `CLIENT LIST` per connection, shared for 5 seconds.
+- The offline command queue is off: commands fail fast while a down host backs off up to 60 s.
 
-`bench/compare.ts` runs the servers one after the other against the same Redis and the same
-traffic: Durabull when `DURABULL_DIR` is a checkout, Bull Board's CLI when `BULL_BOARD_DIR` is a
-directory where `npm i @bull-board/cli` was run, and Bullship always. It seeds 301 queues, one
-holding 20,000 failed jobs with 10 KB payloads. The other 300 look like a working fleet: 24 hours
-of BullMQ worker metrics, some queues failing hard and some a little, waiting jobs on a third of
-them, and connected workers on most of those, so a few read as stalled (264 MB in Redis). Each
-server runs three times, interleaved with the others so drift on the machine hits them all alike.
-Each cell is the median run, with the range of the three in brackets for timings:
+`pnpm bench` measures Bullship as it ships (the bundled `apps/server/dist/server.js`). It seeds
+301 queues, one holding 20,000 failed jobs with 10 KB payloads. The other 300 look like a working
+fleet: 24 hours of BullMQ worker metrics, some queues failing hard and some a little, waiting jobs
+on a third of them, and connected workers on most of those, so a few read as stalled (264 MB in
+Redis). Bullship runs three times; each cell is the median run, with the range of the three in
+brackets for timings:
 
 ```sh
 pnpm build
-DURABULL_DIR=/path/to/durabull BULL_BOARD_DIR=/path/to/dir pnpm bench 300 20000 10
+pnpm bench 300 20000 10
 ```
 
-| Measure | Durabull | Bull Board | Bullship, sign-in off | Bullship |
-| --- | ---: | ---: | ---: | ---: |
-| Start until ready (ms) | | 506 (490–510) | 156 (150–202) | 260 (255–277) |
-| Idle RSS after start (MB) | 377 | 129 | 73 | 81 |
-| Queue list: peak RSS (MB) | 953 | 163 | 92 | 96 |
-| Redis connections held | 302 | 1 | 1 | 1 |
-| Queue list: refresh polled every 2.5 s, median (ms) | 178 (177–201) | 28 (23–33) | 6 (6–7) | 13 (10–13) |
-| Queue list: polled response size (KB) | 15 | 165 | 44 | 44 |
-| Queue list: cold refresh, median (ms) | 172 (165–223) | 39 (39–44) | 35 (33–37) | 47 (42–49) |
-| Queue list: Redis CPU per cold refresh (ms) | 48.3 (44.9–60.1) | 18.6 (13.8–20.2) | 19.5 (19.4–22.6) | 20.2 (19.9–20.8) |
-| Queue list: Redis commands per cold refresh | 4292 | 5117 | 3949 | 3948 |
-| Failed jobs page: response size (KB) | 1032 | 1200 | 27 | 27 |
-| Failed jobs page: median time (ms) | 18 (14–19) | 38 (33–44) | 4 (4–6) | 6 (6–7) |
-| Failed jobs page: peak RSS (MB) | 727 | 182 | 95 | 98 |
-| Full search: time (ms) | 873 (852–948) | | 86 (73–96) | 93 (86–104) |
-| Full search: peak RSS (MB) | 1190 | | 95 | 99 |
-| 5 concurrent searches: peak RSS (MB) | 1759 | | 96 | 104 |
-| RSS after load, 5 s idle (MB) | 416 | 182 | 96 | 104 |
+| Measure | Sign-in off | Signed in |
+| --- | ---: | ---: |
+| Start until ready (ms) | 156 (150–202) | 260 (255–277) |
+| Idle RSS after start (MB) | 73 | 81 |
+| Queue list: peak RSS (MB) | 92 | 96 |
+| Redis connections held | 1 | 1 |
+| Queue list: refresh polled every 2.5 s, median (ms) | 6 (6–7) | 13 (10–13) |
+| Queue list: polled response size (KB) | 44 | 44 |
+| Queue list: cold refresh, median (ms) | 35 (33–37) | 47 (42–49) |
+| Queue list: Redis CPU per cold refresh (ms) | 19.5 (19.4–22.6) | 20.2 (19.9–20.8) |
+| Queue list: Redis commands per cold refresh | 3949 | 3948 |
+| Failed jobs page: response size (KB) | 27 | 27 |
+| Failed jobs page: median time (ms) | 4 (4–6) | 6 (6–7) |
+| Failed jobs page: peak RSS (MB) | 95 | 98 |
+| Full search: time (ms) | 86 (73–96) | 93 (86–104) |
+| Full search: peak RSS (MB) | 95 | 99 |
+| 5 concurrent searches: peak RSS (MB) | 96 | 104 |
+| RSS after load, 5 s idle (MB) | 96 | 104 |
 
-Measured on 28 Nov 2026 on Linux x64, 4 vCPU, Node 26.13, Bun 1.4.4, Valkey 8.1, with Durabull
-v1.49.0, Bull Board's CLI 9.14.0, and Bullship running as it ships (the bundled
-`apps/server/dist/server.js`), once with sign-in off and once signed in as an admin; Durabull and
-Bull Board run without sign-in. Durabull's idle number includes its embedded PGlite database and
-background monitors. Bull Board's CLI has no job search, so its search rows are empty.
+Measured on 28 Nov 2026 on Linux x64, 4 vCPU, Node 26.13, Valkey 8.1, once with sign-in off and
+once signed in as an admin.
 
-The queue-list rows time what each UI polls at once on its home view: Bullship's queue list, its
-attention bar, the sidebar's list and the sidebar's attention list (four requests, each with a
-session check when signed in); Bull Board's every-queue list and which queues have workers; and
-Durabull's first page of queues and of workers. Bull Board's list holds every queue, which is why its
-response is larger. "Polled" is 10 refreshes 2.5 s apart; "cold" is three refreshes, each after 6 s
+The queue-list rows time what the UI polls at once on its home view: the queue list, the attention
+bar, the sidebar's list and the sidebar's attention list (four requests, each with a session check
+when signed in). "Polled" is 10 refreshes 2.5 s apart; "cold" is three refreshes, each after 6 s
 without one, so nothing that warms up while a page polls helps it. Redis CPU is the time Redis's
-main thread spent during a cold refresh, socket reads and writes included; Bullship's includes
-rediscovering queues with SCAN once its 10-second list of names expires, which Bull Board does in
-the background every 10 s instead. With 4 queues (the big one and 3 others,
-`pnpm bench 3 20000 10`) and with 301:
+main thread spent during a cold refresh, socket reads and writes included, and it includes
+rediscovering queues with SCAN once Bullship's 10-second list of names expires. With 4 queues (the
+big one and 3 others, `pnpm bench 3 20000 10`) and with 301:
 
-| Measure, 4 → 301 queues | Durabull | Bull Board | Bullship |
-| --- | ---: | ---: | ---: |
-| Queue list: peak RSS (MB) | 381 → 953 | 117 → 163 | 87 → 96 |
-| Redis connections held | 5 → 302 | 1 → 1 | 1 → 1 |
-| Queue list: refresh polled every 2.5 s, median (ms) | 21 → 178 | 4 → 28 | 9 → 13 |
-| Queue list: cold refresh, median (ms) | 20 → 172 | 4 → 39 | 21 → 47 |
-| Queue list: Redis CPU per cold refresh (ms) | 7.0 → 48.3 | 0.7 → 18.6 | 7.8 → 20.2 |
+| Measure, 4 → 301 queues | Bullship |
+| --- | ---: |
+| Queue list: peak RSS (MB) | 87 → 96 |
+| Redis connections held | 1 → 1 |
+| Queue list: refresh polled every 2.5 s, median (ms) | 9 → 13 |
+| Queue list: cold refresh, median (ms) | 21 → 47 |
+| Queue list: Redis CPU per cold refresh (ms) | 7.8 → 20.2 |
 
-The difference that matters is growth under load: Durabull's memory grows with Redis size and
-with concurrent users; Bullship's does not. In a 40-round soak of the same traffic plus two
-unreachable Redis hosts polled every round, Bullship's heap stayed between 26 and 84 MB with no
-upward trend, RSS leveled off at 208 MB, and it never held more than one Redis connection. Signing
-in costs about 8 MB and 100 ms at start (Better Auth is only loaded when sign-in is on).
+Memory stays flat under load. In a 40-round soak of the same traffic plus two unreachable Redis
+hosts polled every round, Bullship's heap stayed between 26 and 84 MB with no upward trend, RSS
+leveled off at 208 MB, and it never held more than one Redis connection. Signing in costs about
+8 MB and 100 ms at start (Better Auth is only loaded when sign-in is on).
 
 The queue list sorts by health, so it reads every queue's counts and 30-minute metrics, not only
 the page's. It reads them with one Lua script per 50 queues, pipelined so other clients get Redis
@@ -414,7 +400,7 @@ between scripts, each blocking Redis for under 4 ms. That is the same Redis time
 count, in far fewer replies. While a page polls the list, Bullship rereads it in the background
 just before the next poll is due, at most once per poll, so a polled refresh is served from memory
 and stays nearly flat as queues are added: about 20 ms at 3,000 queues, where it was 580 ms. A cold
-refresh reads Redis itself, and costs about what Bull Board's does at 301 queues.
+refresh reads Redis itself.
 
 Job sorting runs inside Redis and returns one page of ids, for tabs of up to 10,000 jobs; larger
 tabs are shown in queue order and say so. Job filters (name, time, priority, attempts, duration,
@@ -444,4 +430,4 @@ A pnpm workspace:
   change the import in `main.tsx`. The home screen, queue page (with its Jobs, Errors, Workers,
   Schedulers and Settings tabs) and job page follow the chosen designs.
 - `packages/shared`: response types and constants shared by the API and the UI.
-- `bench`: seeding, the demo workload, and the Durabull comparison.
+- `bench`: seeding, the demo workload, and the memory benchmark.

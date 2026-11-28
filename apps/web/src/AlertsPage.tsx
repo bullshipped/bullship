@@ -25,7 +25,7 @@ import {
   type LucideIcon,
   Unplug,
 } from 'lucide-react'
-import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
   ALERT_METRICS,
@@ -55,6 +55,7 @@ import { useDenied } from './auth.tsx'
 import { Dot, Frame, PageSkeleton, Skeleton, useConfirm } from './components.tsx'
 import { JobMenu } from './JobPage.tsx'
 import { DestinationDialog } from './DestinationDialog.tsx'
+import { useTabTrap } from './Dialog.tsx'
 import { alertsHref, go, homeHref, queueHref, settingsHref, withParams } from './router.ts'
 import { wall } from './prefs.ts'
 
@@ -871,6 +872,8 @@ function RuleDrawer({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
   const [tested, setTested] = useState<{ ok: boolean; text: string }>()
+  const drawer = useRef<HTMLFormElement>(null)
+  useTabTrap(drawer)
 
   useEffect(() => {
     if (!queue && names?.names[0]) setQueue(names.names[0])
@@ -992,7 +995,14 @@ function RuleDrawer({
   return createPortal(
     <>
       <div className="ed-scrim" onClick={onClose} />
-      <form className="ed-drawer" role="dialog" aria-modal="true" aria-labelledby="ed-title" onSubmit={save}>
+      <form
+        ref={drawer}
+        className="ed-drawer"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="ed-title"
+        onSubmit={save}
+      >
         <header className="ed-head">
           <h2 id="ed-title">{rule ? 'Edit rule' : 'New alert rule'}</h2>
           <span className="muted">on {connName}</span>

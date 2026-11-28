@@ -1,7 +1,7 @@
 // The dialog shell every form dialog uses: a scrim, a box with a header, a scrolling body and a
 // footer of 28px buttons. Esc and the scrim close it, and Tab stays inside while it is open.
 import { CircleAlert, X } from 'lucide-react'
-import { useEffect, useRef, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useRef, type FormEvent, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 
 const FOCUSABLE =
@@ -32,8 +32,8 @@ export function Dialog({
   const box = useRef<HTMLFormElement>(null)
   const close = useRef(onClose)
   close.current = onClose
+  useTabTrap(box)
   useEffect(() => {
-    const before = document.activeElement as HTMLElement | null
     const el = box.current!
     const first = el.querySelector<HTMLElement>('[autofocus]') ?? el.querySelector<HTMLElement>('.dl-body ' + FOCUSABLE)
     first?.focus()
@@ -41,22 +41,10 @@ export function Dialog({
       if (e.key === 'Escape') {
         e.stopPropagation()
         close.current()
-      } else if (e.key === 'Tab') {
-        const all = [...el.querySelectorAll<HTMLElement>(FOCUSABLE)]
-        if (!all.length) return
-        const [a, z] = [all[0]!, all[all.length - 1]!]
-        const wrapTo = e.shiftKey ? (document.activeElement === a ? z : null) : document.activeElement === z ? a : null
-        if (wrapTo) {
-          e.preventDefault()
-          wrapTo.focus()
-        }
       }
     }
     document.addEventListener('keydown', onKey, true)
-    return () => {
-      document.removeEventListener('keydown', onKey, true)
-      before?.focus?.()
-    }
+    return () => document.removeEventListener('keydown', onKey, true)
   }, [])
   const submit = (e: FormEvent) => {
     e.preventDefault()
@@ -89,6 +77,35 @@ export function Dialog({
     </div>,
     document.body
   )
+}
+
+/**
+ * Keeps Tab inside a modal (this dialog, or a drawer) while it is open, and gives focus back to
+ * what had it when the modal closes. A modal opened on top of this one handles its own Tab.
+ */
+export function useTabTrap(ref: RefObject<HTMLElement | null>) {
+  useEffect(() => {
+    const before = document.activeElement as HTMLElement | null
+    const onKey = (e: KeyboardEvent) => {
+      const el = ref.current
+      const at = document.activeElement
+      if (e.key !== 'Tab' || !el || (at && !el.contains(at) && at.closest('[aria-modal="true"]'))) return
+      const all = [...el.querySelectorAll<HTMLElement>(FOCUSABLE)]
+      if (!all.length) return
+      const [a, z] = [all[0]!, all[all.length - 1]!]
+      const wrapTo =
+        !at || !el.contains(at) ? (e.shiftKey ? z : a) : e.shiftKey ? (at === a ? z : null) : at === z ? a : null
+      if (wrapTo) {
+        e.preventDefault()
+        wrapTo.focus()
+      }
+    }
+    document.addEventListener('keydown', onKey, true)
+    return () => {
+      document.removeEventListener('keydown', onKey, true)
+      before?.focus?.()
+    }
+  }, [ref])
 }
 
 /** A labelled field: label (with an optional note on the right), the control, then a hint or an error. */

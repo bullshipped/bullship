@@ -19,7 +19,7 @@ import {
 } from '@bullship/shared'
 import { api, formatAgo, formatCount, usePolled } from './api.ts'
 import { Dot, Frame, PageSkeleton } from './components.tsx'
-import { Dialog, Field, InputBox } from './Dialog.tsx'
+import { Dialog, Field, InputBox, useTabTrap } from './Dialog.tsx'
 import { connectionsHref, go, homeHref, settingsHref, withParams } from './router.ts'
 
 const enc = encodeURIComponent
@@ -601,6 +601,8 @@ function ConnectionDrawer({
   const [now, setNow] = useState(Date.now())
   const seq = useRef(0)
   const first = useRef<HTMLInputElement>(null)
+  const drawer = useRef<HTMLFormElement>(null)
+  useTabTrap(drawer)
   useEffect(() => first.current?.focus(), [])
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000)
@@ -676,7 +678,14 @@ function ConnectionDrawer({
   return createPortal(
     <>
       <div className="ed-scrim" onClick={onClose} />
-      <form className="ed-drawer cn-drawer" role="dialog" aria-modal="true" aria-labelledby="cn-title" onSubmit={save}>
+      <form
+        ref={drawer}
+        className="ed-drawer cn-drawer"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="cn-title"
+        onSubmit={save}
+      >
         <header className="ed-head">
           <h2 id="cn-title">{editing ? 'Edit connection' : 'Add connection'}</h2>
           <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>

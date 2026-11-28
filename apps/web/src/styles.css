@@ -14,9 +14,31 @@ h1 { font-size: 20px; line-height: 32px; font-weight: 600; letter-spacing: -0.01
 h1.mono { font-size: 20px; }
 h2 { font-size: var(--text-md); font-weight: 500; margin: 0; }
 b { font-weight: 500; color: var(--fg); }
-/* One focus ring everywhere, the Geist one text fields use; it follows each control's radius. */
-:focus-visible { outline: none; box-shadow: 0 0 0 1px var(--fg), 0 0 0 3px var(--sel); }
-:is(button, a, [tabindex], select):focus-visible { outline: none; box-shadow: 0 0 0 1px var(--fg), 0 0 0 3px var(--sel); }
+/*
+ * Keyboard focus: one ring on every control, and every focus rule lives here. It is an outline,
+ * so it follows each control's radius and never competes with the box-shadows controls use for
+ * their border and their pressed or selected state.
+ */
+:root { --focus-w: 1px; --focus-gap: 0px; --focus-color: var(--fg); }
+/* :root lifts it above controls reset with `all: unset`, such as table rows and sort headers. */
+:root :focus-visible { outline: var(--focus-w) solid var(--focus-color); outline-offset: var(--focus-gap); }
+/* Rows, tabs and segments sit flush in a clipping or tight container: the ring goes inside. */
+:is(.qrow, .palette-item, .att-toggle, .err-head, .ji-tabs [role='tab'], .err-tabs [role='tab'], .sections a, .seg button, button.cn-item, button.nj-main):focus-visible { outline-offset: calc(-1 * var(--focus-w) - var(--focus-gap)); }
+/* Filled controls are the ring's color, so the ring stands 2px off them. */
+:is(button.primary, button.danger, button.dl-remove, button.above-chip, .switch, button.mini-switch, input[type='checkbox']):focus-visible { outline-offset: max(var(--focus-gap), 2px); }
+/* Text links and underlined tabs have square corners; round the ring instead. */
+:where(a):focus-visible, :is(.ji-tabs, .err-tabs) [role='tab']:focus-visible { border-radius: 4px; }
+/* A field made of a wrapper and a bare input or select rings the wrapper, not the control. */
+:is(.search-input, .ed-field, .dl-input, .sort-select):has(:is(input, select, textarea):focus-visible) { outline: var(--focus-w) solid var(--focus-color); outline-offset: var(--focus-gap); }
+:is(.search-input, .ed-field, .dl-input, .sort-select) :is(input, select, textarea):focus-visible { outline: none; }
+/* The input that opens with ⌘K or a filter popover always has focus; its caret is enough. */
+:is(.palette, .fp-search) input:focus-visible { outline: none; }
+/* Menu items and list options show focus as their hover background. */
+:is(.menu, .fp-list) button:focus-visible { outline: none; background: var(--hover); }
+/* An invalid field keeps its red when focused. */
+input[aria-invalid='true']:focus-visible, .dl-input.bad:has(:focus-visible) { outline-color: var(--red); }
+/* Error bars show focus by turning red, like hover. */
+button.ebar:focus-visible { outline: none; }
 
 .spacer { flex: 1; }
 .caption, .muted { color: var(--muted); font-size: var(--text-sm); }
@@ -80,7 +102,6 @@ button.more { justify-content: flex-start; height: 24px; padding: 0 8px; backgro
 .side-top button.icon-btn, .side-foot .icon-btn { width: var(--control-h); height: var(--control-h); }
 .menu { position: absolute; z-index: 20; display: grid; padding: 4px; border-radius: var(--radius-md); background: var(--panel); box-shadow: var(--shadow); }
 .menu button { justify-content: flex-start; gap: 8px; height: auto; min-height: 28px; padding: 5px 8px; border-radius: 5px; background: transparent; box-shadow: none; font-weight: 400; text-align: left; }
-.menu button:hover:not(:disabled), .menu button:focus-visible { background: var(--hover); outline: none; box-shadow: none; }
 .menu .sep { height: 1px; background: var(--border); margin: 4px 0; }
 .menu-label { padding: 4px 8px; font-size: var(--text-sm); color: var(--muted); }
 .menu-hint { padding: 2px 8px 4px; font-size: var(--text-xs); color: var(--muted); }
@@ -122,11 +143,8 @@ button.sm { height: 24px; padding: 0 8px; font-size: var(--text-sm); }
 a.btn { display: inline-flex; align-items: center; gap: 6px; height: var(--control-h); padding: 0 10px; border-radius: var(--radius); box-shadow: 0 0 0 1px var(--border); color: var(--fg); font-weight: 500; white-space: nowrap; }
 a.btn:hover { background: var(--hover); text-decoration: none; }
 input, select { height: var(--control-h); padding: 0 10px; border: 0; border-radius: var(--radius); background: var(--panel); box-shadow: 0 0 0 1px var(--border); color: var(--fg); font: var(--text-md) var(--sans); }
-input:focus-visible { outline: none; box-shadow: 0 0 0 1px var(--fg), 0 0 0 3px var(--sel); }
 .search-input { display: inline-flex; align-items: center; gap: 6px; height: var(--toolbar-h); width: 260px; padding: 0 10px; border-radius: var(--radius); background: var(--panel); box-shadow: 0 0 0 1px var(--border); color: var(--muted); }
-.search-input:focus-within { box-shadow: 0 0 0 1px var(--fg), 0 0 0 3px var(--sel); }
 .search-input input { flex: 1; min-width: 0; height: 100%; padding: 0; box-shadow: none; background: transparent; }
-.search-input input:focus-visible { box-shadow: none; }
 /* Disabled actions stay visible with the reason under them. */
 .action { display: inline-flex; flex-direction: column; gap: 2px; }
 .action > .caption { font-size: var(--text-xs); line-height: 14px; max-width: 200px; }
@@ -194,7 +212,6 @@ a.qrow { color: var(--fg); text-decoration: none; }
 .qrow-skel .skeleton { background: var(--hover); animation-name: skel-in; }
 .qrow-skel .skeleton:nth-child(n + 3) { justify-self: end; }
 @media (hover: hover) { a.qrow:hover:not(.sel) { background: var(--hover); } }
-.qrow:focus-visible { outline: none; box-shadow: inset 0 0 0 1px var(--fg), inset 0 0 0 3px var(--sel); }
 .qname { display: inline-flex; align-items: center; gap: var(--space-2); min-width: 0; font-family: var(--mono); font-size: var(--text-sm); white-space: nowrap; }
 .qname.title { display: block; font-size: var(--text-md); color: var(--fg); }
 
@@ -217,11 +234,10 @@ a.qrow { color: var(--fg); text-decoration: none; }
 /* Sortable headers: a button in the header cell; arrow on the active column */
 .sorth { display: flex; font-size: var(--text-sm); }
 .sorth.num { justify-content: flex-end; }
-.sorth button { all: unset; cursor: pointer; display: inline-flex; gap: 4px; align-items: center; color: var(--muted); white-space: nowrap; }
+.sorth button { all: unset; border-radius: 4px; cursor: pointer; display: inline-flex; gap: 4px; align-items: center; color: var(--muted); white-space: nowrap; }
 .sorth.num button { flex-direction: row-reverse; }
 .sorth button:hover, .sorth[aria-sort='ascending'] button, .sorth[aria-sort='descending'] button { color: var(--fg); }
 .sorth button:hover:not(:disabled), .sorth button:active:not(:disabled) { background: transparent; }
-.sorth button:focus-visible { outline: none; box-shadow: 0 0 0 1px var(--fg), 0 0 0 3px var(--sel); border-radius: 4px; }
 .sorth .arrow { display: inline-block; width: 1ch; font-size: var(--text-sm); }
 
 /* Home: attention bar and filter row */
@@ -230,7 +246,6 @@ a.qrow { color: var(--fg); text-decoration: none; }
 .att-bar { border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--panel); overflow: hidden; }
 button.att-toggle { display: flex; align-items: center; justify-content: flex-start; gap: 12px; width: 100%; height: 40px; padding: 0 12px 0 14px; border-radius: 0; background: transparent; box-shadow: none; font-weight: 400; }
 button.att-toggle:hover:not(:disabled) { background: var(--hover); }
-.att-toggle:focus-visible { outline: none; box-shadow: inset 0 0 0 1px var(--fg), inset 0 0 0 3px var(--sel); }
 .att-count { display: flex; align-items: center; gap: 8px; font-weight: 500; white-space: nowrap; }
 .att-names { color: var(--muted); font-size: var(--text-sm); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 0; flex: 1; text-align: left; }
 .att-chev { display: flex; align-items: center; gap: 4px; color: var(--muted); font-size: var(--text-sm); }
@@ -300,7 +315,6 @@ a.btn.sm { height: 24px; padding: 0 8px; font-size: var(--text-sm); }
 .field { display: flex; flex-direction: column; gap: var(--space-1); }
 .palette { padding: var(--space-2); gap: var(--space-1); width: min(560px, 92vw); }
 .palette input { box-shadow: none; height: 36px; font-size: var(--text-md); }
-.palette input:focus-visible { box-shadow: none; }
 .palette-item { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: var(--space-2); width: 100%; height: 34px; padding: 0 var(--space-2); border-radius: var(--radius); cursor: pointer; }
 .palette-item .caption { margin-left: auto; }
 .palette-item[aria-selected='true'] { background: var(--sel); }
@@ -359,7 +373,6 @@ a.btn.sm { height: 24px; padding: 0 8px; font-size: var(--text-sm); }
 .ji-tabs button[role='tab'] { height: 48px; padding: 0; gap: 6px; border-radius: 0; background: transparent; box-shadow: inset 0 -2px 0 transparent; color: var(--muted); font: 400 13px/1 var(--sans); }
 .ji-tabs button[role='tab']:hover:not(:disabled) { background: transparent; color: var(--fg); }
 .ji-tabs button[aria-selected='true'] { color: var(--fg); font-weight: 500; box-shadow: inset 0 -2px 0 var(--fg); }
-.ji-tabs button[role='tab']:focus-visible { outline: none; box-shadow: inset 0 0 0 1px var(--fg), inset 0 0 0 3px var(--sel); }
 .ji-tabs .n { color: var(--faint); font-weight: 400; font-variant-numeric: tabular-nums; }
 .ji-tabs-end { margin-left: auto; display: flex; gap: 4px; }
 .ji-tabs-end button { height: var(--control-h); color: var(--muted); font-weight: 400; }
@@ -398,7 +411,6 @@ a.btn.sm { height: 24px; padding: 0 8px; font-size: var(--text-sm); }
 .ji-raw { margin: 0; padding: 12px 16px; border-radius: 8px; background: var(--sidebar); font: 12.5px/20px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 520px; overflow: auto; }
 .ji-edit { display: grid; gap: 10px; }
 .ji-edit textarea { width: 100%; box-sizing: border-box; padding: 12px 14px; border: 0; border-radius: 8px; background: var(--sidebar); box-shadow: inset 0 0 0 1px var(--border); color: var(--fg); font: 12.5px/20px var(--mono); resize: vertical; }
-.ji-edit textarea:focus { outline: none; box-shadow: 0 0 0 1px var(--fg), 0 0 0 3px var(--sel); }
 .ji-edit-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .ji-progress { display: grid; gap: 14px; }
 .ji-bar { display: flex; align-items: center; gap: 16px; }
@@ -456,7 +468,6 @@ a.btn.sm { height: 24px; padding: 0 8px; font-size: var(--text-sm); }
 .seg button:hover:not(:disabled) { background: transparent; color: var(--fg); }
 .seg button[aria-pressed='true'], .seg button[aria-pressed='true']:hover:not(:disabled) { background: var(--panel); color: var(--fg); box-shadow: 0 0 0 1px var(--border), 0 1px 2px rgb(0 0 0 / 0.06); }
 [data-theme='dark'] .seg button[aria-pressed='true'], [data-theme='dark'] .seg button[aria-pressed='true']:hover:not(:disabled) { background: var(--hover); box-shadow: 0 0 0 1px color-mix(in oklab, var(--fg) 22%, transparent); }
-.seg button:focus-visible { outline: none; box-shadow: inset 0 0 0 1px var(--fg), inset 0 0 0 3px var(--sel); }
 
 /* Settings */
 .switch { flex: none; width: 32px; height: 18px; padding: 0; border-radius: 9px; background: var(--border); box-shadow: none; position: relative; transition: background 0.15s; }
@@ -477,7 +488,6 @@ button.icon-btn.pin[aria-pressed='true'] { background: var(--sel); color: var(--
 .sections a { display: inline-flex; align-items: center; gap: 6px; padding: 8px 10px 10px; margin-bottom: -1px; border-bottom: 2px solid transparent; color: var(--muted); }
 .sections a:hover { color: var(--fg); text-decoration: none; }
 .sections a[aria-selected='true'] { color: var(--fg); font-weight: 500; border-bottom-color: var(--fg); }
-.sections a:focus-visible { outline: none; box-shadow: inset 0 0 0 1px var(--fg), inset 0 0 0 3px var(--sel); border-radius: var(--radius); }
 .badge { font-size: 11px; line-height: 18px; padding: 0 6px; border-radius: 9px; background: var(--hover); color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
 .badge.danger { color: var(--red); background: color-mix(in oklab, var(--red) 12%, transparent); }
 
@@ -500,11 +510,10 @@ button.danger-outline:active:not(:disabled) { background: color-mix(in oklab, va
 .fp.editing { width: 340px; padding: 0; overflow: hidden; }
 .fp-search { display: flex; align-items: center; gap: 8px; padding: 0 8px; height: 34px; color: var(--muted); border-bottom: 1px solid var(--border); margin-bottom: 4px; }
 .fp-search input { flex: 1; min-width: 0; height: 100%; padding: 0; box-shadow: none; background: transparent; }
-.fp-search input:focus-visible { box-shadow: none; }
 .fp-list { display: grid; }
 .fp-list button { justify-content: flex-start; gap: 8px; height: var(--control-h); padding: 0 8px; border-radius: 5px; background: transparent; box-shadow: none; font-weight: 400; }
 .fp-list button svg { flex: none; color: var(--muted); }
-.fp-list button:hover:not(:disabled), .fp-list button:focus-visible { background: var(--hover); outline: none; box-shadow: none; }
+.fp-list button:hover:not(:disabled) { background: var(--hover); }
 .fp-value { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: var(--text-sm); color: var(--muted); }
 .fp-value .mono { font-size: var(--text-sm); }
 .fp-empty { padding: 6px 8px; margin: 0; }
@@ -598,7 +607,6 @@ button.above-chip:hover:not(:disabled) { background: var(--fg); opacity: 0.9; }
 .err-row:first-child .err-head { border-radius: var(--radius-lg) var(--radius-lg) 0 0; }
 .err-head { display: grid; grid-template-columns: 14px 56px minmax(0, 1fr) 120px 252px; gap: 20px; align-items: center; padding: 16px 20px; cursor: pointer; }
 .err-head:hover { background: var(--hover); }
-.err-head:focus-visible { outline: none; box-shadow: inset 0 0 0 1px var(--fg), inset 0 0 0 3px var(--sel); }
 .err-row.open .err-head { grid-template-columns: 14px 56px minmax(0, 1fr) 252px; }
 .err-row.open .err-head:hover { background: transparent; }
 .err-chev { display: grid; color: var(--muted); }
@@ -693,7 +701,6 @@ button.more-msgs { justify-self: start; height: var(--control-h); margin-top: 4p
 .pw input { padding-right: 40px; }
 .pw .icon-btn { position: absolute; top: 6px; right: 6px; }
 input[aria-invalid='true'] { box-shadow: 0 0 0 1px var(--red); }
-input[aria-invalid='true']:focus-visible { box-shadow: 0 0 0 1px var(--red), 0 0 0 3px var(--pill-danger-bg); }
 .form-error { display: flex; align-items: center; gap: 6px; margin: -4px 0 0; color: var(--red); font-size: var(--text-sm); }
 .form-error svg { flex: none; }
 button.signin-submit { height: 36px; width: 100%; margin-top: 4px; }
@@ -1066,9 +1073,8 @@ button.ed-metric[aria-pressed='true'] svg { color: var(--fg); }
 .seg button:hover:not(:disabled) { background: transparent; color: var(--fg); }
 .seg button[aria-pressed='true'], .seg button[aria-pressed='true']:hover:not(:disabled) { background: var(--panel); color: var(--fg); box-shadow: 0 0 0 1px var(--border), 0 1px 2px rgb(0 0 0 / 0.06); }
 .ed-field { position: relative; display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 10px; border-radius: 8px; background: var(--panel); box-shadow: inset 0 0 0 1px var(--border); }
-.ed-field:focus-within { box-shadow: inset 0 0 0 1px var(--fg); }
 .ed-field.grow { flex: 1; min-width: 0; }
-.ed-field input, .ed-field select, .ed-field input:focus-visible { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; background: transparent; box-shadow: none; outline: none; }
+.ed-field input, .ed-field select { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; background: transparent; box-shadow: none; }
 .ed-sel select { appearance: none; padding-right: 18px; cursor: pointer; }
 .ed-sel svg { position: absolute; right: 10px; pointer-events: none; color: var(--muted); }
 .ed-th input { width: 64px; flex: none; font-variant-numeric: tabular-nums; font-weight: 500; }
@@ -1133,7 +1139,7 @@ button.cn-add { height: var(--control-h); }
 .cn-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
 .cn-sep { position: relative; display: flex; align-items: center; flex: 1; height: 100%; }
 .cn-depth { position: relative; display: flex; align-items: center; height: 100%; }
-.cn-sep select, .cn-depth select { flex: 1; height: 100%; padding: 0 18px 0 0; border: 0; background: transparent; box-shadow: none; outline: none; appearance: none; cursor: pointer; }
+.cn-sep select, .cn-depth select { flex: 1; height: 100%; padding: 0 18px 0 0; border: 0; background: transparent; box-shadow: none; appearance: none; cursor: pointer; }
 .cn-sep svg, .cn-depth svg { position: absolute; right: 0; pointer-events: none; color: var(--muted); }
 .cn-depth select { color: var(--muted); }
 .cn-test[aria-busy='true'] { opacity: 0.7; }
@@ -1249,9 +1255,8 @@ button.row-more { width: var(--control-h); height: var(--control-h); flex: none;
 .dl-hint code { font-size: 11.5px; }
 .dl-error { display: flex; align-items: center; gap: 5px; color: var(--red); font-size: 12px; }
 .dl-input { display: flex; align-items: center; gap: 2px; height: 34px; padding: 0 4px 0 10px; border-radius: 8px; background: var(--panel); box-shadow: inset 0 0 0 1px var(--border); }
-.dl-input:focus-within { box-shadow: inset 0 0 0 1px var(--fg); }
-.dl-input.bad, .dl-input.bad:focus-within { box-shadow: inset 0 0 0 1px var(--red); }
-.dl-input input, .dl-input select, .dl-input input:focus-visible { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; background: transparent; box-shadow: none; outline: none; font-size: 13px; }
+.dl-input.bad { box-shadow: inset 0 0 0 1px var(--red); }
+.dl-input input, .dl-input select { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; background: transparent; box-shadow: none; font-size: 13px; }
 .dl-input.mono input { font: 12.5px var(--mono); }
 .dl-input input::placeholder { color: var(--faint); }
 /* The Name field's suggestions: one chevron like the selects', instead of the browser's datalist marker. */
@@ -1267,8 +1272,7 @@ button.dl-icon:hover:not(:disabled) { background: var(--hover); color: var(--fg)
 .dl-three input { width: 0; }
 .dl-input .dl-unit { flex: none; height: 26px; margin-right: 2px; padding: 0 4px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: 12.5px; }
 .dl-code { width: 100%; box-sizing: border-box; padding: 10px 12px; border: 0; border-radius: 8px; background: var(--panel); box-shadow: inset 0 0 0 1px var(--border); color: var(--fg); font: 12.5px/20px var(--mono); resize: vertical; }
-.dl-code:focus { outline: none; box-shadow: inset 0 0 0 1px var(--fg); }
-.dl-code.bad, .dl-code.bad:focus { box-shadow: inset 0 0 0 1px var(--red); }
+.dl-code.bad { box-shadow: inset 0 0 0 1px var(--red); }
 .dl-two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; }
 .dl-check { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
 .dl-check input { margin-top: 2px; }
@@ -1304,8 +1308,6 @@ button.dl-tile svg { color: var(--muted); }
 button.dl-tile:hover:not(:disabled) { background: var(--panel); box-shadow: inset 0 0 0 1px var(--faint); }
 button.dl-tile[aria-checked='true'], button.dl-tile[aria-checked='true']:hover:not(:disabled) { box-shadow: inset 0 0 0 1.5px var(--fg); }
 button.dl-tile[aria-checked='true'] svg { color: var(--fg); }
-button.dl-tile:focus { outline: none; }
-button.dl-tile:focus-visible { outline: none; box-shadow: inset 0 0 0 1.5px var(--fg), 0 0 0 3px color-mix(in oklab, var(--fg) 15%, transparent); }
 span.dl-tile { color: var(--faint); cursor: not-allowed; }
 .dl-tile small { margin-top: -2px; font-size: 11px; }
 .dl-preview { border-radius: var(--radius-md); background: var(--panel); box-shadow: inset 0 0 0 1px var(--border); overflow: hidden; }
@@ -1340,7 +1342,6 @@ input[type='checkbox']:hover { box-shadow: inset 0 0 0 1px color-mix(in oklab, v
 input[type='checkbox']:checked, input[type='checkbox']:indeterminate { background: var(--fg); box-shadow: none; }
 input[type='checkbox']:checked::before { content: ''; position: absolute; left: 4.5px; top: 2px; width: 3.5px; height: 7px; border: solid var(--bg); border-width: 0 1.75px 1.75px 0; transform: rotate(45deg); }
 input[type='checkbox']:indeterminate::before { content: ''; position: absolute; left: 3px; right: 3px; top: 6.25px; height: 1.5px; border-radius: 1px; background: var(--bg); }
-input[type='checkbox']:focus-visible { outline: none; box-shadow: 0 0 0 1px var(--fg), 0 0 0 3px var(--sel); }
 @media (prefers-color-scheme: dark) { :root:not([data-theme='light']) { color-scheme: dark; } }
 .ji-msg .err-class { color: var(--red); }
 .live { display: inline-flex; align-items: center; gap: 6px; margin-left: 12px; color: var(--muted); font-size: 12.5px; white-space: nowrap; }

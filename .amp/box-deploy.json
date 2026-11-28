@@ -3,7 +3,8 @@
     "default": {
       "on": "muros/bullship-demo",
       "name": "bullship",
-      "private": true
+      "private": true,
+      "domain": "demo.bullship.app"
     }
   }
 }

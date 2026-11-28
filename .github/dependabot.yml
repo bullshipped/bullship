@@ -10,6 +10,10 @@ updates:
       interval: weekly
       day: monday
     open-pull-requests-limit: 10
+    ignore:
+      # Pinned to the exact version BullMQ pins, so the Schedulers tab computes the same next runs
+      # BullMQ does and the bundle carries one copy. Move it when BullMQ moves it.
+      - dependency-name: cron-parser
     groups:
       npm-minor-and-patch:
         update-types: [minor, patch]

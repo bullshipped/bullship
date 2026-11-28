@@ -31,11 +31,14 @@ Actions; npm and the demo wait for a reviewer of the `release` environment.
    in `apps/server/package.json`. On the first release, set the package to public in the
    organization's Packages settings: a new GHCR package starts private, whatever the repository's
    visibility.
-7. MCP Registry: set `version` in `server.json` to the new version, then
-   `mcp-publisher login github` (as a member of bullshipped) and `mcp-publisher publish`. The
-   entry is `io.github.bullshipped/bullship`, which the `mcpName` in `apps/server/package.json`
-   also names, so `server.json` may list the npm package under `packages` once a version with
-   that field is published.
+7. MCP Registry: the same workflow's `mcp-registry` job publishes `server.json` as
+   `io.github.bullshipped/bullship` once CI passes and a `release` reviewer approves it. It gives
+   `server.json` the tag's version, so there is nothing to bump, and skips a version already in
+   the Registry. It signs in with the job's GitHub OIDC token, the only way the Registry accepts
+   the organization's namespace without a personal token. To publish by hand instead:
+   `mcp-publisher login github --token <classic PAT with read:org>` as an owner of bullshipped,
+   then `mcp-publisher publish`. `mcpName` in `apps/server/package.json` names the same entry, so
+   `server.json` may also list the npm package under `packages`.
 8. Demo: the same workflow's `demo` job deploys the tag to https://demo.bullship.app (the app
    `bullship` on the Amp Box `muros/bullship-demo`) once CI passes, whether or not the image job
    does. It waits for a reviewer of the `release` environment to approve it under the run's

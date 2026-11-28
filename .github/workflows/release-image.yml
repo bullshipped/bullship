@@ -1,8 +1,9 @@
 # Builds the Docker image for amd64 and arm64 and pushes it to ghcr.io/<owner>/<repo> when a
 # version tag (v0.1.0) is pushed. The tag must match the version in apps/server/package.json.
 # Tags: 0.1.0, 0.1, and latest for releases without a prerelease suffix. CI (ci.yml) runs first,
-# so a tag whose checks fail publishes nothing. The npm job then publishes the package to npm and
-# the demo job deploys the tag to the live demo, each after a `release` reviewer approves it.
+# so a tag whose checks fail publishes nothing. The npm job then publishes the package to npm, the
+# mcp-registry job publishes server.json to the MCP Registry and the demo job deploys the tag to
+# the live demo, each after a `release` reviewer approves it.
 name: Release image
 
 on:
@@ -119,6 +120,62 @@ jobs:
           # A prerelease (0.2.0-rc.1) goes under `next`, so `npm install bullship` keeps the release.
           case "$version" in *-*) tag=next ;; *) tag=latest ;; esac
           npm publish --access public --tag "$tag"
+
+  # Publishes server.json to the official MCP Registry as io.github.bullshipped/bullship, with the
+  # tag's version. The Registry trades this job's GitHub OIDC token for a publish token, which is how
+  # it accepts a GitHub organization's namespace: the interactive `mcp-publisher login github` can't
+  # read org roles. No action, so the repository's allowed-actions list doesn't apply; the publisher
+  # is a pinned release checked against its SHA-256. A version already in the Registry is skipped.
+  mcp-registry:
+    name: Publish to the MCP Registry
+    needs: ci
+    # Forks have the workflow but the namespace is this organization's.
+    if: github.repository == 'bullshipped/bullship'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: release
+      url: https://registry.modelcontextprotocol.io/v0/servers?search=io.github.bullshipped/bullship
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      # Pinned like the actions; Dependabot doesn't see it, so move both by hand.
+      PUBLISHER_VERSION: v1.8.21
+      PUBLISHER_SHA256: ca2e5b24e8fc2718be4bb58ab086b39b7d60c79840c24b2057bc3f36d6ab2a59
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the tag matches the package version, and give server.json that version
+        run: |
+          version=$(node -p "require('./apps/server/package.json').version")
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match apps/server/package.json version $version"
+            exit 1
+          fi
+          jq --arg v "$version" '.version = $v' server.json > server.json.new && mv server.json.new server.json
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Install mcp-publisher
+        run: |
+          curl -fsSLo publisher.tgz "https://github.com/modelcontextprotocol/registry/releases/download/$PUBLISHER_VERSION/mcp-publisher_linux_amd64.tar.gz"
+          echo "$PUBLISHER_SHA256  publisher.tgz" | sha256sum -c -
+          tar xzf publisher.tgz mcp-publisher
+
+      - name: Publish
+        run: |
+          name=$(jq -r .name server.json)
+          published=$(curl -fsS "https://registry.modelcontextprotocol.io/v0/servers?search=$name" |
+            jq -r --arg n "$name" --arg v "$VERSION" '[.servers[].server | select(.name == $n and .version == $v)] | length')
+          if [ "$published" != 0 ]; then
+            echo "::notice::$name@$VERSION is already in the MCP Registry; nothing to publish"
+            exit 0
+          fi
+          ./mcp-publisher validate server.json
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish server.json
 
   # Deploys the tagged commit to https://demo.bullship.app, the app `bullship` on the Amp Box
   # muros/bullship-demo (.amp/box.yaml, .amp/box-deploy.json), once CI passes. AMP_API_KEY is a

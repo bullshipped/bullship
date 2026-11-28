@@ -1,5 +1,7 @@
 # Bullship: docker build -t bullship . && docker run -p 3200:3200 -e REDIS_URL=redis://host:6379 bullship
-FROM node:26-alpine AS build
+# The build stage runs on the builder's own platform: its output is plain JavaScript with no native
+# modules, so a multi-platform build compiles once and only the final stage is per platform.
+FROM --platform=$BUILDPLATFORM node:26-alpine AS build
 RUN npm install -g pnpm@12.0.0
 WORKDIR /src
 COPY pnpm-lock.yaml pnpm-workspace.yaml package.json ./

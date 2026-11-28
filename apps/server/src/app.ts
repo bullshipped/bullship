@@ -147,8 +147,10 @@ export function createApi(
   })
 
   // Public, for load balancers and the image's HEALTHCHECK; the details only for someone signed in.
+  // With BULLSHIP_AUTH=viewer everyone is a viewer without signing in, so nobody counts as signed in here.
   api.get('/health', async (c) => {
-    if (!(await auth.user(c.req.raw.headers))) return c.json({ ok: true } satisfies HealthResponse)
+    const user = await auth.user(c.req.raw.headers)
+    if (!user || (!auth.enabled && user.role === 'viewer')) return c.json({ ok: true } satisfies HealthResponse)
     const memory = process.memoryUsage()
     const body: HealthResponse = {
       ok: true,

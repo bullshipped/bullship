@@ -393,6 +393,7 @@ test('with BULLSHIP_AUTH=viewer nobody signs in, everyone reads, and every write
   assert.deepEqual([me.body.auth, me.body.user.role], [false, 'viewer'])
   const list = await visit('GET', '/connections')
   assert.deepEqual([list.status, list.body.editable], [200, false])
+  assert.deepEqual((await visit('GET', '/health')).body, { ok: true }, 'no process details for visitors')
   assert.equal((await visit('GET', '/destinations')).status, 200)
 
   const writes: Array<[string, string, unknown?]> = [

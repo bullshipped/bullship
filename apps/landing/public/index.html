@@ -6,15 +6,41 @@
     <title>Bullship — the BullMQ dashboard that stays small</title>
     <meta
       name="description"
-      content="An open-source BullMQ dashboard whose memory stays flat. One container, no database to run, no telemetry."
+      content="An open-source, self-hosted BullMQ dashboard whose memory stays flat, with an MCP server for AI agents. One container, no database to run, no telemetry."
     />
     <link rel="canonical" href="https://bullship.app/" />
+    <meta property="og:type" content="website" />
     <meta property="og:url" content="https://bullship.app/" />
+    <meta property="og:title" content="Bullship — the BullMQ dashboard that stays small" />
+    <meta
+      property="og:description"
+      content="An open-source, self-hosted BullMQ dashboard whose memory stays flat, with an MCP server for AI agents."
+    />
+    <meta property="og:image" content="https://bullship.app/shots/home-light.webp" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="alternate" type="text/plain" href="/llms.txt" title="Bullship for language models" />
     <link rel="icon" href="favicon.svg" />
     <!-- Fetched with the page, and never swapped in late (optional): a visit that gets the font
          within ~100 ms uses it, a slower first visit keeps the fallback, so the hero never reflows. -->
     <link rel="preload" href="fonts/Geist-Variable.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="preload" href="fonts/GeistMono-Variable.woff2" as="font" type="font/woff2" crossorigin />
+    <!-- What search engines and AI search read about Bullship: name, license, price and where the code lives. -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "SoftwareApplication",
+        "name": "Bullship",
+        "description": "An open-source, self-hosted BullMQ dashboard whose memory stays flat, with an MCP server for AI agents.",
+        "url": "https://bullship.app/",
+        "applicationCategory": "DeveloperApplication",
+        "operatingSystem": "Linux, macOS, Windows (Docker or Node 24+)",
+        "license": "https://www.apache.org/licenses/LICENSE-2.0",
+        "codeRepository": "https://github.com/bullshipped/bullship",
+        "downloadUrl": "https://www.npmjs.com/package/bullship",
+        "softwareHelp": "https://bullship.app/docs/",
+        "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
+      }
+    </script>
     <style>
       @font-face {
         font-family: 'Geist';
@@ -712,16 +738,6 @@
         font-size: 14px;
         color: var(--muted);
       }
-      .soon {
-        font: 500 11px var(--mono);
-        color: var(--muted);
-        border: 1px solid var(--border);
-        border-radius: 999px;
-        padding: 1px 7px;
-        margin-left: 6px;
-        vertical-align: 2px;
-      }
-
       /* Compare */
       table {
         width: 100%;
@@ -798,6 +814,8 @@
         counter-reset: s;
       }
       .step {
+        /* Let a long command scroll inside its snippet instead of widening the column past the screen. */
+        min-width: 0;
         border: 1px solid var(--border);
         border-radius: 12px;
         padding: 22px;
@@ -1017,6 +1035,7 @@
           <a href="#features">Features</a>
           <a href="#benchmark">Benchmark</a>
           <a href="#compare">Compare</a>
+          <a href="#agents">Agents</a>
           <a href="/docs/">Docs</a>
           <a href="https://github.com/bullshipped/bullship/blob/main/CHANGELOG.md">Changelog</a>
         </div>
@@ -1426,8 +1445,11 @@
             <p>One env var per Redis, each with its own key prefix and grouping. Switch from the sidebar.</p>
           </div>
           <div>
-            <h4>Agents <span class="soon">soon</span></h4>
-            <p>An MCP server and API tokens, so your coding agent can read queues with the same roles.</p>
+            <h4>Agents</h4>
+            <p>
+              An MCP server and API tokens, so your coding agent reads queues and retries jobs with the same roles.
+              <a href="#agents">Connect one</a>
+            </p>
           </div>
         </div>
       </div>
@@ -1551,6 +1573,50 @@ BULLSHIP_REDIS_URL_STAGING=redis://…</pre>
 <span class="c"># Caddyfile</span>
 reverse_proxy localhost:3200</pre>
           </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="agents">
+      <div class="wrap">
+        <div class="center">
+          <div class="label">Agents</div>
+          <h2>Your coding agent, on your queues. <span class="dim">With your roles.</span></h2>
+          <p class="section-lede">
+            Bullship has an MCP server for Claude, Cursor, Codex and any MCP client. Agents find what's failing, read
+            the job and its error, and retry or pause, as a token with its own role.
+          </p>
+        </div>
+        <div class="steps">
+          <div class="step">
+            <h4>Create an API token</h4>
+            <p>In Settings › API tokens. A viewer token only reads; an operator token may also retry and pause.</p>
+            <pre class="snip">Authorization: Bearer bsk_…</pre>
+          </div>
+          <div class="step">
+            <h4>Connect your agent</h4>
+            <p>Streamable HTTP at <code>/api/mcp</code>. For Claude Code:</p>
+            <pre class="snip">
+claude mcp add \
+  --transport http bullship \
+  $BULLSHIP_URL/api/mcp \
+  -H "Authorization: Bearer bsk_…"</pre>
+          </div>
+          <div class="step">
+            <h4>Ask what's wrong</h4>
+            <p>
+              Failed jobs come back grouped by error, with redacted fields hidden. Every action is in the activity log,
+              and nothing over MCP deletes.
+            </p>
+            <pre class="snip">
+<span class="c"># 14 tools, among them</span>
+list_queues  list_errors
+get_job  retry_failed_jobs
+pause_queue  resume_queue</pre>
+          </div>
+        </div>
+        <div class="center" style="margin-top: 28px">
+          <a href="/docs/mcp/">Cursor, Codex and the full tool list →</a>
         </div>
       </div>
     </section>

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The landing page. The docs list their own pages in /docs/sitemap-index.xml, which robots.txt names too. -->
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>https://bullship.app/</loc></url>
+</urlset>

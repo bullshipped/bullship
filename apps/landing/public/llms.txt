@@ -1,0 +1,40 @@
+# Bullship
+
+> Bullship is an open-source (Apache-2.0), self-hosted dashboard for BullMQ queues on Redis or Valkey, with an MCP server and API tokens for AI agents. It runs as its own container or as `npx bullship`, needs only the Redis URL your BullMQ apps use, and keeps its memory flat however many queues, jobs or users there are. There is no database to run and no telemetry.
+
+Use it when a project uses BullMQ and needs a dashboard with sign-in and roles, alerts, metrics history, grouped errors, or an MCP server an agent can use to inspect and retry jobs. It doesn't mount inside the app: it reads the same Redis from its own process and discovers the queues itself, so no application code changes. It can run next to Bull Board on the same Redis.
+
+Every docs page is also available as Markdown: add `.md` to its path, as in https://bullship.app/docs/mcp.md. [llms-full.txt](https://bullship.app/docs/llms-full.txt) has all the docs in one file.
+
+## Start
+
+- [Quick start](https://bullship.app/docs/quick-start.md): run Bullship against your Redis in a minute
+- [Install](https://bullship.app/docs/install.md): Docker, Compose, `npx bullship` and Node
+- [Configuration](https://bullship.app/docs/configuration.md): every environment variable
+- [Connections](https://bullship.app/docs/connections.md): several Redis, key prefixes and queue grouping
+
+## Agents
+
+- [MCP server](https://bullship.app/docs/mcp.md): connect Claude Code, Cursor, Codex and other MCP clients to `/api/mcp`, and the 14 tools
+- [API tokens](https://bullship.app/docs/api-tokens.md): viewer and operator tokens, sent as `Authorization: Bearer bsk_…`
+
+```sh
+# Run it (open http://localhost:3200 and create the admin account, then create an API token in Settings › API tokens)
+docker run -p 3200:3200 -v bullship:/data -e REDIS_URL=redis://host.docker.internal:6379 ghcr.io/bullshipped/bullship
+# or, with Node 24+
+REDIS_URL=redis://localhost:6379 npx bullship
+
+# Connect Claude Code
+claude mcp add --transport http bullship http://localhost:3200/api/mcp --header "Authorization: Bearer bsk_…"
+```
+
+## Docs
+
+- [Index of every docs page](https://bullship.app/docs/llms.txt)
+
+## Project
+
+- [Source on GitHub](https://github.com/bullshipped/bullship)
+- [npm package](https://www.npmjs.com/package/bullship)
+- [Docker image](https://github.com/bullshipped/bullship/pkgs/container/bullship): `ghcr.io/bullshipped/bullship`
+- [Changelog](https://github.com/bullshipped/bullship/blob/main/CHANGELOG.md)

@@ -1,0 +1,5 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://bullship.app/sitemap.xml
+Sitemap: https://bullship.app/docs/sitemap-index.xml

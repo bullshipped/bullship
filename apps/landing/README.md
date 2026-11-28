@@ -15,4 +15,8 @@ cd apps/landing && npx wrangler deploy
 Deploying without building the docs first ships the landing page without them. `wrangler.jsonc` serves `public/` as Workers static assets with no
 Worker script, so every request is a free static asset request.
 
+`llms.txt` is the short description agents read, with links to the docs' Markdown pages;
+`robots.txt` names this page's `sitemap.xml` and the docs' own. Keep `llms.txt` in step when the
+install or MCP commands change.
+
 The screenshots are the real app running `pnpm workload`. Retake them when the app's look changes.

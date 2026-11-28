@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { ChevronRight, Ellipsis, Search, SearchX } from 'lucide-react'
+import { ArrowUp, ChevronRight, Ellipsis, Search, SearchX } from 'lucide-react'
 import { createPortal } from 'react-dom'
 import { REDACTED, type HealthTone } from '@bullship/shared'
 import { useReach } from './api.ts'
@@ -618,5 +618,91 @@ export function LiveDot({ failed }: { failed?: boolean }) {
       <i aria-hidden="true" />
       {paused ? 'Paused' : 'Live'}
     </span>
+  )
+}
+
+const AUTO_KEY = 'bullship-auto-update'
+
+/** Whether new rows come in on their own (Auto-update), shared by the Jobs tab and Flows. */
+export function useAutoUpdate(): [boolean, (on: boolean) => void] {
+  const [on, setOn] = useState(() => localStorage.getItem(AUTO_KEY) === '1')
+  return [
+    on,
+    (v) => {
+      localStorage.setItem(AUTO_KEY, v ? '1' : '0')
+      setOn(v)
+    },
+  ]
+}
+
+/**
+ * The pill over a live list that keeps its rows still: "N new jobs" brings in what arrived, and
+ * Auto-update does it on its own except while `held` (why, such as "your pointer is on the list").
+ * It sits in a zero-height slot that stays when the pill goes, so showing or hiding it moves nothing.
+ */
+export function NewRowsPill({
+  fresh,
+  label,
+  noun,
+  auto,
+  setAuto,
+  held,
+  onInsert,
+}: {
+  fresh: number
+  /** The button's text, such as "3 new jobs since you opened this". */
+  label: string
+  noun: string
+  auto: boolean
+  setAuto: (on: boolean) => void
+  held: string | false
+  onInsert: () => void
+}) {
+  return (
+    <div className="nj-slot">
+      {!auto && fresh === 0 ? null : auto ? (
+        <div className="nj-pill live" role="status">
+          <span className={held && fresh > 0 ? 'nj-dot held' : 'nj-dot'} aria-hidden="true" />
+          {held && fresh > 0 ? (
+            <span>
+              <b>{fresh.toLocaleString()}</b> new {noun}
+              {fresh === 1 ? '' : 's'} held while {held}
+            </span>
+          ) : (
+            <span>Live. New {noun}s appear at the top as they arrive.</span>
+          )}
+          <button type="button" className="link" onClick={() => setAuto(false)}>
+            Turn off
+          </button>
+        </div>
+      ) : (
+        <div
+          className="nj-pill"
+          // Centred on its main button, so Auto-update slides out to the right and the text under the pointer stays put.
+          ref={(el) => {
+            const main = el?.querySelector('.nj-main')
+            if (el && main) el.style.transform = `translateX(-${main.getBoundingClientRect().width / 2}px)`
+          }}
+        >
+          <button type="button" className="nj-main" onClick={onInsert}>
+            <ArrowUp size={14} aria-hidden="true" />
+            {label}
+          </button>
+          <span className="nj-auto">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={false}
+              aria-label="Auto-update"
+              className="mini-switch"
+              onClick={() => setAuto(true)}
+            >
+              <span />
+            </button>
+            Auto-update
+          </span>
+        </div>
+      )}
+    </div>
   )
 }

@@ -12,7 +12,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import type { JobListResponse, JobSort, JobState, JobSummary, JobTab, QueueDetail, SortDir } from '@bullship/shared'
 import { JOB_SORTS, JOB_TABS } from '@bullship/shared'
 import { api, ApiError, formatCount, formatTime, idParts } from './api.ts'
-import { Dot, Skeleton, SortHeader } from './components.tsx'
+import { Dot, NewRowsPill, Skeleton, SortHeader, useAutoUpdate } from './components.tsx'
 import { FilterChips, FilterPopover } from './JobFilters.tsx'
 import { activeFields, filterBody, filterQuery, formatMs, hhmm, readFilters, type FilterField } from './jobFilters.ts'
 import { go, homeHref, isTyping, jobHref } from './router.ts'
@@ -35,7 +35,6 @@ const POLL_MS = 3_000
 /** Height of the sticky top bar; rows above it are out of view. */
 const TOPBAR = 45
 const TINT_MS = 2_600
-const AUTO_KEY = 'bullship-auto-update'
 
 const TAB_LABEL: Record<JobTab, string> = {
   all: 'All',
@@ -117,17 +116,6 @@ function clock(ms?: number) {
   return d.toDateString() === wall(Date.now()).toDateString()
     ? hhmm(ms)
     : d.toLocaleDateString([], { month: 'short', day: 'numeric' })
-}
-
-function useAutoUpdate(): [boolean, (on: boolean) => void] {
-  const [on, setOn] = useState(() => localStorage.getItem(AUTO_KEY) === '1')
-  return [
-    on,
-    (v) => {
-      localStorage.setItem(AUTO_KEY, v ? '1' : '0')
-      setOn(v)
-    },
-  ]
 }
 
 export function JobsTab(props: {
@@ -596,52 +584,19 @@ export function JobsTab(props: {
       {error && <div className="error">{error}</div>}
       {sortNote && <p className="caption">{sortNote}</p>}
 
-      {pillTab && (auto || fresh > 0) && (
-        <div className="nj-slot">
-          {auto ? (
-            <div className="nj-pill live" role="status">
-              <span className={held && fresh > 0 ? 'nj-dot held' : 'nj-dot'} aria-hidden="true" />
-              {held && fresh > 0 ? (
-                <span>
-                  <b>{formatCount(fresh)}</b> new job{fresh === 1 ? '' : 's'} held while{' '}
-                  {hovering ? 'your pointer is on the list' : 'jobs are selected'}
-                </span>
-              ) : (
-                <span>Live. New jobs appear at the top as they arrive.</span>
-              )}
-              <button type="button" className="link" onClick={() => (setAuto(false), setAbove(0))}>
-                Turn off
-              </button>
-            </div>
-          ) : (
-            <div
-              className="nj-pill"
-              // Centred on its main button, so Auto-update slides out to the right and the text under the pointer stays put.
-              ref={(el) => {
-                const main = el?.querySelector('.nj-main')
-                if (el && main) el.style.transform = `translateX(-${main.getBoundingClientRect().width / 2}px)`
-              }}
-            >
-              <button type="button" className="nj-main" onClick={insert}>
-                <ArrowUp size={14} aria-hidden="true" />
-                {freshLabel}
-              </button>
-              <span className="nj-auto">
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={false}
-                  aria-label="Auto-update"
-                  className="mini-switch"
-                  onClick={() => setAuto(true)}
-                >
-                  <span />
-                </button>
-                Auto-update
-              </span>
-            </div>
-          )}
-        </div>
+      {pillTab && (
+        <NewRowsPill
+          fresh={fresh}
+          label={freshLabel}
+          noun="job"
+          auto={auto}
+          setAuto={(on) => {
+            setAuto(on)
+            if (!on) setAbove(0)
+          }}
+          held={held && (hovering ? 'your pointer is on the list' : 'jobs are selected')}
+          onInsert={insert}
+        />
       )}
       {auto && above > 0 && (
         <button

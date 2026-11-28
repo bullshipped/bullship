@@ -15,7 +15,7 @@ import type {
 import { verdictOf } from '@bullship/shared'
 import { formatCount, formatSpan, post, shortId, usePolled } from './api.ts'
 import { useDenied } from './auth.tsx'
-import { Dot, Frame, PageSkeleton, Skeleton } from './components.tsx'
+import { Dot, Frame, NewRowsPill, PageSkeleton, Skeleton, useAutoUpdate } from './components.tsx'
 import { JobMenu } from './JobPage.tsx'
 import { flowsHref, go, homeHref, jobHref, queueHref, withParams } from './router.ts'
 import { wall } from './prefs.ts'
@@ -66,6 +66,7 @@ function addedSub(ms: number, now: number) {
   if (wall(ms).toDateString() === wall(now).toDateString()) return 'today'
   return wall(ms).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })
 }
+const flowKey = (f: FlowSummary) => `${f.queue}\u0000${f.id}`
 const durationOf = (f: FlowSummary, now: number) => (f.finishedOn ?? now) - f.timestamp
 
 function sorted(flows: FlowSummary[], sort: Sort, now: number) {
@@ -102,14 +103,34 @@ export function FlowsPage({ conn, connName, params }: { conn: string; connName: 
     : 'newest'
   const [limit, setLimit] = useState(PAGE)
   useEffect(() => setLimit(PAGE), [fs])
-  const { data, error, reload } = usePolled<FlowsResponse>(flowsPath(conn, limit, fs), 10_000)
+  const path = flowsPath(conn, limit, fs)
+  const { data, dataPath, error, reload } = usePolled<FlowsResponse>(path, 10_000)
   const now = useNow(1_000)
   const [open, setOpen] = useState<Set<string>>(new Set())
   const [note, setNote] = useState<string>()
   const denied = useDenied('operator')
   const set = (changes: Record<string, string | undefined>) => go(flowsHref(conn, withParams(params, changes)), true)
 
-  const flows = data?.flows ?? []
+  // The table shows a snapshot, like the Jobs tab: each refresh updates the flows already on
+  // screen in place, and flows added since wait behind the "N new flows" pill, so rows never move
+  // under the reader. A new filter or page size shows its first answer at once.
+  const latest = dataPath === path ? data : undefined
+  const [snap, setSnap] = useState<{ path: string; data: FlowsResponse }>()
+  if (latest && snap?.path !== path) setSnap({ path, data: latest })
+  const byKey = new Map((latest?.flows ?? []).map((f) => [flowKey(f), f]))
+  const flows = (snap?.data.flows ?? []).map((f) => byKey.get(flowKey(f)) ?? f)
+  const onScreen = new Set(flows.map(flowKey))
+  const fresh =
+    latest && snap?.path === path
+      ? latest.flows.filter((f) => !onScreen.has(flowKey(f)) && f.timestamp > snap.data.now).length
+      : 0
+  const insert = () => latest && setSnap({ path, data: latest })
+  const [auto, setAuto] = useAutoUpdate()
+  const [hovering, setHovering] = useState(false)
+  useEffect(() => {
+    if (auto && fresh > 0 && !hovering) insert()
+  }, [auto, fresh, hovering])
+
   const queues = [...new Set(flows.flatMap((f) => f.queues))].slice(0, 100)
   const { data: health } = usePolled<QueueListResponse>(
     queues.length ? `/c/${enc(conn)}/queues?list=flat&pageSize=100&names=${enc(queues.map(enc).join(','))}` : null,
@@ -257,126 +278,141 @@ export function FlowsPage({ conn, connName, params }: { conn: string; connName: 
               </p>
             )}
 
-            <table className="table sched-table fl-table">
-              <colgroup>
-                <col style={{ width: '20%' }} />
-                <col style={{ width: '9%' }} />
-                <col style={{ width: '19%' }} />
-                <col style={{ width: '22%' }} />
-                <col style={{ width: '9%' }} />
-                <col style={{ width: '9%' }} />
-                <col style={{ width: '12%' }} />
-              </colgroup>
-              <thead>
-                <tr>
-                  <th>Flow</th>
-                  <th>Status</th>
-                  <th>Children</th>
-                  <th>Queues</th>
-                  <th>Added</th>
-                  <th className="num">Duration</th>
-                  <th>
-                    <span className="sr-only">Actions</span>
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {sorted(flows, sort, now).flatMap((f) => {
-                  const key = `${f.queue}\u0000${f.id}`
-                  const isOpen = open.has(key)
-                  const row = (
-                    <tr
-                      key={key}
-                      className={isOpen ? 'sc-row open' : 'sc-row'}
-                      aria-expanded={isOpen}
-                      onClick={() => toggle(key)}
-                    >
-                      <td>
-                        <div className="sc-id">
-                          <ChevronRight size={14} className="sc-chev" aria-hidden="true" />
-                          <div>
-                            <div className="one-line">
-                              <span className="mono">{f.name}</span>{' '}
-                              <span className="faint" title={f.id}>
-                                #{shortId(f.id)}
-                              </span>
+            <div className="fl-list">
+              <NewRowsPill
+                fresh={fresh}
+                label={`${formatCount(fresh)} new flow${fresh === 1 ? '' : 's'}`}
+                noun="flow"
+                auto={auto}
+                setAuto={setAuto}
+                held={hovering && 'your pointer is on the list'}
+                onInsert={insert}
+              />
+              <table
+                className="table sched-table fl-table"
+                onPointerEnter={() => setHovering(true)}
+                onPointerLeave={() => setHovering(false)}
+              >
+                <colgroup>
+                  <col style={{ width: '20%' }} />
+                  <col style={{ width: '9%' }} />
+                  <col style={{ width: '19%' }} />
+                  <col style={{ width: '22%' }} />
+                  <col style={{ width: '9%' }} />
+                  <col style={{ width: '9%' }} />
+                  <col style={{ width: '12%' }} />
+                </colgroup>
+                <thead>
+                  <tr>
+                    <th>Flow</th>
+                    <th>Status</th>
+                    <th>Children</th>
+                    <th>Queues</th>
+                    <th>Added</th>
+                    <th className="num">Duration</th>
+                    <th>
+                      <span className="sr-only">Actions</span>
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {sorted(flows, sort, now).flatMap((f) => {
+                    const key = flowKey(f)
+                    const isOpen = open.has(key)
+                    const row = (
+                      <tr
+                        key={key}
+                        className={isOpen ? 'sc-row open' : 'sc-row'}
+                        aria-expanded={isOpen}
+                        onClick={() => toggle(key)}
+                      >
+                        <td>
+                          <div className="sc-id">
+                            <ChevronRight size={14} className="sc-chev" aria-hidden="true" />
+                            <div>
+                              <div className="one-line">
+                                <span className="mono">{f.name}</span>{' '}
+                                <span className="faint" title={f.id}>
+                                  #{shortId(f.id)}
+                                </span>
+                              </div>
+                              <QueueLink conn={conn} queue={f.queue} tone={tones[f.queue]} />
                             </div>
-                            <QueueLink conn={conn} queue={f.queue} tone={tones[f.queue]} />
                           </div>
-                        </div>
-                      </td>
-                      <td>
-                        <span className="pill" data-tone={TONE[f.status]}>
-                          {LABEL[f.status]}
-                        </span>
-                      </td>
-                      <td>
-                        <ChildBar c={f.children} />
-                      </td>
-                      <td>
-                        <div className="fl-queues">
-                          {f.queues.slice(0, fitQueues(f.queues)).map((q) => (
-                            <span key={q} className="fl-q">
-                              <Dot tone={tones[q] ?? 'idle'} />
-                              <span className="mono">{q}</span>
-                            </span>
-                          ))}
-                          {f.queues.length > fitQueues(f.queues) && (
-                            <span className="faint" title={f.queues.slice(fitQueues(f.queues)).join(', ')}>
-                              +{f.queues.length - fitQueues(f.queues)}
-                            </span>
-                          )}
-                        </div>
-                      </td>
-                      <td>
-                        <div className="tnum">{hms(f.timestamp)}</div>
-                        <div className="sc-sub">{addedSub(f.timestamp, now)}</div>
-                      </td>
-                      <td className="num tnum">{fdur(durationOf(f, now))}</td>
-                      <td onClick={(e) => e.stopPropagation()}>
-                        <div className="sc-actions">
-                          {f.status === 'blocked' && f.culprit && (
-                            <button
-                              type="button"
-                              className="sm"
-                              disabled={!!denied}
-                              title={denied || `Retry ${f.culprit.name} #${f.culprit.id}`}
-                              onClick={() => void retry(f.culprit!.queue, f.culprit!.id)}
-                            >
-                              <RotateCcw size={14} aria-hidden="true" />
-                              Retry child
-                            </button>
-                          )}
-                          <JobMenu
-                            items={[
-                              {
-                                label: 'Open parent job',
-                                icon: <FileText size={14} aria-hidden="true" />,
-                                onClick: () => go(jobHref(conn, f.queue, f.id)),
-                              },
-                              {
-                                label: 'Copy parent ID',
-                                icon: <Copy size={14} aria-hidden="true" />,
-                                onClick: () => void navigator.clipboard?.writeText(f.id),
-                              },
-                            ]}
-                          />
-                        </div>
-                      </td>
-                    </tr>
-                  )
-                  if (!isOpen) return [row]
-                  return [
-                    row,
-                    <tr key={`${key}-detail`} className="sc-detail fl-detail">
-                      <td colSpan={7}>
-                        <FlowSheet conn={conn} flow={f} now={now} denied={denied} retry={retry} />
-                      </td>
-                    </tr>,
-                  ]
-                })}
-              </tbody>
-            </table>
+                        </td>
+                        <td>
+                          <span className="pill" data-tone={TONE[f.status]}>
+                            {LABEL[f.status]}
+                          </span>
+                        </td>
+                        <td>
+                          <ChildBar c={f.children} />
+                        </td>
+                        <td>
+                          <div className="fl-queues">
+                            {f.queues.slice(0, fitQueues(f.queues)).map((q) => (
+                              <span key={q} className="fl-q">
+                                <Dot tone={tones[q] ?? 'idle'} />
+                                <span className="mono">{q}</span>
+                              </span>
+                            ))}
+                            {f.queues.length > fitQueues(f.queues) && (
+                              <span className="faint" title={f.queues.slice(fitQueues(f.queues)).join(', ')}>
+                                +{f.queues.length - fitQueues(f.queues)}
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td>
+                          <div className="tnum">{hms(f.timestamp)}</div>
+                          <div className="sc-sub">{addedSub(f.timestamp, now)}</div>
+                        </td>
+                        <td className="num tnum">{fdur(durationOf(f, now))}</td>
+                        <td onClick={(e) => e.stopPropagation()}>
+                          <div className="sc-actions">
+                            {f.status === 'blocked' && f.culprit && (
+                              <button
+                                type="button"
+                                className="sm"
+                                disabled={!!denied}
+                                title={denied || `Retry ${f.culprit.name} #${f.culprit.id}`}
+                                onClick={() => void retry(f.culprit!.queue, f.culprit!.id)}
+                              >
+                                <RotateCcw size={14} aria-hidden="true" />
+                                Retry child
+                              </button>
+                            )}
+                            <JobMenu
+                              items={[
+                                {
+                                  label: 'Open parent job',
+                                  icon: <FileText size={14} aria-hidden="true" />,
+                                  onClick: () => go(jobHref(conn, f.queue, f.id)),
+                                },
+                                {
+                                  label: 'Copy parent ID',
+                                  icon: <Copy size={14} aria-hidden="true" />,
+                                  onClick: () => void navigator.clipboard?.writeText(f.id),
+                                },
+                              ]}
+                            />
+                          </div>
+                        </td>
+                      </tr>
+                    )
+                    if (!isOpen) return [row]
+                    return [
+                      row,
+                      <tr key={`${key}-detail`} className="sc-detail fl-detail">
+                        <td colSpan={7}>
+                          <FlowSheet conn={conn} flow={f} now={now} denied={denied} retry={retry} />
+                        </td>
+                      </tr>,
+                    ]
+                  })}
+                </tbody>
+              </table>
+            </div>
             {!flows.length && <p className="caption">No {fs ? LABEL[fs].toLowerCase() : ''} flows among those read.</p>}
             <div className="fl-foot">
               <p className="wk-foot">

@@ -103,11 +103,16 @@ export function prefetch(path: string) {
 
 export function usePolled<T>(path: string | null, intervalMs = 0) {
   const [data, setData] = useState<T | undefined>(() => (path ? (lastData.get(path) as T | undefined) : undefined))
+  // The path `data` answers, which lags `path` while a new path loads and the old data stays.
+  const [dataPath, setDataPath] = useState(() => (path && lastData.has(path) ? path : null))
   // A new path with a cached answer shows that answer in the same render, not the old path's data.
   const [shownPath, setShownPath] = useState(path)
   if (path !== shownPath) {
     setShownPath(path)
-    if (path && lastData.has(path)) setData(lastData.get(path) as T)
+    if (path && lastData.has(path)) {
+      setData(lastData.get(path) as T)
+      setDataPath(path)
+    }
   }
   const [error, setError] = useState<string | undefined>()
   const [status, setStatus] = useState<number | undefined>()
@@ -136,6 +141,7 @@ export function usePolled<T>(path: string | null, intervalMs = 0) {
           if (!stopped) {
             remember(path, res)
             setData(res)
+            setDataPath(path)
             setError(undefined)
             setStatus(undefined)
             setUpdatedAt(Date.now())
@@ -168,7 +174,7 @@ export function usePolled<T>(path: string | null, intervalMs = 0) {
     }
   }, [path, intervalMs, tick])
 
-  return { data, error, status, updatedAt, reload: () => setTick((t) => t + 1) }
+  return { data, dataPath, error, status, updatedAt, reload: () => setTick((t) => t + 1) }
 }
 
 /**

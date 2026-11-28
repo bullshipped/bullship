@@ -560,6 +560,8 @@ button.clear-all { color: var(--muted); font-weight: 400; }
 
 /* New-jobs pill and live status */
 /* The pill floats over the gap above the table, so it never pushes the rows down. */
+/* Flows' table and its pill: a grid, so the slot's negative margin lifts the pill without collapsing into the table's. */
+.fl-list { display: grid; }
 .nj-slot { position: relative; z-index: 3; height: 0; margin-top: calc(-1 * var(--space-4)); }
 .nj-slot > .nj-pill { position: absolute; left: 50%; top: -5px; transform: translateX(-50%); box-shadow: 0 0 0 1px var(--border), 0 2px 8px rgb(0 0 0 / 0.06); }
 .nj-pill { display: inline-flex; align-items: center; height: 26px; border-radius: 13px; background: var(--panel); box-shadow: 0 0 0 1px var(--border); font-size: var(--text-sm); overflow: hidden; }

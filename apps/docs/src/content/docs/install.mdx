@@ -91,15 +91,11 @@ git, so passwords in the URLs stay local.
 
 ## npm
 
-:::note[Not on npm yet]
-The `bullship` package isn't published yet. Until it is, use the Docker image or build from
-source; the commands below are what it will look like.
-:::
-
-The package is the bundled server with no dependencies, so it needs only Node 24 or newer:
+The `bullship` package is the bundled server and its UI with no dependencies, so it needs only
+Node 24 or newer. Run it without installing:
 
 ```sh
-npx bullship                                               # http://localhost:3200
+REDIS_URL=redis://localhost:6379 npx bullship@0.1.0          # http://localhost:3200
 ```
 
 or install it once and run the `bullship` command:
@@ -108,6 +104,9 @@ or install it once and run the `bullship` command:
 npm install -g bullship
 REDIS_URL=redis://localhost:6379 bullship
 ```
+
+`npx` may reuse a copy it fetched earlier; naming the version runs exactly that one. With no
+`REDIS_URL`, Bullship starts with no connections and the app asks for one.
 
 Outside Docker, the data directory is `~/.bullship` unless `BULLSHIP_DATA_DIR` says otherwise.
 

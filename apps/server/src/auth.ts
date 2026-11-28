@@ -175,6 +175,19 @@ export async function createAuth(opts: {
   await (await getMigrations(options)).runMigrations()
   const auth = betterAuth(options)
   const tokens = new TokenStore(db)
+  // When each person last used Bullship. Better Auth touches a session only when it refreshes it,
+  // once a day, so session times say when someone signed in, not when they were last here.
+  db.exec('CREATE TABLE IF NOT EXISTS bullship_seen (userId TEXT PRIMARY KEY, at INTEGER NOT NULL)')
+  const seenWritten = new Map<string, number>()
+  const noteSeen = (userId: string) => {
+    const now = Date.now()
+    // At most one write a minute per person: the app polls every few seconds.
+    if (now - (seenWritten.get(userId) ?? 0) < 60_000) return
+    seenWritten.set(userId, now)
+    db.prepare(
+      'INSERT INTO bullship_seen (userId, at) VALUES (?, ?) ON CONFLICT(userId) DO UPDATE SET at = excluded.at'
+    ).run(userId, now)
+  }
 
   let signingUp = false
   // Better Auth's SQLite columns hold dates as ISO text or epoch ms, depending on the column.
@@ -195,6 +208,8 @@ export async function createAuth(opts: {
         const at = ms(r.at)
         if (at) lastActive[r.userId] = at
       }
+      for (const r of db.prepare('SELECT userId, at FROM bullship_seen').all() as Array<{ userId: string; at: number }>)
+        lastActive[r.userId] = Math.max(lastActive[r.userId] ?? 0, r.at)
       const first = db.prepare('SELECT id FROM user ORDER BY createdAt LIMIT 1').get() as { id: string } | undefined
       return { lastActive, ...(first && { firstUser: first.id }) }
     },
@@ -212,6 +227,7 @@ export async function createAuth(opts: {
       const session = await auth.api.getSession({ headers })
       if (!session) return null
       const { id, name, email, role } = session.user as typeof session.user & { role?: string }
+      noteSeen(id)
       return { id, name, email, role: (ROLES as readonly string[]).includes(role ?? '') ? (role as Role) : 'viewer' }
     },
     async handler(original, clientIp) {

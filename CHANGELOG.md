@@ -2,6 +2,13 @@
 
 Bullship's releases, newest first. Upgrading is described in the README under **Upgrading**.
 
+## Unreleased
+
+### Fixes
+- Settings › Members shows when each person last used Bullship. It used to show when their
+  session was last refreshed, which Better Auth does about once a day, so it read like "12 h ago"
+  for someone using Bullship right then.
+
 ## 0.1.0 (2026-11-28)
 
 The first version: queues, jobs, errors, workers, schedulers, flows, alerts, sign-in with roles.

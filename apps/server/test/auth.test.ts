@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { after, test } from 'node:test'
 import { Hono } from 'hono'
 import { AlertService } from '../src/alerts.ts'
@@ -76,6 +77,21 @@ test('the first account is the admin, and nobody else can sign themselves up', a
   sessions.set('ada@example.com', first.cookie)
   const me = await call('/me', { cookie: first.cookie })
   assert.deepEqual([me.body.setup, me.body.user.role], [false, 'admin'])
+})
+
+test('Members shows when someone last used Bullship, not when their session was last refreshed', async () => {
+  const cookie = await signIn('ada@example.com')
+  const { id } = (await call('/me', { cookie })).body.user
+  // Better Auth refreshes a session's updatedAt about once a day; make it look a day old.
+  const db = new DatabaseSync(join(dataDir, 'auth.db'))
+  db.prepare('UPDATE session SET updatedAt = ? WHERE userId = ?').run(Date.now() - 86_400_000, id)
+  db.close()
+  await call('/connections', { cookie })
+  const { lastActive } = (await call('/members/activity', { cookie })).body
+  assert.ok(
+    Date.now() - lastActive[id] < 60_000,
+    `last active ${Math.round((Date.now() - lastActive[id]) / 1000)} s ago`
+  )
 })
 
 test('viewers read, operators also act on queues, only admins change connections', async () => {

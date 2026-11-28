@@ -1,17 +1,17 @@
 // One queue: the health overview, then section tabs (?view=jobs|errors|workers|history|schedulers|settings).
 import { Pause, Pin, Play, Plus, RotateCcw } from 'lucide-react'
 import { useState } from 'react'
-import type { ErrorTabResponse, QueueDetail } from '@bullship/shared'
+import type { ErrorTabResponse, QueueDetail, QueueErrorsResponse } from '@bullship/shared'
 import { verdictOf } from '@bullship/shared'
 import { formatCount, post, usePolled } from './api.ts'
-import { Action, Frame, LoadError, NotFound, useConfirm } from './components.tsx'
+import { Action, Frame, LoadError, NotFound, useConfirm, useHold } from './components.tsx'
 import { ErrorsTab } from './ErrorsTab.tsx'
 import { HistoryTab } from './HistoryTab.tsx'
 import { AddJobDialog } from './JobDialogs.tsx'
 import { JobsTab } from './JobsTab.tsx'
 import { usePins } from './pins.ts'
 import { tzOffset } from './prefs.ts'
-import { QueueHealth, QueueHealthSkeleton } from './QueueHealth.tsx'
+import { QueueHealth, QueueHealthSkeleton, recentErrorsPath } from './QueueHealth.tsx'
 import { SchedulersTab } from './SchedulersTab.tsx'
 import { SettingsTab } from './SettingsTab.tsx'
 import { WorkersTab } from './WorkersTab.tsx'
@@ -52,6 +52,11 @@ export function QueuePage({
   // The Errors tab count: open error types in the last 24 hours.
   const { data: errorTab } = usePolled<ErrorTabResponse>(`${base}/error-groups?window=24h&tz=${tzOffset()}`, 15_000)
   const openErrors = errorTab?.groups.filter((g) => g.status === 'open').length
+  // The verdict quotes the top error of the last 30 minutes, when there was one.
+  const errorsPath = detail ? recentErrorsPath(detail, base) : null
+  const { data: errors } = usePolled<QueueErrorsResponse>(errorsPath, 10_000)
+  // The verdict and the section tabs' counts come from all three, so the page waits for them.
+  const hold = useHold((!!detail && !!errorTab && (!errorsPath || !!errors)) || !!error)
   const [pins, togglePin] = usePins(conn)
   const pinned = pins.includes(queue)
   const [confirmDialog, ask] = useConfirm()
@@ -164,13 +169,13 @@ export function QueuePage({
         </code>,
       ]}
     >
-      <div className={`page queue${httpStatus === 503 ? ' stale' : ''}`}>
+      <div className={`page queue${httpStatus === 503 ? ' stale' : ''}`} hidden={hold}>
         {confirmDialog}
         {adding && <AddJobDialog conn={conn} queue={queue} base={base} onClose={() => (setAdding(false), reload())} />}
         {detail ? (
           <QueueHealth
             q={detail}
-            base={base}
+            errors={errors}
             actions={actions}
             notice={<LoadError error={error} status={httpStatus} since={updatedAt} />}
           />

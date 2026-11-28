@@ -146,6 +146,21 @@ export function Skeleton({ width = '100%', height }: { width?: string | number; 
 }
 
 /**
+ * True while content should wait for its data: until `ready`, for at most the 300 ms a Skeleton
+ * stays invisible anyway. A page whose data answers in time then draws once, complete, instead of
+ * drawing its frame and moving as each answer lands; a slower one draws its skeletons after that.
+ */
+export function useHold(ready: boolean): boolean {
+  const [late, setLate] = useState(false)
+  useEffect(() => {
+    if (ready || late) return
+    const t = setTimeout(() => setLate(true), 300)
+    return () => clearTimeout(t)
+  }, [ready, late])
+  return !ready && !late
+}
+
+/**
  * A page before its first answer, laid out like the loaded page: the stat labels and column
  * headers show at once, values and rows are skeletons, so nothing below the title moves when
  * the data lands.

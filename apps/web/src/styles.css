@@ -3,6 +3,8 @@
  * tokens (tokens.css), so swapping the look file restyles everything.
  */
 * { box-sizing: border-box; }
+/* Components set display on most elements, which would beat the attribute's own rule. */
+[hidden] { display: none !important; }
 html, body { margin: 0; }
 /* Room for the scrollbar on every page, so going between a short page and a long one never moves the layout sideways. */
 html { scrollbar-gutter: stable; }

@@ -36,7 +36,7 @@ import { RedactionSection } from './RedactionSection.tsx'
 import { TokensSection } from './TokensSection.tsx'
 import { DEST_ICON } from './AlertsPage.tsx'
 import { DestinationDialog } from './DestinationDialog.tsx'
-import { Frame, RowMenu, useConfirm, useFlash } from './components.tsx'
+import { Frame, RowMenu, useConfirm, useFlash, useHold } from './components.tsx'
 import { homeHref, settingsHref } from './router.ts'
 import { localZone, setTheme, setTimes, usePrefs, wall } from './prefs.ts'
 
@@ -247,8 +247,9 @@ function Seg<T extends string>({
 function GeneralSection() {
   const { theme, times } = usePrefs()
   const { data: s } = usePolled<GeneralSettings>('/settings')
+  const hold = useHold(!!s)
   return (
-    <section className="st-section" aria-label="General">
+    <section className="st-section" aria-label="General" hidden={hold}>
       <SectionHead title="General">
         How this Bullship server is set up. Values from environment variables are read-only here.
       </SectionHead>
@@ -337,6 +338,7 @@ const PLACEHOLDER: Record<DestinationKind, { target: string; label?: string }> =
 function DestinationsSection() {
   const { data, reload } = usePolled<Destination[]>('/destinations')
   const { data: general } = usePolled<GeneralSettings>('/settings')
+  const hold = useHold(!!data && !!general)
   const denied = useDenied('admin')
   const [editing, setEditing] = useState<string>()
   const [adding, setAdding] = useState(false)
@@ -359,7 +361,7 @@ function DestinationsSection() {
   }
 
   return (
-    <section className="st-section" aria-label="Alert destinations">
+    <section className="st-section" aria-label="Alert destinations" hidden={hold}>
       <SectionHead title="Alert destinations">
         Where alert rules send, on every connection. URLs and keys stay on Bullship's server
         {general?.encrypted ? ', encrypted with BULLSHIP_SECRET_KEY' : ''}.
@@ -559,6 +561,7 @@ function DestinationForm({ dest, onCancel, onDone }: { dest: Destination; onCanc
 function GroupingSection({ conn, connName, locked }: { conn: string; connName: string; locked?: string }) {
   const { data: saved, reload } = usePolled<GroupingSettings>(`/c/${enc(conn)}/settings/grouping`)
   const { data: names } = usePolled<{ names: string[]; truncated: boolean }>(`/c/${enc(conn)}/queue-names`)
+  const hold = useHold(!!saved && !!names)
   const [draft, setDraft] = useState<GroupingSettings>()
   const [note, flash] = useFlash()
   const [error, setError] = useState<string>()
@@ -587,7 +590,7 @@ function GroupingSection({ conn, connName, locked }: { conn: string; connName: s
   const off = !!g && !g.on
 
   return (
-    <section className="st-section" aria-label="Queue grouping">
+    <section className="st-section" aria-label="Queue grouping" hidden={hold}>
       <SectionHead title="Queue grouping" tag={connName}>
         The Queues page groups queues by the start of their name, so <span className="mono">billing.acme</span> and{' '}
         <span className="mono">billing.globex</span> sit under <span className="mono">billing</span>.
@@ -752,6 +755,7 @@ const shortDate = (ms: number) =>
 function AccountSection() {
   const { user } = useMe()
   const { data: account, reload: reloadAccount } = usePolled<{ passwordChangedAt: number | null }>('/account')
+  const hold = useHold(!!account)
   const { loaded, others, reload: reloadSessions } = useSessions()
   const [changing, setChanging] = useState(false)
   const [pwNote, flashPw] = useFlash(5000)
@@ -779,7 +783,7 @@ function AccountSection() {
   }
 
   return (
-    <section className="st-section" aria-label="Your account">
+    <section className="st-section" aria-label="Your account" hidden={hold}>
       <SectionHead title="Your account">
         Signed in as <b>{user.email}</b>, {user.role}.
       </SectionHead>

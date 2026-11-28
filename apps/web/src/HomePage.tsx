@@ -23,6 +23,7 @@ import {
   Sparkline,
   StepChart,
   useConfirm,
+  useHold,
 } from './components.tsx'
 import { verdict } from './QueueHealth.tsx'
 import { go, homeHref, isTyping, queueHref, settingsHref, withParams } from './router.ts'
@@ -136,6 +137,9 @@ export function HomePage({
   )
   const groups = liveGroups && (stable as QueueGroup[])
   const rows = stable.flatMap((g) => g.rows)
+  // The attention bar sits above everything else, so the page waits for it too.
+  const { data: attention } = usePolled<QueueListResponse>(attentionPath(conn), 5_000)
+  const hold = useHold((!!data && !!attention) || !!error)
 
   // "/" focuses the name filter.
   const filterRef = useRef<HTMLInputElement>(null)
@@ -187,10 +191,10 @@ export function HomePage({
       ]}
       after={<LiveDot failed={!!error} />}
     >
-      <div className={`page home${httpStatus === 503 ? ' stale' : ''}`}>
+      <div className={`page home${httpStatus === 503 ? ' stale' : ''}`} hidden={hold}>
         <h1>Queues</h1>
         <LoadError error={error} status={httpStatus} since={updatedAt} />
-        <AttentionBar conn={conn} />
+        <AttentionBar conn={conn} data={attention} />
         {data?.truncated && (
           <div className="notice">Showing the first {formatCount(data.filterCounts.all)} queues found.</div>
         )}
@@ -451,8 +455,7 @@ const ATTENTION_ROWS = 10
  * Queues that are failing, stalled or degraded, worst first. Collapsed it is one line; open,
  * each queue gets its headline and reason, read from its own detail only while open.
  */
-function AttentionBar({ conn }: { conn: string }) {
-  const { data } = usePolled<QueueListResponse>(attentionPath(conn), 5_000)
+function AttentionBar({ conn, data }: { conn: string; data?: QueueListResponse }) {
   const [open, setOpen] = useState(() => localStorage.getItem(ATTENTION_KEY) === '1')
   if (!data || data.total === 0) return null
   const worst = data.queues.some((q) => verdictOf(q).tone === 'danger')

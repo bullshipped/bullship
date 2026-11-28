@@ -6,7 +6,7 @@ import { createPortal } from 'react-dom'
 import { ROLES, type GeneralSettings, type MembersActivity, type Role } from '@bullship/shared'
 import { api, formatAgo, usePolled } from './api.ts'
 import { Avatar, useMe } from './auth.tsx'
-import { RowMenu, useConfirm, useFlash } from './components.tsx'
+import { RowMenu, useConfirm, useFlash, useHold } from './components.tsx'
 import { Dialog, Field, InputBox } from './Dialog.tsx'
 import { Saved, SectionHead, USERS_PATH } from './SettingsPage.tsx'
 import { wall } from './prefs.ts'
@@ -37,6 +37,7 @@ export function UsersSection() {
   const { user: me } = useMe()
   const { data, reload } = usePolled<{ users: AdminUser[]; total: number }>(USERS_PATH)
   const { data: activity, reload: reloadActivity } = usePolled<MembersActivity>('/members/activity', 60_000)
+  const hold = useHold(!!data && !!activity)
   const [error, setError] = useState<string>()
   const [adding, setAdding] = useState(false)
   const [resetting, setResetting] = useState<AdminUser>()
@@ -69,7 +70,7 @@ export function UsersSection() {
   const admins = users.filter((u) => u.role === 'admin').length
 
   return (
-    <section className="st-section" aria-label="Members">
+    <section className="st-section" aria-label="Members" hidden={hold}>
       <SectionHead title="Members">
         Everyone who can sign in to this Bullship. A role applies to every connection. Bullship sends no email: when you
         add someone, tell them their first password yourself.

@@ -4,10 +4,12 @@ import { useState } from 'react'
 import type { ActivityEntry, ActivityResponse } from '@bullship/shared'
 import { api, formatAgo, usePolled } from './api.ts'
 import { wall } from './prefs.ts'
+import { useHold } from './components.tsx'
 import { SectionHead } from './SettingsPage.tsx'
 
 export function ActivitySection() {
   const { data, error } = usePolled<ActivityResponse>('/activity', 15_000)
+  const hold = useHold(!!data || !!error)
   const [older, setOlder] = useState<ActivityEntry[]>([])
   const [more, setMore] = useState<boolean>()
   const [loadError, setLoadError] = useState<string>()
@@ -26,7 +28,7 @@ export function ActivitySection() {
   }
 
   return (
-    <section className="st-section" aria-label="Activity">
+    <section className="st-section" aria-label="Activity" hidden={hold}>
       <SectionHead title="Activity">
         Every change made in Bullship, by whom and when: job and queue actions, limits, alert rules, connections and
         people. Kept for 90 days.

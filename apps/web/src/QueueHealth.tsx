@@ -3,7 +3,7 @@
 // from data the server returns; when a fact is missing, its clause is left out.
 import type { ReactNode } from 'react'
 import type { QueueDetail, QueueErrorsResponse } from '@bullship/shared'
-import { formatCount, usePolled } from './api.ts'
+import { formatCount } from './api.ts'
 import { Skeleton, StepChart } from './components.tsx'
 import { verdictOf, type QueueVerdict } from '@bullship/shared'
 import { wall } from './prefs.ts'
@@ -141,22 +141,23 @@ function throughput(q: QueueDetail): { value: ReactNode; sub: string } {
   return { value, sub: `${change < 0 ? 'down' : 'up'} ${Math.round(Math.abs(change) * 100)}% vs 1 h ago` }
 }
 
+/** What the verdict's "why" quotes errors from, when the queue had failures in the last 30 minutes. */
+export const recentErrorsPath = (q: QueueDetail, base: string) =>
+  (q.recent?.failed ?? 0) > 0 ? `${base}/errors?minutes=30` : null
+
 export function QueueHealth({
   q,
-  base,
+  errors,
   actions,
   notice,
 }: {
   q: QueueDetail
-  base: string
+  /** The answer from recentErrorsPath. */
+  errors?: QueueErrorsResponse
   actions: ReactNode
   /** Shown under the title, such as a banner saying Redis is unreachable. */
   notice?: ReactNode
 }) {
-  const { data: errors } = usePolled<QueueErrorsResponse>(
-    (q.recent?.failed ?? 0) > 0 ? `${base}/errors?minutes=30` : null,
-    10_000
-  )
   const v = verdict(q, errors)
   const waiting = q.counts.waiting + q.counts.prioritized
   const stalled = !q.isPaused && q.workers === 0 && waiting > 0

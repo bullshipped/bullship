@@ -15,7 +15,7 @@ import {
 } from '@bullship/shared'
 import { api, formatAgo, usePolled } from './api.ts'
 import { useMe } from './auth.tsx'
-import { RowMenu, useConfirm, useFlash } from './components.tsx'
+import { RowMenu, useConfirm, useFlash, useHold } from './components.tsx'
 import { Dialog, Field, InputBox } from './Dialog.tsx'
 import { Saved, SectionHead } from './SettingsPage.tsx'
 import { wall } from './prefs.ts'
@@ -33,6 +33,7 @@ export function TokensSection() {
   const { user } = useMe()
   const admin = atLeast(user?.role, 'admin')
   const { data, reload } = usePolled<ApiTokensResponse>('/tokens', 30_000)
+  const hold = useHold(!!data)
   const [creating, setCreating] = useState(false)
   const [error, setError] = useState<string>()
   const [note, flash] = useFlash(4000)
@@ -58,7 +59,7 @@ export function TokensSection() {
   }
 
   return (
-    <section className="st-section" aria-label="API tokens">
+    <section className="st-section" aria-label="API tokens" hidden={hold}>
       <SectionHead title="API tokens">
         For scripts, CI and AI agents. Send one as <span className="mono">Authorization: Bearer bsk_…</span> to the HTTP
         API, or connect an MCP client to <span className="mono">/api/mcp</span>. A token acts as{' '}

@@ -5,7 +5,7 @@ import { useEffect, useState, type FormEvent } from 'react'
 import type { RedactionResponse, RedactionSettings } from '@bullship/shared'
 import { api, usePolled } from './api.ts'
 import { useMe } from './auth.tsx'
-import { useFlash } from './components.tsx'
+import { useFlash, useHold } from './components.tsx'
 import { Row, Saved, SectionHead } from './SettingsPage.tsx'
 
 const PATH = '/settings/redaction'
@@ -14,6 +14,7 @@ export function RedactionSection() {
   const { auth, user } = useMe()
   const admin = !auth || user?.role === 'admin'
   const { data: saved, reload } = usePolled<RedactionResponse>(PATH)
+  const hold = useHold(!!saved)
   const [draft, setDraft] = useState<RedactionSettings>()
   const [adding, setAdding] = useState('')
   const [note, flash] = useFlash()
@@ -56,7 +57,7 @@ export function RedactionSection() {
   }
 
   return (
-    <section className="st-section" aria-label="Redaction">
+    <section className="st-section" aria-label="Redaction" hidden={hold}>
       <SectionHead title="Redaction">
         Job fields nobody sees in Bullship, admins included. They show as <span className="redacted">••• hidden</span>{' '}
         on job pages, in logs, return values and errors, and through the API and MCP. Payload search skips them.

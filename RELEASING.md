@@ -42,7 +42,7 @@ amp boxes deploy --branch main
 Pass `--branch` every time: a release deploy saves its tag as the app's branch, so a bare
 `amp boxes deploy` can build that tag again. To redeploy a release, rerun its `demo` job, or run
 `amp boxes deploy --branch v<version>`. A tag runs the workflow as it is at the tagged commit, so
-tags up to v0.1.1 have no `demo` job; the first release after it is the first the job deploys.
+tags up to v0.1.2 have no `demo` job; the first release after it is the first the job deploys.
 Don't put an older release on the demo: it would drop fixes the public demo runs. The demo is
 public (`--public`, saved in `.amp/box-deploy.json`), which needs `BULLSHIP_AUTH: viewer` in
 `.amp/box.yaml`; later deploys keep it public.

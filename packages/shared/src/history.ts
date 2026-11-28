@@ -65,3 +65,41 @@ export interface QueueHistory {
    */
   exactCounts: boolean
 }
+
+/** Columns the Metrics page sorts by. failed sorts by failure rate, change by the run p95 change. */
+export const HISTORY_SORTS = ['queue', 'completed', 'failed', 'wait', 'run', 'change', 'oldest'] as const
+export type HistorySort = (typeof HISTORY_SORTS)[number]
+
+/** One queue's line on the Metrics page. */
+export interface HistoryQueueRow {
+  queue: string
+  completed: number
+  failed: number
+  wait: Percentiles | null
+  run: Percentiles | null
+  /** Run p95 against the range before, as a fraction (0.4 is 40% slower); null with too few jobs to say. */
+  runChange: number | null
+  oldestMaxMs: number | null
+  /** Run p95 per step, for the row's trend. */
+  runP95: Array<number | null>
+}
+
+/** Every queue on a connection over a range: the Metrics page. */
+export interface ConnectionHistory {
+  range: HistoryRange
+  ranges: HistoryRange[]
+  start: number
+  stepMs: number
+  end: number
+  /** Every queue together, per minute averaged over each step; null where Bullship wasn't reading. */
+  completedPerMin: Array<number | null>
+  failedPerMin: Array<number | null>
+  completed: number
+  failed: number
+  /** This page of queues, sorted; total counts every queue that matches. */
+  queues: HistoryQueueRow[]
+  total: number
+  page: number
+  pageSize: number
+  since?: number
+}

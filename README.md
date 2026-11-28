@@ -18,7 +18,8 @@ one time bar (earlier attempts' times come from the queue's event stream), each 
 trace, logs split by attempt, and the job's data, which you can edit or duplicate into a new job.
 The History tab shows each queue's throughput, wait time and run time (p50 and p95) and the age of
 its oldest waiting job over the last hour, 24 hours, 7 days or 30 days, compared with the period
-before. Bullship reads every queue once every 15 seconds and keeps the readings in its own data
+before. The Metrics page compares every queue over the same ranges, the one whose run time grew most first.
+Bullship reads every queue once every 15 seconds and keeps the readings in its own data
 directory, not in your Redis. A round costs Redis about 2 ms for 40 queues.
 The Schedulers page lists every job scheduler on the connection, filterable by queue.
 The Flows page lists parent jobs and their children across queues, says when a parent is stuck behind

@@ -1379,3 +1379,18 @@ input[type='checkbox']:focus-visible { outline: none; box-shadow: 0 0 0 1px var(
 .hist-axis span { position: absolute; transform: translateX(-50%); font-size: var(--text-xs); color: var(--faint); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .legend i.p50 { height: 2px; width: 14px; border-radius: 0; background: repeating-linear-gradient(90deg, var(--line) 0 4px, transparent 4px 7px); vertical-align: middle; }
 .legend i.gap { background: var(--hover); box-shadow: inset 0 0 0 1px var(--border); }
+
+/* Metrics page: every queue's history in one sortable table */
+.metrics { display: grid; gap: var(--space-3); }
+.metrics .toolbar .caption { flex: 1; }
+.mt-search { width: 240px; }
+.metrics .bad { color: var(--red); }
+.metrics .faint { color: var(--faint); }
+.mt-row { grid-template-columns: minmax(180px, 1.6fr) 90px 110px 90px 90px 110px 100px 120px; }
+.mt-row .num { text-align: right; }
+.mt-row .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mt-trend path { fill: none; stroke: var(--line); stroke-width: 1.5; }
+.mt-trend circle { fill: var(--line); }
+.mt-trend .base { stroke: var(--border); }
+.mt-pager { justify-content: flex-end; }
+@media (max-width: 1100px) { .mt-row { grid-template-columns: minmax(120px, 1fr) 80px 80px 90px; } .mt-row > :nth-child(n + 5) { display: none; } }

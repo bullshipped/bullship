@@ -89,3 +89,40 @@ test('counts each minute, keeps wait and run percentiles, and tells a quiet minu
   near(h.summary.run?.p95, 4_000)
   assert.equal(h.summary.completed, 29)
 })
+
+test('the Metrics page puts the queue that got slower first, ignores changes on a handful of jobs, and pages', async () => {
+  const minute = 60_000
+  // Two hours, three hours back, so this test's rows stay apart from the one above.
+  const t = Math.floor(Date.now() / minute) * minute - 3 * 60 * minute
+  const before = t - 120 * minute
+  const plan: Array<[string, number, number, number]> = [
+    // queue, jobs per hour, run ms in the hour before, run ms in the last hour
+    ['m-steady', 30, 100, 100],
+    ['m-slower', 30, 100, 300],
+    ['m-few', 3, 100, 1_000],
+  ]
+  for (const [queue, n, was, now] of plan)
+    for (let i = 0; i < n; i++) {
+      await done(queue, before + 30_000 + (i * (100 * minute)) / n / 2, was, 10)
+      await done(queue, t - 60 * minute + 30_000 + (i * (100 * minute)) / n / 2, now, 10)
+    }
+  const own = await HistoryService.open(new QueueService(pool), { dataDir: join(dataDir, 'metrics') })
+  for (let at = before; at <= t; at += 15_000) await own.tick(at, ['t'])
+
+  const page = own.connection('t', '1h', { sort: 'change', dir: 'desc', page: 1, pageSize: 2, search: 'm-' }, t)
+  assert.equal(page.total, 3)
+  assert.deepEqual(
+    page.queues.map((q) => q.queue),
+    ['m-slower', 'm-steady']
+  )
+  const slower = page.queues[0]
+  assert.ok(Math.abs(slower.runChange! - 2) < 0.2, `change ${slower.runChange}`)
+  assert.equal(slower.runP95.length, 60)
+  // 3 jobs a range is too few to call a change, so m-few, 10× slower, sorts after the others.
+  const last = own.connection('t', '1h', { sort: 'change', dir: 'desc', page: 2, pageSize: 2, search: 'm-' }, t)
+  assert.deepEqual(
+    last.queues.map((q) => [q.queue, q.runChange]),
+    [['m-few', null]]
+  )
+  assert.equal(page.completed, 63)
+})

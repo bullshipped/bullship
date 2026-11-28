@@ -20,7 +20,7 @@ export function ms(v: number): string {
   return `${(v / HOUR).toFixed(1)} h`
 }
 
-const perMin = (v: number) => (v >= 10 ? formatCount(Math.round(v)) : v.toFixed(1).replace(/\.0$/, ''))
+export const perMin = (v: number) => (v >= 10 ? formatCount(Math.round(v)) : v.toFixed(1).replace(/\.0$/, ''))
 
 /** Change against the previous range, as "+46%"; red once it is 25% worse. Lower is better for every metric here. */
 function Change({ now, before, label }: { now?: number; before?: number; label: string }) {
@@ -32,7 +32,7 @@ function Change({ now, before, label }: { now?: number; before?: number; label: 
 }
 
 /** Where to put time labels for a range, and how to write them. */
-function ticks(h: QueueHistory): Array<{ i: number; label: string }> {
+function ticks(h: ChartFrame): Array<{ i: number; label: string }> {
   const every = { '1h': 15 * MIN, '24h': 4 * HOUR, '7d': DAY, '30d': 7 * DAY, '90d': 14 * DAY }[h.range]
   const out: Array<{ i: number; label: string }> = []
   const n = Math.round((h.end - h.start) / h.stepMs)
@@ -58,7 +58,7 @@ function ticks(h: QueueHistory): Array<{ i: number; label: string }> {
   return out
 }
 
-function stepLabel(h: QueueHistory, i: number): string {
+function stepLabel(h: ChartFrame, i: number): string {
   const a = wall(h.start + i * h.stepMs)
   const b = wall(h.start + (i + 1) * h.stepMs)
   const time = (d: Date) => d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
@@ -73,7 +73,7 @@ interface Line {
 }
 
 /** A stepped chart like the queue overview's, with gaps where there is no reading and a shared hover. */
-function HistoryChart({
+export function HistoryChart({
   h,
   lines,
   format,
@@ -83,7 +83,7 @@ function HistoryChart({
   label,
   height = 96,
 }: {
-  h: QueueHistory
+  h: ChartFrame
   lines: Line[]
   format: (v: number) => string
   hover: number | null
@@ -225,6 +225,9 @@ function HistoryChart({
     </div>
   )
 }
+
+/** What a history chart needs from either the queue or the connection response. */
+export type ChartFrame = Pick<QueueHistory, 'range' | 'start' | 'end' | 'stepMs' | 'since' | 'completedPerMin'>
 
 const p = (x: Percentiles | null, k: 'p50' | 'p95') => (x ? x[k] : null)
 

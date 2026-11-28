@@ -9,7 +9,15 @@
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import type { DatabaseSync, StatementSync } from 'node:sqlite'
-import { HISTORY_RANGES, type HistoryRange, type Percentiles, type QueueHistory } from '@bullship/shared'
+import {
+  HISTORY_RANGES,
+  type ConnectionHistory,
+  type HistoryQueueRow,
+  type HistoryRange,
+  type HistorySort,
+  type Percentiles,
+  type QueueHistory,
+} from '@bullship/shared'
 import type { QueueService } from './queues.ts'
 
 export const READ_INTERVAL_MS = 15_000
@@ -22,6 +30,18 @@ const HOUR = 3_600_000
 const DAY = 24 * HOUR
 /** Minute rows are kept two days (the 24 h range and the 24 h before it), hours for `days`. */
 const KEEP_MINUTES_MS = 2 * DAY + HOUR
+
+/** Jobs a queue needs in both ranges before its run time change is shown. */
+const MIN_COMPARE = 20
+const SORT_KEY: Record<HistorySort, (r: HistoryQueueRow) => number | null> = {
+  queue: () => 0,
+  completed: (r) => r.completed,
+  failed: (r) => (r.completed + r.failed ? r.failed / (r.completed + r.failed) : null),
+  wait: (r) => r.wait?.p95 ?? null,
+  run: (r) => r.run?.p95 ?? null,
+  change: (r) => r.runChange,
+  oldest: (r) => r.oldestMaxMs || null,
+}
 
 const GROWTH = 1.15
 const LOG_GROWTH = Math.log(GROWTH)
@@ -407,26 +427,26 @@ export class HistoryService {
     return (Object.keys(HISTORY_RANGES) as HistoryRange[]).filter((r) => HISTORY_RANGES[r].ms <= this.keepMs)
   }
 
-  /** Rows of one queue (or all, with queue undefined) between from and to, minutes or hours. */
-  private rows(conn: string, queue: string | undefined, from: number, to: number, fine: boolean): Row[] {
+  /**
+   * Rows of one queue (or all, with queue undefined) between from and to, minutes or hours. Streamed
+   * from SQLite one at a time, so a 30-day read over thousands of queues never holds them all.
+   */
+  private *rows(conn: string, queue: string | undefined, from: number, to: number, fine: boolean): Generator<Row> {
     const q = queue === undefined ? '' : 'AND queue = ?'
     const args = queue === undefined ? [] : [queue]
-    const sel = 'SELECT queue, at, completed, failed, waiting, oldest, wait, run, exact FROM points'
-    if (fine)
-      return this.db
-        .prepare(`${sel} WHERE conn = ? AND res = ? AND at >= ? AND at < ? ${q}`)
-        .all(conn, MINUTE, from, to, ...args) as unknown as Row[]
+    const read = (res: number, a: number, b: number) =>
+      this.db
+        .prepare(
+          `SELECT queue, at, completed, failed, waiting, oldest, wait, run, exact FROM points WHERE conn = ? AND res = ? AND at >= ? AND at < ? ${q}`
+        )
+        .iterate(conn, res, a, b, ...args) as unknown as Iterable<Row>
+    if (fine) return yield* read(MINUTE, from, to)
     // Whole hours from the rollup, and the minutes of the hours not rolled up yet.
     const upto = Number(
       (this.db.prepare('SELECT upto FROM rolled WHERE conn = ?').get(conn) as { upto: number } | undefined)?.upto ?? 0
     )
-    const hours = this.db
-      .prepare(`${sel} WHERE conn = ? AND res = ? AND at >= ? AND at < ? ${q}`)
-      .all(conn, HOUR, Math.floor(from / HOUR) * HOUR, Math.min(to, upto), ...args) as unknown as Row[]
-    const minutes = this.db
-      .prepare(`${sel} WHERE conn = ? AND res = ? AND at >= ? AND at < ? ${q}`)
-      .all(conn, MINUTE, Math.max(from, upto), to, ...args) as unknown as Row[]
-    return [...hours, ...minutes]
+    yield* read(HOUR, Math.floor(from / HOUR) * HOUR, Math.min(to, upto))
+    yield* read(MINUTE, Math.max(from, upto), to)
   }
 
   private coverage(conn: string, from: number, to: number): Array<[number, number]> {
@@ -498,6 +518,108 @@ export class HistoryService {
       },
       ...(since !== null && since !== undefined && { since: Number(since) }),
       exactCounts: all.exact,
+    }
+  }
+
+  /**
+   * Every queue on the connection over a range: throughput per step for all of them, and one line per
+   * queue compared with the range before. Rows are sorted and paged here; only the page's queues get
+   * a per-step run time trend, so the response and the work stay small with thousands of queues.
+   */
+  connection(
+    conn: string,
+    range: HistoryRange,
+    opts: { sort: HistorySort; dir: 'asc' | 'desc'; search?: string; page: number; pageSize: number },
+    now = Date.now()
+  ): ConnectionHistory {
+    const f = this.frame(range, now)
+    const totals = Array.from({ length: f.steps }, () => ({ completed: 0, failed: 0 }))
+    const byQueue = new Map<string, Point>()
+    for (const r of this.rows(conn, undefined, f.start, f.end, f.fine)) {
+      const i = Math.floor((r.at - f.start) / f.stepMs)
+      if (i < 0 || i >= f.steps) continue
+      totals[i].completed += r.completed
+      totals[i].failed += r.failed
+      let p = byQueue.get(r.queue!)
+      if (!p) byQueue.set(r.queue!, (p = newPoint(f.start)))
+      fold(p, r)
+    }
+    // The range before, run times only, for each queue's change.
+    const before = new Map<string, Hist>()
+    for (const r of this.rows(conn, undefined, f.start - f.ms, f.start, f.fine)) {
+      if (!r.run || !byQueue.has(r.queue!)) continue
+      let h = before.get(r.queue!)
+      if (!h) before.set(r.queue!, (h = newHist()))
+      decodeInto(h, r.run)
+    }
+    const search = opts.search?.toLowerCase()
+    let rows: HistoryQueueRow[] = []
+    for (const [queue, p] of byQueue) {
+      if (search && !queue.toLowerCase().includes(search)) continue
+      const run = percentiles(p.run)
+      const prev = before.has(queue) ? percentiles(before.get(queue)!) : null
+      // Only a change both ranges have enough jobs for, so 3 slow jobs never top the list.
+      const runChange =
+        run && prev && run.n >= MIN_COMPARE && prev.n >= MIN_COMPARE && prev.p95 > 0 ? run.p95 / prev.p95 - 1 : null
+      rows.push({
+        queue,
+        completed: Math.round(p.completed),
+        failed: Math.round(p.failed),
+        wait: percentiles(p.wait),
+        run,
+        runChange,
+        oldestMaxMs: p.oldest,
+        runP95: [],
+      })
+    }
+    const total = rows.length
+    const key = SORT_KEY[opts.sort]
+    const sign = opts.dir === 'asc' ? 1 : -1
+    rows.sort((a, b) => {
+      if (opts.sort === 'queue') return sign * a.queue.localeCompare(b.queue)
+      const x = key(a)
+      const y = key(b)
+      // Queues without a value go last whichever way the column sorts.
+      if (x === null || y === null) return x === y ? a.queue.localeCompare(b.queue) : x === null ? 1 : -1
+      return sign * (x - y) || a.queue.localeCompare(b.queue)
+    })
+    const pageSize = Math.min(100, Math.max(1, opts.pageSize))
+    const page = Math.max(1, opts.page)
+    rows = rows.slice((page - 1) * pageSize, page * pageSize)
+    for (const row of rows) {
+      const steps = Array.from({ length: f.steps }, newHist)
+      for (const r of this.rows(conn, row.queue, f.start, f.end, f.fine)) {
+        const i = Math.floor((r.at - f.start) / f.stepMs)
+        if (i >= 0 && i < f.steps) decodeInto(steps[i], r.run)
+      }
+      row.runP95 = steps.map((h) => percentiles(h)?.p95 ?? null)
+    }
+    const covered = this.coveredSteps(conn, f)
+    const perMin = f.stepMs / MINUTE
+    const firstCover = this.db.prepare('SELECT min(start) AS at FROM coverage WHERE conn = ?').get(conn) as {
+      at: number | null
+    }
+    let completed = 0
+    let failed = 0
+    for (const t of totals) {
+      completed += t.completed
+      failed += t.failed
+    }
+    return {
+      range,
+      ranges: this.ranges(),
+      start: f.start,
+      stepMs: f.stepMs,
+      end: f.end,
+      completedPerMin: totals.map((t, i) => (covered[i] ? round(t.completed / perMin) : null)),
+      failedPerMin: totals.map((t, i) => (covered[i] ? round(t.failed / perMin) : null)),
+      completed: Math.round(completed),
+      failed: Math.round(failed),
+      queues: rows,
+      total,
+      page,
+      pageSize,
+      ...(firstCover.at !== null && { since: Number(firstCover.at) }),
     }
   }
 

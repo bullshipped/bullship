@@ -1,4 +1,5 @@
 import {
+  Activity,
   Bell,
   Check,
   ChevronDown,
@@ -27,6 +28,7 @@ import { JobPage } from './JobPage.tsx'
 import { QueuePage } from './QueuePage.tsx'
 import { AlertsPage, alertsPath } from './AlertsPage.tsx'
 import { FlowsPage, flowsPath } from './FlowsPage.tsx'
+import { MetricsPage } from './MetricsPage.tsx'
 import { SchedulersPage, schedulersPath } from './SchedulersPage.tsx'
 import { usePins } from './pins.ts'
 import {
@@ -34,6 +36,7 @@ import {
   connectionsHref,
   flowsHref,
   homeHref,
+  metricsHref,
   queueHref,
   schedulersHref,
   settingsHref,
@@ -109,6 +112,8 @@ export function App() {
           <AlertsPage conn={conn} connName={current?.name ?? conn} params={route.params} />
         ) : route.view === 'flows' ? (
           <FlowsPage conn={conn} connName={current?.name ?? conn} params={route.params} />
+        ) : route.view === 'metrics' ? (
+          <MetricsPage conn={conn} connName={current?.name ?? conn} params={route.params} />
         ) : route.view === 'schedulers' ? (
           <SchedulersPage conn={conn} connName={current?.name ?? conn} params={route.params} />
         ) : route.view === 'queue' ? (
@@ -131,6 +136,7 @@ export function App() {
             : route.view === 'settings' ||
                 route.view === 'schedulers' ||
                 route.view === 'flows' ||
+                route.view === 'metrics' ||
                 route.view === 'alerts' ||
                 route.view === 'connections'
               ? undefined
@@ -269,6 +275,12 @@ function Sidebar({
           Queues
           <span className="count">{data ? formatCount(data.total) : ''}</span>
         </a>
+        {conn && (
+          <a href={metricsHref(conn)} aria-current={route.view === 'metrics' ? 'page' : undefined}>
+            <Activity size={15} aria-hidden="true" />
+            Metrics
+          </a>
+        )}
         {conn && (
           <a href={schedulersHref(conn)} aria-current={route.view === 'schedulers' ? 'page' : undefined}>
             <Clock size={15} aria-hidden="true" />

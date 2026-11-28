@@ -35,6 +35,9 @@ Bullship's releases, newest first. Upgrading is described in the README under **
   the oldest waiting job, over 1 h, 24 h, 7 d or 30 d, compared with the period before. Bullship
   reads each queue every 15 seconds and keeps the readings in `history.db` in the data directory,
   not in Redis. `BULLSHIP_HISTORY_DAYS` sets how long (default 30, up to 90; `0` turns it off).
+- A Metrics page comparing every queue over the same ranges: jobs finished, failure rate, wait and
+  run p95, run p95 against the range before, and a run time trend. The queue that got slowest comes
+  first; each row opens its History tab.
 
 ### Security
 - Requests over 1 MB are refused before they are read (16 MB for editing a job's data). One

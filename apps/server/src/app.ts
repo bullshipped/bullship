@@ -29,6 +29,7 @@ import {
   DEFAULT_REDACTED_FIELDS,
   ERROR_WINDOWS,
   HISTORY_RANGE_IDS,
+  HISTORY_SORTS,
   JOB_SORTS,
   JOB_STATES,
   JOB_TABS,
@@ -298,6 +299,19 @@ export function createApi(
       throw new BadRequest(`This server keeps history for ${general.history.ranges().at(-1)}; pick a shorter range`)
     return { history: general.history, range }
   }
+  api.get('/c/:conn/history', (c) => {
+    service.assertConnection(c.req.param('conn'))
+    const { history, range } = historyOf(c)
+    return c.json(
+      history.connection(c.req.param('conn'), range, {
+        sort: oneOf(c.req.query('sort'), HISTORY_SORTS, 'sort') ?? 'change',
+        dir: oneOf(c.req.query('dir'), ['asc', 'desc'] as const, 'dir') ?? 'desc',
+        search: c.req.query('search') || undefined,
+        page: num(c, 'page', 1),
+        pageSize: num(c, 'pageSize', 50),
+      })
+    )
+  })
   q.get('/:queue/history', (c) => {
     const { history, range } = historyOf(c)
     return c.json(history.queue(c.req.param('conn')!, c.req.param('queue'), range))

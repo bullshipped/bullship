@@ -1,24 +1,70 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { wall } from './prefs.ts'
 
+/**
+ * Whether the Bullship server answers, for the one app-wide banner (ServerBanner in App.tsx).
+ * 'unreachable': the request failed or a gateway answered for it, such as during a restart.
+ * 'signin': a sign-in proxy in front of Bullship, such as an Amp portal, redirected the request
+ * because its session expired; a fetch can't follow that, only a reload of the page can.
+ * `since` is when the server last answered.
+ */
+export type Reach = { down?: 'unreachable' | 'signin'; since?: number }
+let reach: Reach = {}
+let answeredAt: number | undefined
+const reachListeners = new Set<() => void>()
+function setDown(down: Reach['down']) {
+  if (!down) answeredAt = Date.now()
+  if (reach.down === down) return
+  reach = { down, since: answeredAt }
+  for (const l of reachListeners) l()
+}
+export const useReach = () =>
+  useSyncExternalStore(
+    (l) => (reachListeners.add(l), () => reachListeners.delete(l)),
+    () => reach
+  )
+
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`/api${path}`, init)
-  const body = await res.json().catch(() => ({}))
+  let res: Response
+  try {
+    // Bullship's API never redirects, so a redirect is a sign-in proxy's (see Reach).
+    res = await fetch(`/api${path}`, { redirect: 'manual', ...init })
+  } catch (e) {
+    if ((e as Error).name === 'AbortError') throw e
+    setDown('unreachable')
+    throw new ApiError(UNREACHABLE, 0)
+  }
+  if (res.type === 'opaqueredirect') {
+    setDown('signin')
+    throw new ApiError(UNREACHABLE, 0)
+  }
+  const body = await res.json().catch(() => undefined)
+  // A gateway's error page in place of Bullship's JSON: the server is restarting or stopped.
+  if (body === undefined && [502, 503, 504].includes(res.status)) {
+    setDown('unreachable')
+    throw new ApiError(UNREACHABLE, 0)
+  }
+  setDown(undefined)
   // A session that expired or was revoked: the sign-in gate (auth.tsx) asks /me again.
   if (res.status === 401 && path !== '/me' && !path.startsWith('/auth/'))
     window.dispatchEvent(new Event('bullship:signed-out'))
   // Bullship's routes answer { error }, Better Auth's (/api/auth/*) { message }.
   if (!res.ok)
     throw new ApiError(
-      (body as { error?: string; message?: string }).error ??
-        (body as { message?: string }).message ??
+      (body as { error?: string } | undefined)?.error ??
+        (body as { message?: string } | undefined)?.message ??
         `HTTP ${res.status}`,
       res.status
     )
-  return body as T
+  return (body ?? {}) as T
 }
 
-/** A failed request, with its HTTP status: 404 for a job or queue that isn't there, 503 while Redis is down. */
+const UNREACHABLE = "Can't reach Bullship"
+
+/**
+ * A failed request, with its HTTP status: 404 for a job or queue that isn't there, 503 while Redis
+ * is down, 0 when the Bullship server didn't answer (see Reach).
+ */
 export class ApiError extends Error {
   readonly status: number
   constructor(message: string, status: number) {
@@ -75,11 +121,18 @@ export function usePolled<T>(path: string | null, intervalMs = 0) {
     const controller = new AbortController()
     let timer: ReturnType<typeof setTimeout> | undefined
     let stopped = false
+    let inFlight = false
+    let unreachable = false
 
     const load = async () => {
+      clearTimeout(timer)
       if (document.visibilityState === 'visible') {
+        inFlight = true
         try {
-          const res = await api<T>(path, { signal: controller.signal })
+          // A request that never settles, such as one cut off by the laptop sleeping, would stop the polling.
+          const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)])
+          const res = await api<T>(path, { signal })
+          unreachable = false
           if (!stopped) {
             remember(path, res)
             setData(res)
@@ -88,19 +141,30 @@ export function usePolled<T>(path: string | null, intervalMs = 0) {
             setUpdatedAt(Date.now())
           }
         } catch (e) {
-          if (!stopped && !controller.signal.aborted) {
+          // The server didn't answer: the app-wide banner says so, and the page keeps what it shows.
+          unreachable = e instanceof ApiError && e.status === 0
+          if (!stopped && !controller.signal.aborted && !unreachable) {
             setError((e as Error).message)
             setStatus(e instanceof ApiError ? e.status : undefined)
           }
         }
+        inFlight = false
       }
-      if (!stopped && intervalMs > 0) timer = setTimeout(load, intervalMs)
+      // Until the server answers again, retry even a path that doesn't poll.
+      const next = intervalMs || (unreachable ? 5_000 : 0)
+      if (!stopped && next > 0) timer = setTimeout(load, next)
     }
+    // Coming back to the tab refreshes at once, not at the next poll, which a hidden tab's throttled timers delay.
+    const onVisible = () => {
+      if (document.visibilityState === 'visible' && !inFlight && (intervalMs > 0 || unreachable)) void load()
+    }
+    document.addEventListener('visibilitychange', onVisible)
     void load()
     return () => {
       stopped = true
       controller.abort()
       clearTimeout(timer)
+      document.removeEventListener('visibilitychange', onVisible)
     }
   }, [path, intervalMs, tick])
 

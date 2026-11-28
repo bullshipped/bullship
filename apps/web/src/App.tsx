@@ -16,13 +16,13 @@ import {
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { ConnectionInfo, ConnectionsResponse, QueueListResponse, QueueSummary } from '@bullship/shared'
-import { formatCount, prefetch, usePolled } from './api.ts'
+import { formatCount, prefetch, usePolled, useReach } from './api.ts'
 import { useDenied, UserMenu } from './auth.tsx'
 import { CommandPalette } from './CommandPalette.tsx'
 import { AddConnectionForm } from './ConnectionDialogs.tsx'
 import { ConnectionsPage } from './ConnectionsPage.tsx'
 import { verdictOf } from '@bullship/shared'
-import { Dot, openPalette } from './components.tsx'
+import { Dot, openPalette, ServerBanner } from './components.tsx'
 import { HomePage, homePaths } from './HomePage.tsx'
 import { JobPage } from './JobPage.tsx'
 import { QueuePage } from './QueuePage.tsx'
@@ -60,6 +60,7 @@ export function App() {
   const conn = (known ? route.conn : undefined) ?? connections?.[0]?.id
   const current = connections?.find((c) => c.id === conn)
   const notAdmin = useDenied('admin')
+  const reach = useReach()
   const editable = connectionList?.editable ?? false
 
   // A fresh instance opens on onboarding, without the sidebar, until it has a connection.
@@ -77,9 +78,10 @@ export function App() {
   }
 
   return (
-    <div className="shell">
+    <div className={`shell${reach.down ? ' offline' : ''}`}>
       <Sidebar conn={conn} current={current} connections={connections ?? []} route={route} editable={editable} />
       <main>
+        <ServerBanner />
         {error && <div className="error">{error}</div>}
         {!conn ? null : route.view === 'job' ? (
           <JobPage

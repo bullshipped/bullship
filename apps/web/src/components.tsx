@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { ChevronRight, Ellipsis, Search, SearchX } from 'lucide-react'
 import { createPortal } from 'react-dom'
 import { REDACTED, type HealthTone } from '@bullship/shared'
+import { useReach } from './api.ts'
 import { wall } from './prefs.ts'
 import { useRoute } from './router.ts'
 
@@ -416,16 +417,50 @@ export function Frame({ crumbs, after, children }: { crumbs: ReactNode[]; after?
 export function LoadError({ error, status, since }: { error?: string; status?: number; since?: number }) {
   if (!error) return null
   if (status !== 503) return <div className="error">{error}</div>
-  const at = since ? wall(since) : undefined
-  const pad = (n: number) => String(n).padStart(2, '0')
   return (
     <div className="error" role="status">
-      {at
-        ? `Can't reach Redis. Showing what it reported at ${pad(at.getHours())}:${pad(at.getMinutes())}; retrying in the background.`
+      {since
+        ? `Can't reach Redis. Showing what it reported at ${hhmm(since)}; retrying in the background.`
         : "Can't reach Redis. Retrying in the background."}
     </div>
   )
 }
+
+function hhmm(ms: number) {
+  const at = wall(ms)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${pad(at.getHours())}:${pad(at.getMinutes())}`
+}
+
+/** The one banner for a Bullship server that doesn't answer, over every page (see Reach in api.ts). */
+export function ServerBanner() {
+  const { down, since } = useReach()
+  // A sign-in proxy's session expired: only a page load signs in again, so do it once, then offer it.
+  const reload = down === 'signin' && Date.now() - Number(sessionStorage.getItem(RELOADED_AT) ?? 0) > 60_000
+  useEffect(() => {
+    if (!reload) return
+    sessionStorage.setItem(RELOADED_AT, String(Date.now()))
+    location.reload()
+  }, [reload])
+  if (!down || reload) return null
+  if (down === 'signin')
+    return (
+      <div className="error server-banner" role="status">
+        Your sign-in to this page expired.
+        <button type="button" onClick={() => location.reload()}>
+          Sign in again
+        </button>
+      </div>
+    )
+  return (
+    <div className="error" role="status">
+      {since
+        ? `Can't reach Bullship. Showing what it reported at ${hhmm(since)}; retrying in the background.`
+        : "Can't reach Bullship. Retrying in the background."}
+    </div>
+  )
+}
+const RELOADED_AT = 'bullship:signin-reload'
 
 /** A job or queue that isn't in Redis: what happened, and the way back. */
 export function NotFound({ title, children, back }: { title: ReactNode; children: ReactNode; back: ReactNode }) {
@@ -551,14 +586,15 @@ export function LiveDot({ failed }: { failed?: boolean }) {
     document.addEventListener('visibilitychange', sync)
     return () => document.removeEventListener('visibilitychange', sync)
   }, [])
-  const paused = hidden || failed
+  const unreachable = !!useReach().down
+  const paused = hidden || failed || unreachable
   return (
     <span
       className="live"
       data-paused={paused || undefined}
       title={
         paused
-          ? failed
+          ? failed || unreachable
             ? 'The last refresh failed; retrying'
             : 'Updates pause while this tab is hidden'
           : 'Updates every 3 s'

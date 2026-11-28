@@ -29,10 +29,13 @@ b { font-weight: 500; color: var(--fg); }
 .hint { margin: var(--space-3) 0 0; line-height: 22px; }
 .error { color: var(--red); background: var(--pill-danger-bg); border-radius: var(--radius); padding: var(--space-2) var(--space-3); margin-bottom: var(--space-3); }
 .notice { color: var(--pill-warning-fg); background: var(--pill-warning-bg); border-radius: var(--radius); padding: var(--space-2) var(--space-3); margin-bottom: var(--space-3); }
-/* Redis unreachable: the last numbers stay, dimmed, under one banner */
-.queue-list.stale { opacity: 0.5; }
+/* Redis or the Bullship server unreachable: the last numbers stay, dimmed, under one banner */
+.queue-list.stale, .offline .queue-list { opacity: 0.5; }
 .page.stale > :not(h1):not(.error):not(.qh-head):not(.qh),
-.page.stale .qh > :not(.qh-head):not(.error) { opacity: 0.5; transition: opacity 0.2s; }
+.page.stale .qh > :not(.qh-head):not(.error),
+.offline .page > :not(h1):not(.error):not(.qh-head):not(.qh),
+.offline .page .qh > :not(.qh-head):not(.error) { opacity: 0.5; transition: opacity 0.2s; }
+.server-banner { display: flex; align-items: center; gap: var(--space-3); }
 /* A job or queue that isn't there */
 .not-found { display: grid; justify-items: center; gap: 8px; max-width: 440px; margin: 96px auto; text-align: center; color: var(--muted); }
 .not-found h1 { margin: 4px 0 0; font-size: var(--text-lg); font-weight: 600; color: var(--fg); }

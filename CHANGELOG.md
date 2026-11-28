@@ -81,6 +81,10 @@ Bullship's releases, newest first. Upgrading is described in the README under **
   with one line naming the file and what to do. Stack traces name source files (source maps).
 - `BULLSHIP_LOG=requests` logs one line per request.
 - A request made while Redis reconnects answers 503 with `Retry-After`, not 500.
+- When the Bullship server doesn't answer, such as during a restart, one banner says "Can't
+  reach Bullship" over the last numbers, dimmed, and the page recovers on its own, instead of a
+  "Failed to fetch" on every part of the page. A tab you come back to refreshes at once. Behind
+  a sign-in proxy whose session expired, the page reloads once to sign in again.
 
 ## 0.1.0
 

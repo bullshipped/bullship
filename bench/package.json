@@ -13,6 +13,7 @@
     "ioredis": "^6.1.0"
   },
   "devDependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@types/node": "^26.6.6",
     "typescript": "^7.0.2"
   }

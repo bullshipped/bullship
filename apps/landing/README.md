@@ -19,4 +19,16 @@ Worker script, so every request is a free static asset request.
 `robots.txt` names this page's `sitemap.xml` and the docs' own. Keep `llms.txt` in step when the
 install or MCP commands change.
 
+`bd85b30f498e214c63be45ac78e85108.txt` is the IndexNow key, which proves to Bing and the other
+IndexNow engines that a list of changed URLs comes from bullship.app. After a deploy that adds or
+changes pages, send them the sitemap's URLs:
+
+```sh
+curl -sS https://api.indexnow.org/indexnow -H 'Content-Type: application/json' -d "$(
+  { curl -s https://bullship.app/sitemap.xml; curl -s https://bullship.app/docs/sitemap-0.xml; } |
+  grep -o '<loc>[^<]*' | cut -c6- | jq -Rsc '{host: "bullship.app", key: "bd85b30f498e214c63be45ac78e85108", urlList: split("\n")[:-1]}')"
+```
+
+Cloudflare's Crawler Hints, on for the zone, also tells them when a cached page changes.
+
 The screenshots are the real app running `pnpm workload`. Retake them when the app's look changes.

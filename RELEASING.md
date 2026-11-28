@@ -22,3 +22,43 @@ credentials; the image is published by GitHub Actions.
    entry is `io.github.bullshipped/bullship`, which the `mcpName` in `apps/server/package.json`
    also names, so `server.json` may list the npm package under `packages` once a version with
    that field is published.
+8. Demo: the same workflow's `demo` job deploys the tag to https://demo.bullship.app (the app
+   `bullship` on the Amp Box `muros/bullship-demo`) once CI passes, whether or not the image job
+   does. It waits for a reviewer of the `release` environment to approve it under the run's
+   **Review deployments**. It fails when the Box rolled back because the new release didn't
+   start, when the Box doesn't run the tagged commit afterwards, when Bullship answers anything
+   but 200 for `Host: demo.bullship.app` (a 421 means `BULLSHIP_URL` or `BULLSHIP_ALLOWED_HOSTS`
+   is wrong), and when the demo is public but `.amp/box.yaml` doesn't set `BULLSHIP_AUTH: viewer`.
+
+## The demo
+
+The demo moves only when a release is tagged. Between releases it doesn't follow main. To put main
+on it by hand, from a clean checkout of a pushed main:
+
+```sh
+amp boxes deploy --branch main
+```
+
+Pass `--branch` every time: a release deploy saves its tag as the app's branch, so a bare
+`amp boxes deploy` can build that tag again. To redeploy a release, rerun its `demo` job, or run
+`amp boxes deploy --branch v<version>`. A tag runs the workflow as it is at the tagged commit, so
+tags up to v0.1.1 have no `demo` job; the first release after it is the first the job deploys.
+Don't put an older release on the demo: it would drop fixes the public demo runs. The demo is
+public (`--public`, saved in `.amp/box-deploy.json`), which needs `BULLSHIP_AUTH: viewer` in
+`.amp/box.yaml`; later deploys keep it public.
+
+The `demo` job signs in to Amp as a service account of the Muros workspace with the `AMP_API_KEY`
+secret of the `release` environment. To set it up or replace the key:
+
+1. A Muros admin opens [Workspace Settings → Service Accounts](https://ampcode.com/workspace/service-accounts),
+   creates an account named `bullship-github-release` with **Generate a Full-Access Key** on,
+   and copies the key, which Amp shows once.
+2. In GitHub, **Settings → Environments → release → Environment secrets → Add environment
+   secret**: name `AMP_API_KEY`, the key as its value. Not a repository secret: those reach every
+   workflow on main.
+3. In the same environment, **Deployment branches and tags → Selected branches and tags → Add
+   deployment branch or tag rule**: type **Tag**, pattern `v*`.
+
+The key can deploy to and run commands on every box of the Muros workspace, and the deploy's
+build (`pnpm install`, `pnpm build`) runs with it in its environment. To stop it, choose
+**Disable** in the account's **⋮** menu.

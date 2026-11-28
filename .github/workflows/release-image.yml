@@ -1,7 +1,7 @@
 # Builds the Docker image for amd64 and arm64 and pushes it to ghcr.io/<owner>/<repo> when a
 # version tag (v0.1.0) is pushed. The tag must match the version in apps/server/package.json.
 # Tags: 0.1.0, 0.1, and latest for releases without a prerelease suffix. CI (ci.yml) runs first,
-# so a tag whose checks fail publishes nothing.
+# so a tag whose checks fail publishes nothing. The demo job then deploys the tag to the live demo.
 name: Release image
 
 on:
@@ -56,3 +56,85 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  # Deploys the tagged commit to https://demo.bullship.app, the app `bullship` on the Amp Box
+  # muros/bullship-demo (.amp/box.yaml, .amp/box-deploy.json), once CI passes. AMP_API_KEY is a
+  # Muros service account's key, stored only in the `release` environment, so only this job gets
+  # it, and only after a required reviewer approves the run. RELEASING.md step 8.
+  demo:
+    name: Deploy the demo
+    needs: ci
+    # Forks have the workflow but not the Box or the key.
+    if: github.repository == 'bullshipped/bullship'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment:
+      name: release
+      url: https://demo.bullship.app
+    permissions:
+      contents: read
+    # Two tags pushed close together deploy one after the other, never at once.
+    concurrency:
+      group: demo-deploy
+      cancel-in-progress: false
+    env:
+      BOX: muros/bullship-demo
+      APP: bullship
+      DEMO_HOST: demo.bullship.app
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The Box runs what this runner builds (Ubuntu 24.04, x64, Node 26 like the Box).
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+      # Pinned like the actions; Dependabot doesn't see it, so move it by hand.
+      - run: npm install -g @sourcegraph/amp@0.0.1795896033-g3a2de8
+
+      # A public demo must not offer sign-in: the first person to open it could create the admin.
+      - name: Check a public demo runs with BULLSHIP_AUTH viewer
+        env:
+          AMP_API_KEY: ${{ secrets.AMP_API_KEY }}
+        run: |
+          live=$(amp boxes deployments "$BOX" | jq -r --arg app "$APP" '.[] | select(.name == $app) | .private')
+          saved=$(jq -r '.targets.default.private' .amp/box-deploy.json)
+          if { [ "$live" = false ] || [ "$saved" != true ]; } && ! grep -Eq '^ +BULLSHIP_AUTH: viewer' .amp/box.yaml; then
+            echo "::error::The demo is public, but .amp/box.yaml doesn't set BULLSHIP_AUTH: viewer"
+            exit 1
+          fi
+
+      # --branch takes the tag: without it, the CLI builds the branch tip (main), not this checkout.
+      # Privacy and domain come from the saved target in .amp/box-deploy.json, so no flags for them.
+      # It fails when the new release doesn't start; the Box then rolls back to the previous one.
+      - run: amp boxes deploy --branch "$GITHUB_REF_NAME"
+        env:
+          AMP_API_KEY: ${{ secrets.AMP_API_KEY }}
+
+      - name: Check the Box runs this tag and answers at demo.bullship.app
+        env:
+          AMP_API_KEY: ${{ secrets.AMP_API_KEY }}
+        run: |
+          app=$(amp boxes deployments "$BOX" | jq -c --arg app "$APP" '.[] | select(.name == $app)')
+          sha=$(jq -r .deployedCommitSHA <<<"$app")
+          if [ "$(jq -r .status <<<"$app")" != ready ] || [ "$sha" != "$(git rev-parse HEAD)" ]; then
+            echo "::error::The Box runs $sha, not $GITHUB_REF_NAME ($(git rev-parse HEAD)): the release didn't start and the Box rolled back"
+            jq . <<<"$app"
+            exit 1
+          fi
+          # Bullship answers 421 for a host that isn't BULLSHIP_URL's or in BULLSHIP_ALLOWED_HOSTS.
+          port=$(jq -r .port <<<"$app")
+          code=$(amp boxes exec "$BOX" "curl -s -o /dev/null -w '%{http_code}' -H 'Host: $DEMO_HOST' http://127.0.0.1:$port/api/health")
+          if [ "$code" != 200 ]; then
+            echo "::error::Bullship on the Box answers $code for Host $DEMO_HOST"
+            exit 1
+          fi
+          # From outside: the app itself when public, Amp's sign-in in front of it when private.
+          read -r code redirect < <(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}\n' "https://$DEMO_HOST/api/health")
+          if [ "$(jq -r .private <<<"$app")" = true ]; then want="30[23] https://ampcode.com/*"; else want="200 "; fi
+          # shellcheck disable=SC2053 # $want is a pattern
+          if [[ "$code $redirect" != $want ]]; then
+            echo "::error::https://$DEMO_HOST/api/health answers $code $redirect"
+            exit 1
+          fi

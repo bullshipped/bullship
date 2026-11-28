@@ -1,0 +1,32 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.bullshipped/bullship",
+  "title": "Bullship",
+  "description": "BullMQ queues, jobs and grouped errors from your self-hosted Bullship; retry and pause by role",
+  "websiteUrl": "https://bullship.app/docs/mcp/",
+  "repository": {
+    "url": "https://github.com/bullshipped/bullship",
+    "source": "github"
+  },
+  "version": "0.1.1",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://{bullship_host}/api/mcp",
+      "variables": {
+        "bullship_host": {
+          "description": "The host name your Bullship answers at over HTTPS, such as bullship.example.com",
+          "isRequired": true
+        }
+      },
+      "headers": [
+        {
+          "name": "Authorization",
+          "description": "Bearer and an API token from Settings › API tokens: Bearer bsk_…",
+          "isRequired": true,
+          "isSecret": true
+        }
+      ]
+    }
+  ]
+}

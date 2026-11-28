@@ -17,3 +17,8 @@ credentials; the image is published by GitHub Actions.
    in `apps/server/package.json`. On the first release, set the package to public in the
    organization's Packages settings: a new GHCR package starts private, whatever the repository's
    visibility.
+7. MCP Registry: set `version` in `server.json` to the new version, then
+   `mcp-publisher login github` (as a member of bullshipped) and `mcp-publisher publish`. The
+   entry is `io.github.bullshipped/bullship`, which the `mcpName` in `apps/server/package.json`
+   also names, so `server.json` may list the npm package under `packages` once a version with
+   that field is published.

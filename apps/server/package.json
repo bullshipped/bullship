@@ -1,10 +1,25 @@
 {
   "name": "bullship",
   "version": "0.1.1",
-  "description": "A memory-bounded dashboard for BullMQ",
+  "description": "Self-hosted BullMQ dashboard with an MCP server for AI agents: queues, jobs, grouped errors, alerts and roles, in flat memory",
+  "keywords": [
+    "bullmq",
+    "bull",
+    "bull-board",
+    "dashboard",
+    "queue",
+    "job-queue",
+    "redis",
+    "valkey",
+    "monitoring",
+    "mcp",
+    "mcp-server",
+    "self-hosted"
+  ],
+  "mcpName": "io.github.bullshipped/bullship",
   "type": "module",
   "license": "Apache-2.0",
-  "homepage": "https://github.com/bullshipped/bullship#readme",
+  "homepage": "https://bullship.app",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/bullshipped/bullship.git",

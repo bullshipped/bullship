@@ -22,6 +22,7 @@ Visitors see every queue, job and error, and the sidebar says **Read only**. The
 - Connections can't be added, changed or tested, as with `BULLSHIP_CONNECTIONS_EDITABLE=false`.
 - There are no API tokens; the API and MCP answer without one, with viewer access.
 - `/api/metrics` is open until you set `BULLSHIP_METRICS_TOKEN`.
+- `/api/health` answers only `{"ok":true}`, so visitors don't see the server's memory or caches.
 
 :::caution[Visitors see your job data]
 Payloads, logs and stack traces are shown apart from the fields [Redaction](/docs/redaction/)

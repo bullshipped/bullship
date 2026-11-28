@@ -158,6 +158,8 @@ export function JobsTab(props: {
 
   // The snapshot the table shows, and what the polls report about it.
   const [rows, setRows] = useState<JobSummary[] | null>(null)
+  // The tab those rows are from: until the new tab's rows land, the old ones keep their columns.
+  const [rowsTab, setRowsTab] = useState(tab)
   const [total, setTotal] = useState(0)
   const [scanned, setScanned] = useState<number>()
   const [sortNote, setSortNote] = useState<string>()
@@ -233,6 +235,7 @@ export function JobsTab(props: {
     if (loaded.current !== view) {
       loaded.current = view
       setRows(res.jobs)
+      setRowsTab(tab)
       setTotal(res.total)
       setScanned(res.scanned)
       setSortNote(res.sortNote)
@@ -352,9 +355,10 @@ export function JobsTab(props: {
   }, [auto, fresh, held, pillTab])
 
   const jobs = rows ?? []
-  const showState = tab === 'all'
-  const showStarted = tab !== 'waiting' && tab !== 'delayed'
-  const showError = tab === 'all' || tab === 'failed'
+  const colTab = rows ? rowsTab : tab
+  const showState = colTab === 'all'
+  const showStarted = colTab !== 'waiting' && colTab !== 'delayed'
+  const showError = colTab === 'all' || colTab === 'failed'
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

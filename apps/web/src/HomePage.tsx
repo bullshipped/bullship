@@ -545,8 +545,9 @@ function AttentionRow({ conn, summary }: { conn: string; summary: QueueSummary }
         </span>
         <span className="att-text">
           <span>{v?.headline ?? <Skeleton width={180} />}</span>
+          {/* Two lines from the start, so the row doesn't grow when the queue's detail lands. */}
           <span className="att-why" role={note ? 'status' : undefined}>
-            {note ?? v?.why}
+            {note ?? v?.why ?? <Skeleton width={260} />}
           </span>
         </span>
       </a>

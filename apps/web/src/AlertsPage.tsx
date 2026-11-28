@@ -1067,7 +1067,7 @@ function RuleDrawer({
                       onChange={(e) => setQueue(e.target.value)}
                       aria-label="Queue"
                     >
-                      {!names && <option value={queue}>{queue || 'Loading…'}</option>}
+                      {!names && <option value={queue}>{queue}</option>}
                       {names?.names.map((n) => (
                         <option key={n} value={n}>
                           {n}
@@ -1091,7 +1091,8 @@ function RuleDrawer({
                 )}
               </div>
             )}
-            {!scopeOk && (
+            {/* One queue is missing only when there are none: while the names load, the first is picked when they land. */}
+            {!scopeOk && (scopeKind !== 'queue' || names?.names.length === 0) && (
               <p className="ed-hint">{scopeKind === 'match' ? 'Enter a pattern, such as ingest.*' : 'Pick a queue.'}</p>
             )}
           </section>
@@ -1171,7 +1172,7 @@ function RuleDrawer({
               </div>
               <div className="ed-verdict">
                 {!preview ? (
-                  <span className="muted">Reading the last 24 hours…</span>
+                  <Skeleton width={260} />
                 ) : preview.history === 'none' ? (
                   <span className="muted">
                     No readings yet. Bullship records this every 30 s once a rule watches it, so the chart fills in from

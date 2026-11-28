@@ -1,7 +1,8 @@
 # Builds the Docker image for amd64 and arm64 and pushes it to ghcr.io/<owner>/<repo> when a
 # version tag (v0.1.0) is pushed. The tag must match the version in apps/server/package.json.
 # Tags: 0.1.0, 0.1, and latest for releases without a prerelease suffix. CI (ci.yml) runs first,
-# so a tag whose checks fail publishes nothing. The demo job then deploys the tag to the live demo.
+# so a tag whose checks fail publishes nothing. The npm job then publishes the package to npm and
+# the demo job deploys the tag to the live demo, each after a `release` reviewer approves it.
 name: Release image
 
 on:
@@ -56,6 +57,68 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  # Publishes the `bullship` package to npm with trusted publishing: npm trades this job's GitHub
+  # OIDC token for a one-time publish token, so no npm token exists anywhere, and attaches a
+  # provenance attestation that ties the package to this run. Like the demo job it waits for a
+  # reviewer of the `release` environment. npmjs.com must trust this workflow file and environment
+  # once (RELEASING.md step 5). A version that is already on npm, such as on a rerun, is skipped.
+  npm:
+    name: Publish to npm
+    needs: ci
+    # Forks have the workflow but npm trusts only this repository.
+    if: github.repository == 'bullshipped/bullship'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment:
+      name: release
+      url: https://www.npmjs.com/package/bullship
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the tag matches the package version
+        run: |
+          version=$(node -p "require('./apps/server/package.json').version")
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match apps/server/package.json version $version"
+            exit 1
+          fi
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      # No dependency cache in a job that publishes: the package is built from a clean install.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+          registry-url: https://registry.npmjs.org
+
+      - name: Check npm can use trusted publishing (11.5.1 or later)
+        run: |
+          node -e '
+            const [a, b, c] = process.argv[1].split(".").map(Number)
+            if (a * 1e6 + b * 1e3 + c < 11005001) {
+              console.log(`::error::npm ${process.argv[1]} is too old for trusted publishing; it needs 11.5.1 or later`)
+              process.exit(1)
+            }' "$(npm -v)"
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+
+      - name: Publish
+        working-directory: apps/server
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if npm view "bullship@$version" version >/dev/null 2>&1; then
+            echo "::notice::bullship@$version is already on npm; nothing to publish"
+            exit 0
+          fi
+          # A prerelease (0.2.0-rc.1) goes under `next`, so `npm install bullship` keeps the release.
+          case "$version" in *-*) tag=next ;; *) tag=latest ;; esac
+          npm publish --access public --tag "$tag"
 
   # Deploys the tagged commit to https://demo.bullship.app, the app `bullship` on the Amp Box
   # muros/bullship-demo (.amp/box.yaml, .amp/box-deploy.json), once CI passes. AMP_API_KEY is a

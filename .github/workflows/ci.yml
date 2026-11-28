@@ -75,5 +75,5 @@ jobs:
         run: docker compose down -v
 
   # Release: release-image.yml calls this workflow on `v*` tags and pushes the image to GHCR
-  # (RELEASING.md step 6) once it passes. npm publishing (step 5, `npm publish --provenance` with
-  # `id-token: write`) is not set up yet.
+  # (RELEASING.md step 6) once it passes, and publishes the npm package with trusted publishing
+  # (step 5).

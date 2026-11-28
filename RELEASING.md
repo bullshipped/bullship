@@ -1,8 +1,8 @@
 # Releasing Bullship
 
 A release is a version in `apps/server/package.json`, a CHANGELOG entry, a git tag, the
-`bullship` package on npm and an image on GHCR. Publishing to npm needs the maintainers' npm
-credentials; the image is published by GitHub Actions.
+`bullship` package on npm and an image on GHCR. Pushing the tag publishes both from GitHub
+Actions; npm and the demo wait for a reviewer of the `release` environment.
 
 1. Move the CHANGELOG's **Unreleased** entries under the new version, and set `version` in
    `apps/server/package.json`.
@@ -10,7 +10,21 @@ credentials; the image is published by GitHub Actions.
 3. `pnpm build`, then check the package as people get it:
    `cd apps/server && npm pack && npm install -g ./bullship-<version>.tgz && REDIS_URL=… bullship`.
 4. Commit, tag `v<version>`, push the commit and the tag.
-5. npm: `cd apps/server && npm publish --provenance --access public`.
+5. npm: pushing the tag runs the `npm` job in `.github/workflows/release-image.yml` once CI
+   passes. Approve it under the run's **Review deployments** (`release` environment). It builds
+   from a clean install and runs `npm publish` with trusted publishing: no npm token, and npm adds
+   a provenance attestation. A prerelease version goes under the `next` dist-tag; a version
+   already on npm is skipped. It stops when the tag doesn't match `apps/server/package.json`.
+   Tags up to v0.1.2 predate the job; publish those by hand from the tag
+   (`pnpm build`, then `cd apps/server && npm publish --access public`).
+
+   One-time setup, by an owner of the npm package: npmjs.com → **bullship** → **Settings** →
+   **Trusted Publisher** → **GitHub Actions**, with organization `bullshipped`, repository
+   `bullship`, workflow filename `release-image.yml`, environment `release`, and **npm publish**
+   allowed. npm doesn't check these fields when they're saved; a mismatch shows only as an
+   `ENEEDAUTH` error in the job. Then, under **Publishing access**, choose **Require two-factor
+   authentication and disallow tokens**: publishing from a laptop still works with 2FA, and no
+   token can publish.
 6. Image: pushing the tag runs `.github/workflows/release-image.yml`, which builds for amd64
    and arm64 and pushes `ghcr.io/bullshipped/bullship:<version>`, `:<major>.<minor>` and, for a
    release without a prerelease suffix, `:latest`. It stops when the tag doesn't match the version

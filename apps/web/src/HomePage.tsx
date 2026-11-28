@@ -457,7 +457,20 @@ const ATTENTION_ROWS = 10
  */
 function AttentionBar({ conn, data }: { conn: string; data?: QueueListResponse }) {
   const [open, setOpen] = useState(() => localStorage.getItem(ATTENTION_KEY) === '1')
-  if (!data || data.total === 0) return null
+  if (!data) return null
+  // With nothing to show the bar stays, as one quiet line, so the page doesn't jump each time
+  // the first queue starts or the last one stops needing attention.
+  if (data.total === 0)
+    return (
+      <section className="att-bar calm" aria-label="Queues that need attention">
+        <div className="att-toggle">
+          <span className="att-count">
+            <Dot tone="success" />
+            No queues need attention
+          </span>
+        </div>
+      </section>
+    )
   const worst = data.queues.some((q) => verdictOf(q).tone === 'danger')
   const n = data.total
   const toggle = () => {

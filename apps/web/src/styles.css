@@ -249,8 +249,9 @@ a.qrow { color: var(--fg); text-decoration: none; }
 .page.home { max-width: 1920px; gap: 20px; }
 .filter-label { font-weight: 500; margin-right: var(--space-2); }
 .att-bar { border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--panel); overflow: hidden; }
-button.att-toggle { display: flex; align-items: center; justify-content: flex-start; gap: 12px; width: 100%; height: 40px; padding: 0 12px 0 14px; border-radius: 0; background: transparent; box-shadow: none; font-weight: 400; }
+.att-toggle { display: flex; align-items: center; justify-content: flex-start; gap: 12px; width: 100%; height: 40px; padding: 0 12px 0 14px; border-radius: 0; background: transparent; box-shadow: none; font-weight: 400; }
 button.att-toggle:hover:not(:disabled) { background: var(--hover); }
+.att-bar.calm .att-count { font-weight: 400; color: var(--muted); }
 .att-count { display: flex; align-items: center; gap: 8px; font-weight: 500; white-space: nowrap; }
 .att-names { color: var(--muted); font-size: var(--text-sm); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 0; flex: 1; text-align: left; }
 .att-chev { display: flex; align-items: center; gap: 4px; color: var(--muted); font-size: var(--text-sm); }

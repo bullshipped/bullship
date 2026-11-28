@@ -127,6 +127,17 @@ test('the Metrics page puts the queue that got slower first, ignores changes on 
   assert.equal(page.completed, 63)
 })
 
+test('full rereads of queues named in sequence spread over the 5 minutes instead of coming in one burst', () => {
+  const minute = 60_000
+  const perMinute = [0, 0, 0, 0, 0]
+  for (let q = 0; q < 300; q++) {
+    const name = `queue-${String(q).padStart(4, '0')}`
+    perMinute[perMinute.findIndex((_, m) => refreshDue(name, m * minute - 1, (m + 1) * minute - 1))]!++
+  }
+  // An even spread is 60 a minute; the old hash put all 300 in the same 30 s.
+  for (const n of perMinute) assert.ok(n >= 35 && n <= 85, `per-minute rereads ${perMinute.join(', ')}`)
+})
+
 test('a quiet queue is read again only after an event, keeps its backlog meanwhile, and is reread in full every 5 minutes', async () => {
   const minute = 60_000
   const own = `${prefix}q`

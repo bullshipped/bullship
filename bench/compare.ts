@@ -41,9 +41,13 @@ if (BULL_BOARD_BIN && !existsSync(BULL_BOARD_BIN)) {
 if (!BULL_BOARD_BIN) console.log('BULL_BOARD_DIR is not set; skipping Bull Board.')
 const REDIS_PORT = Number(process.env.BENCH_REDIS_PORT) || 6390
 const REDIS_URL = `redis://127.0.0.1:${REDIS_PORT}`
-/** Nobody looking: the server's first readings are left out, then commands are counted this long. */
+/**
+ * Nobody looking: the server's first readings are left out, then commands are counted this long and
+ * reported per minute. Five minutes, because Bullship rereads each quiet queue in full once every
+ * 5 minutes: a shorter window catches some queues' turns and misses others'.
+ */
 const IDLE_WARM_MS = Number(process.env.BENCH_IDLE_WARM_S ?? 35) * 1000
-const IDLE_MS = Number(process.env.BENCH_IDLE_S ?? 60) * 1000
+const IDLE_MS = Number(process.env.BENCH_IDLE_S ?? 300) * 1000
 const RUNS = Number(process.env.BENCH_RUNS) || 3
 const BIG = 'big-queue'
 

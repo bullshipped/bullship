@@ -152,9 +152,13 @@ export const REFRESH_MS = 5 * 60_000
 
 /** True when a full read of `name` last done at `last` is due again at `now`. */
 export function refreshDue(name: string, last: number, now: number): boolean {
-  let h = 0
-  for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) | 0
-  const phase = Math.abs(h) % REFRESH_MS
+  // FNV-1a with Murmur3's finalizer, so names that differ only at the end, such as queue-0001 and
+  // queue-0002, still get phases spread over the whole period instead of bunched into one burst.
+  let h = 0x811c9dc5
+  for (let i = 0; i < name.length; i++) h = Math.imul(h ^ name.charCodeAt(i), 0x01000193)
+  h = Math.imul(h ^ (h >>> 16), 0x85ebca6b)
+  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35)
+  const phase = ((h ^ (h >>> 16)) >>> 0) % REFRESH_MS
   return Math.floor((now + phase) / REFRESH_MS) !== Math.floor((last + phase) / REFRESH_MS)
 }
 

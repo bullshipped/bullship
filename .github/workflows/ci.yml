@@ -1,0 +1,79 @@
+# CI for every push to main and every pull request: the same `pnpm check` that threads run before
+# pushing, then the three ways people install Bullship: the npm package, the Docker image, and
+# `docker compose up`. Nothing here publishes or needs secrets.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    name: Check and package (Node ${{ matrix.node }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # 24 is the oldest Node that `engines` allows; 26 is what the Docker image runs.
+        node: [24, 26]
+    services:
+      redis:
+        image: redis:8-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 2s --health-retries 15
+    env:
+      REDIS_URL: redis://localhost:6379
+    steps:
+      - uses: actions/checkout@v4
+      # Installs the pnpm version in package.json's packageManager.
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check
+      - run: pnpm build
+      # RELEASING.md step 3: install the packed tarball as people get it from npm and start it.
+      - name: Smoke-test the npm package
+        run: |
+          cd apps/server && npm pack --pack-destination "$RUNNER_TEMP"
+          npm install -g "$RUNNER_TEMP"/bullship-*.tgz
+          BULLSHIP_DATA_DIR="$RUNNER_TEMP/data" bullship > "$RUNNER_TEMP/bullship.log" 2>&1 &
+          curl -fsS --retry 30 --retry-delay 1 --retry-all-errors http://localhost:3200/api/health
+      - name: Server log
+        if: failure()
+        run: cat "$RUNNER_TEMP/bullship.log" || true
+
+  docker:
+    name: Docker image and Compose
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      # Builds the image from the Dockerfile and starts it with Redis as compose.yaml describes,
+      # then waits for the image's HEALTHCHECK to pass.
+      - run: docker compose up -d --build --wait --wait-timeout 120
+      - run: curl -fsS http://localhost:3200/api/health
+      - name: Compose logs
+        if: failure()
+        run: docker compose logs
+      - if: always()
+        run: docker compose down -v
+
+  # Release: not set up yet. Publishing needs the maintainers' npm and GHCR credentials and a
+  # decision on where to publish. When that is made, add a workflow that runs on `v*` tags, needs
+  # `check` and `docker`, and does RELEASING.md steps 5 and 6: `npm publish --provenance` (with
+  # `id-token: write`) and a multi-arch `docker buildx build --push` to GHCR (with
+  # `packages: write`).

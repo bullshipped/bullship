@@ -16,5 +16,10 @@ and `outDir` in `astro.config.mjs`), and links between pages start with `/docs/`
 static files written into the landing page's `public/docs/`, so deploying the landing page ships
 the docs too; see `apps/landing/README.md`.
 
+For coding agents, the build also writes each page as Markdown at `/docs/<page>.md`, an index of
+them at `/docs/llms.txt` and all of them in `/docs/llms-full.txt` (`src/markdown.ts` and
+`src/pages/`). Starlight's components become plain Markdown there; a new component needs a line in
+`toMarkdown` to read well.
+
 Facts here come from the code, the README, CHANGELOG.md and SECURITY.md. When a setting, route or
 default changes, change its page too.

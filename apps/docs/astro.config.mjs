@@ -3,6 +3,7 @@
 // landing page's static files, so one `wrangler deploy` in apps/landing ships both.
 import starlight from '@astrojs/starlight'
 import { defineConfig } from 'astro/config'
+import { sidebar } from './sidebar.mjs'
 
 export default defineConfig({
   site: 'https://bullship.app',
@@ -40,28 +41,7 @@ export default defineConfig({
           frames: { frameBoxShadowCssValue: 'none' },
         },
       },
-      sidebar: [
-        {
-          label: 'Start',
-          items: ['index', 'quick-start', 'install'],
-        },
-        {
-          label: 'Configure',
-          items: ['configuration', 'connections', 'reverse-proxy', 'data-and-backups'],
-        },
-        {
-          label: 'People and access',
-          items: ['auth-and-roles', 'read-only-mode', 'api-tokens', 'mcp'],
-        },
-        {
-          label: 'Monitor',
-          items: ['alerts', 'webhooks', 'metrics-history', 'prometheus'],
-        },
-        {
-          label: 'Operate',
-          items: ['redaction', 'security', 'redis', 'upgrading'],
-        },
-      ],
+      sidebar,
     }),
   ],
 })

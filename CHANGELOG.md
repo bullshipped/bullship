@@ -4,6 +4,15 @@ Bullship's releases, newest first. Upgrading is described in the README under **
 
 ## Unreleased
 
+### Redaction
+- Settings › Redaction hides job fields from everyone, admins included: common secret names
+  (`password`, `token`, `apiKey`, `authorization`, `ssn` and more) out of the box, plus names
+  and paths an admin adds, such as `iban`, `data.customer.ssn` or `data.cards.*.number`. Hidden
+  values read "••• hidden" in job data, return values, logs, errors and stack traces, in the app,
+  the API and MCP alike.
+- "Data contains" search skips hidden fields, so guessing a secret finds nothing. Jobs with hidden
+  data can't be edited or duplicated in Bullship, because saving would write the dots into Redis.
+
 ### API tokens and MCP
 - API tokens, in Settings › API tokens: `Authorization: Bearer bsk_…` on any `/api` route. A
   token is a viewer or operator, never above its owner's current role, expires when you choose,

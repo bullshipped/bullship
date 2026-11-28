@@ -41,7 +41,7 @@ export interface Auth {
 /** Who may call each API route. Reads need a signed-in viewer; writes need an operator, and
  * connections, alert destinations, settings and users need an admin. A write route added later is covered too. */
 export function minimumRole(method: string, path: string): Role {
-  if (/^\/api\/(connections|destinations|alert-destinations|c\/[^/]+\/settings)(\/|$)/.test(path))
+  if (/^\/api\/(connections|destinations|alert-destinations|settings\/redaction|c\/[^/]+\/settings)(\/|$)/.test(path))
     return method === 'GET' ? 'viewer' : 'admin'
   // Everyone manages their own API tokens; the routes check whose a token is. MCP tool calls
   // go through the other routes as the caller, so each is checked there.

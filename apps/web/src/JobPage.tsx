@@ -10,7 +10,7 @@ import { api, formatBytes, formatCount, post, usePolled } from './api.ts'
 import { useDenied } from './auth.tsx'
 import { Frame, KV, NotFound, Pager, Skeleton, useConfirm } from './components.tsx'
 import { ChangeJobDialog, UNSTARTED } from './JobDialogs.tsx'
-import { go, homeHref, isTyping, jobHref, queueHref, withParams } from './router.ts'
+import { go, homeHref, isTyping, jobHref, queueHref, settingsHref, withParams } from './router.ts'
 import { wall } from './prefs.ts'
 
 const enc = encodeURIComponent
@@ -803,8 +803,10 @@ export function JobPage({
             : tab === 'data'
               ? pretty(job.data)
               : pretty(job.opts)
+  const hidden = job?.redacted && 'Some of this data is hidden by Settings › Redaction'
   const editDenied =
     denied ||
+    hidden ||
     (running && 'A worker is running this job') ||
     (job?.data.truncated && 'This data is too large to edit here')
 
@@ -896,8 +898,8 @@ export function JobPage({
                 {!running && (
                   <button
                     type="button"
-                    disabled={busy || !!denied}
-                    title={denied || 'Add a new job with the same name, data and options'}
+                    disabled={busy || !!denied || !!hidden}
+                    title={denied || hidden || 'Add a new job with the same name, data and options'}
                     onClick={() => void duplicate()}
                   >
                     <Copy size={14} aria-hidden="true" />
@@ -1007,6 +1009,12 @@ export function JobPage({
                         No logs. Workers write them with <code>job.log()</code>.
                       </p>
                     ))}
+                  {tab === 'data' && job.redacted && (
+                    <p className="ji-note">
+                      Some fields are hidden by <a href={settingsHref(conn, 'redaction')}>Settings › Redaction</a>, so
+                      this job can't be edited or duplicated here.
+                    </p>
+                  )}
                   {tab === 'data' && <DataView field={job.data} editBlocked={editDenied || false} onSave={saveData} />}
                   {tab === 'options' && <FieldKV field={job.opts} empty="BullMQ's defaults" />}
                 </div>

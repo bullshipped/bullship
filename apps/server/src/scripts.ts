@@ -157,16 +157,70 @@ return {oldest, #newest, sampledTs, last, tonumber(nextRun[2] or 0)}
 `
 
 /**
+ * Lua: what a payload search may look at. With redaction rules ({ k = {name = 1}, p = {{seg, ...}} },
+ * see luaRules in redaction.ts) the payload is decoded and every hidden value emptied before the
+ * search, so nobody can find a secret by guessing it. A payload with nothing hidden is searched
+ * as stored; one that is not JSON too, since BullMQ always stores JSON.
+ */
+const HIDE_LUA = `
+local function hnorm(s) return (string.gsub(string.lower(s), '[^a-z0-9]', '')) end
+local function hideWalk(t, path, hide)
+  local hid = false
+  for k, v in pairs(t) do
+    local seg = type(k) == 'number' and tostring(k - 1) or hnorm(tostring(k))
+    path[#path + 1] = seg
+    local hit = hide.k[seg] ~= nil
+    if not hit then
+      for _, r in ipairs(hide.p) do
+        if #r == #path then
+          local same = true
+          for i = 1, #r do
+            if r[i] ~= '*' and r[i] ~= path[i] then same = false break end
+          end
+          if same then hit = true break end
+        end
+      end
+    end
+    if hit then
+      t[k] = ''
+      hid = true
+    elseif type(v) == 'table' and #path < 64 and hideWalk(v, path, hide) then
+      hid = true
+    end
+    path[#path] = nil
+  end
+  return hid
+end
+local function searchable(data, hide)
+  if not hide or not data or data == '' then return data end
+  local ok, t = pcall(cjson.decode, data)
+  if not ok or type(t) ~= 'table' then return data end
+  if not hideWalk(t, {}, hide) then return data end
+  local encoded, s = pcall(cjson.encode, t)
+  if not encoded then return '' end
+  return (string.gsub(s, '\\\\/', '/'))
+end
+-- Only a payload that has the text as stored is decoded, so a search costs what it did before
+-- unless the payload might match.
+local function payloadHas(data, needle, hide)
+  if not data or not string.find(data, needle, 1, true) then return false end
+  return hide == nil or string.find(searchable(data, hide), needle, 1, true) ~= nil
+end
+`
+
+/**
  * Filters job ids by name and/or a plain-text match inside data, in Redis.
  * KEYS[1] queue key prefix, ARGV[1] name needle (lowercase, '' = any), ARGV[2] data needle
- * ('' = any), ARGV[3..] ids. Returns the matching ids.
+ * ('' = any), ARGV[3] redaction rules (JSON, '' for none; see HIDE_LUA), ARGV[4..] ids.
+ * Returns the matching ids.
  */
-export const FILTER_JOBS = `
+export const FILTER_JOBS = `${HIDE_LUA}
 local prefix = KEYS[1]
 local nameNeedle = ARGV[1]
 local dataNeedle = ARGV[2]
+local hide = ARGV[3] ~= '' and cjson.decode(ARGV[3]) or nil
 local out = {}
-for i = 3, #ARGV do
+for i = 4, #ARGV do
   local id = ARGV[i]
   local key = prefix .. id
   local ok = true
@@ -178,8 +232,7 @@ for i = 3, #ARGV do
       ok = false
     end
     if ok and dataNeedle ~= '' then
-      local data = redis.call('HGET', key, 'data')
-      ok = data and string.find(data, dataNeedle, 1, true) ~= nil
+      ok = payloadHas(redis.call('HGET', key, 'data'), dataNeedle, hide)
     end
   end
   if ok then out[#out + 1] = id end
@@ -276,10 +329,11 @@ end
 /**
  * Lua: the job filter. spec is decoded JSON (see JobFilter in queues.ts): q (lowercase, id or
  * name), names (exact), tf/from/to (a time field between two ms values), pmin/pmax, att
- * ('retried' or 'exhausted'), dmin (ms), err (error signature), data (text in the payload).
+ * ('retried' or 'exhausted'), dmin (ms), err (error signature), data (text in the payload, with
+ * hide: the redaction rules it skips).
  * Reads the job hash once with HMGET, and the payload only when asked to search it.
  */
-const MATCH_LUA = `${SIGNATURE_LUA}
+const MATCH_LUA = `${SIGNATURE_LUA}${HIDE_LUA}
 local function prepare(spec)
   spec.left = spec.maxBytes
   spec.maxBytes = nil
@@ -327,8 +381,7 @@ local function matches(jk, id, spec)
       end
       spec.left = spec.left - n
     end
-    local data = redis.call('HGET', jk, 'data')
-    if not data or not string.find(data, spec.data, 1, true) then return false end
+    if not payloadHas(redis.call('HGET', jk, 'data'), spec.data, spec.hide) then return false end
   end
   return true
 end

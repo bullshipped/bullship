@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { ChevronRight, Ellipsis, Search, SearchX } from 'lucide-react'
 import { createPortal } from 'react-dom'
-import type { HealthTone } from '@bullship/shared'
+import { REDACTED, type HealthTone } from '@bullship/shared'
 import { wall } from './prefs.ts'
 import { useRoute } from './router.ts'
 
@@ -455,7 +455,17 @@ export function KV({ value, empty }: { value: unknown; empty: string }) {
       {rows.map(([k, v]) => (
         <div key={k}>
           <span className="k">{k}</span>
-          <span className={typeof v === 'number' || typeof v === 'boolean' ? 'v jn' : 'v js'}>{JSON.stringify(v)}</span>
+          {v === REDACTED ? (
+            <span className="v">
+              <span className="redacted" title="Hidden by Settings › Redaction">
+                {REDACTED}
+              </span>
+            </span>
+          ) : (
+            <span className={typeof v === 'number' || typeof v === 'boolean' ? 'v jn' : 'v js'}>
+              {JSON.stringify(v)}
+            </span>
+          )}
         </div>
       ))}
     </div>

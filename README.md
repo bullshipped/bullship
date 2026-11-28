@@ -121,13 +121,14 @@ if you may want to go back. [CHANGELOG.md](CHANGELOG.md) says what each version 
 ### Backups
 
 Everything Bullship keeps is in the data directory: `auth.db` (accounts and sessions), `alerts.db`
-(alert rules, destinations, history), `audit.db` (activity), `connections.json` and `auth-secret`.
+(alert rules, destinations, history), `audit.db` (activity), `connections.json`, `redaction.json` and `auth-secret`.
 Your queues stay in Redis. The `.db` files run in SQLite's WAL mode, so copy them with SQLite's
 backup command while Bullship runs, or stop Bullship and copy the directory:
 
 ```sh
 for f in auth alerts audit; do sqlite3 /data/$f.db ".backup /backup/$f.db"; done
 cp /data/connections.json /data/auth-secret /backup/
+cp /data/redaction.json /backup/  # once an admin has saved Settings › Redaction
 ```
 
 Keep `BULLSHIP_SECRET_KEY` with the backup but not inside it: without it, encrypted connection
@@ -250,6 +251,23 @@ a volume: a container that loses it loses its accounts, and the next visitor cou
 admin account again (Bullship warns at start when `/data` isn't a volume). If Bullship sits behind a
 proxy that already signs people in, set `BULLSHIP_AUTH=false` to turn sign-in off; everyone is
 then an admin, so keep it on a private network.
+
+### Redaction
+
+Settings › Redaction lists job fields nobody sees in Bullship, admins included. Common secret
+names (`password`, `token`, `apiKey`, `authorization`, `cookie`, `ssn` and others) are hidden out
+of the box; an admin can turn them off and add their own. A name without dots, such as `iban`,
+hides that key at any depth, ignoring case and punctuation (`api_key` hides `apiKey` too). A
+dotted path hides one place: `data.customer.ssn`, `returnvalue.receipt`, or `data.cards.*.number`,
+where `*` is any one key or list item.
+
+The server replaces hidden values with "••• hidden" before anything leaves it: job data, return
+values and progress, and in logs, errors and stack traces the value after a hidden name (such as
+`password=…` or `Authorization: Bearer …`). The app, the API and MCP all get the same hidden
+copy. "Data contains" search runs on the payload with hidden values emptied, so guessing a secret
+finds nothing. Jobs whose data has hidden fields can't be edited or duplicated in Bullship. Error
+group fingerprints and queue names are not redacted. The list is saved in `redaction.json` in the
+data directory.
 
 ### API tokens and MCP
 

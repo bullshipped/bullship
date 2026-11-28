@@ -74,6 +74,7 @@ import {
   STALLED_EVENTS,
   WORKER_ACTIVITY,
 } from './scripts.ts'
+import { luaRules, redactField, redactText, redactValue, RedactionStore } from './redaction.ts'
 
 /** Hard limits that keep every request's memory bounded regardless of Redis size. */
 export const LIMITS = {
@@ -135,7 +136,7 @@ const NEWEST_FIRST = new Set<JobState>(['completed', 'failed'])
 type ScriptClient = Redis & {
   bsSummaries(prefix: string, maxReason: number, ...ids: string[]): Promise<unknown[]>
   bsDetail(jobKey: string, logsKey: string, max: number): Promise<unknown[]>
-  bsFilter(prefix: string, name: string, data: string, ...ids: string[]): Promise<string[]>
+  bsFilter(prefix: string, name: string, data: string, hide: string, ...ids: string[]): Promise<string[]>
   bsErrors(failedKey: string, prefix: string, sample: number, since?: number): Promise<unknown[]>
   bsBacklog(prefix: string, sample: number): Promise<number[]>
   bsSort(prefix: string, ...args: Array<string | number>): Promise<string[] | number[]>
@@ -225,8 +226,23 @@ export class QueueService {
   /** Queues in a failure spike on their last read, by connection and name; see healthOf. */
   private readonly spiking = new Set<string>()
 
-  constructor(pool: RedisPool) {
+  /** Settings › Redaction, applied to every job this service reads. */
+  readonly redaction: RedactionStore
+
+  constructor(pool: RedisPool, redaction = new RedactionStore()) {
     this.pool = pool
+    this.redaction = redaction
+  }
+
+  /** True when Settings › Redaction hides part of this job data, so saving the browser's copy would write the dots back. */
+  hidesData(data: unknown): boolean {
+    const rules = this.redaction.rules()
+    return redactValue(data, rules.keys, rules.data).hidden
+  }
+
+  /** The payload search's rules for the Lua filters; undefined when nothing in job data is hidden. */
+  private hideSpec(): ReturnType<typeof luaRules> {
+    return luaRules(this.redaction.rules())
   }
 
   /**
@@ -736,6 +752,7 @@ export class QueueService {
     // A group is new when it first failed in the last 24 h and the read reached further back than that.
     const reachedDayAgo = Number(sampled) < LIMITS.errorTabSample || Number(oldest) < now - 86_400_000
     const expired: string[] = []
+    const rules = this.redaction.rules()
     const groups: ErrorTabGroup[] = []
     for (const g of raw) {
       if (!g.count) continue
@@ -762,7 +779,7 @@ export class QueueService {
         },
         buckets: arr<number>(g.buckets),
         names: arr<[string, number]>(g.names).map(([name, count]) => ({ name, count })),
-        messages: arr<[string, number]>(g.msgs).map(([text, count]) => ({ text, count })),
+        messages: arr<[string, number]>(g.msgs).map(([text, count]) => ({ text: redactText(text, rules).text, count })),
         distinct: g.distinct,
         day: g.day,
         status: !entry || back ? 'open' : entry.state,
@@ -1016,6 +1033,7 @@ export class QueueService {
   ): Promise<JobSummary[]> {
     if (ids.length === 0) return []
     const rows = (await scripts(redis).bsSummaries(base, LIMITS.maxReasonChars, ...ids)) as string[][]
+    const rules = this.redaction.rules()
     const jobs: JobSummary[] = []
     for (const row of rows) {
       if (row.length < 12) continue // job hash removed between the range read and this call
@@ -1044,8 +1062,8 @@ export class QueueService {
         maxAttempts: attempts ? Number(attempts) : undefined,
         delay: Number(delay),
         priority: Number(priority),
-        progress: progress || undefined,
-        failedReason: reason || undefined,
+        progress: progress ? redactText(progress, rules).text : undefined,
+        failedReason: reason ? redactText(reason, rules).text : undefined,
         dataBytes: Number(dataBytes),
       })
     }
@@ -1118,6 +1136,8 @@ export class QueueService {
     const size = clamp(pageSize, 1, LIMITS.maxPageSize)
     const name = (query.name ?? '').toLowerCase()
     const data = query.data ?? ''
+    const rules = data ? this.hideSpec() : undefined
+    const hide = rules ? JSON.stringify(rules) : ''
     const totals = await this.stateTotals(redis, base, states)
     const total = totals.reduce((a, b) => a + b, 0)
     const matches: Array<{ id: string; state: JobState }> = []
@@ -1131,7 +1151,7 @@ export class QueueService {
       const local = offset - acc
       const n = Math.min(LIMITS.searchChunk, totals[si] - local)
       const { ids } = await this.rangeIds(redis, base, states[si], local, local + n - 1)
-      const found = ids.length ? await scripts(redis).bsFilter(base, name, data, ...ids) : []
+      const found = ids.length ? await scripts(redis).bsFilter(base, name, data, hide, ...ids) : []
       let consumed = n
       for (const id of found) {
         matches.push({ id, state: states[si] })
@@ -1206,7 +1226,7 @@ export class QueueService {
     const from = Math.max(0, Math.floor(opts.start) || 0)
     const filter = opts.filter ?? {}
     const filtering = Object.keys(filter).length > 0
-    const spec = filterSpec(filter)
+    const spec = filterSpec(filter, this.hideSpec())
     const fresh = opts.since ? this.freshCount(connectionId, redis, base, opts.tab, opts.since, spec) : undefined
     // Awaited only after the page reads; if one of those throws first (Redis dropped), this one's
     // rejection must not go unhandled and take the server down.
@@ -1321,7 +1341,7 @@ export class QueueService {
       LIMITS.maxBulk,
       LIMITS.maxSortJobs,
       LIMITS.filterScan,
-      filterSpec(filter),
+      filterSpec(filter, this.hideSpec()),
     ]
     for (const state of JOB_TABS[tab]) args.push(state, STATE_KEY[state], LIST_STATES.has(state) ? 'l' : 'z')
     const row = await this.heavy(
@@ -1367,9 +1387,16 @@ export class QueueService {
     const [name, timestamp, processedOn, finishedOn, atm, , delay, priority, progress, parentKey, processedBy] = row
       .slice(9, 20)
       .map(String)
+    const rules = this.redaction.rules()
+    // Errors and traces are free text: the value after a hidden name is replaced.
+    const scrub = (f: TextField): TextField => {
+      const { text, hidden } = redactText(f.value, rules)
+      return hidden ? { ...f, value: text } : f
+    }
     const traces: TextField[] = []
-    for (let i = 22; i < row.length; i += 2) traces.push(field(row[i], row[i + 1]))
+    for (let i = 22; i < row.length; i += 2) traces.push(scrub(field(row[i], row[i + 1])))
     const opts = at(1)
+    const reasonField = optional(3)
     let maxAttempts: number | undefined
     let backoff: string | undefined
     let kept: JobDetail['kept']
@@ -1385,7 +1412,7 @@ export class QueueService {
       state,
       Number(atm) || 0,
       traces,
-      optional(3),
+      reasonField && scrub(reasonField),
       Number(processedOn) || undefined,
       Number(finishedOn) || undefined
     )
@@ -1401,6 +1428,8 @@ export class QueueService {
     }
     // The delayed set's score is the run time times 0x1000; changeDelay moves it without touching timestamp.
     const score = state === 'delayed' ? await redis.zscore(`${base}delayed`, id) : null
+    const data = redactField(at(0), rules)
+    const returnvalue = optional(2)
     const parentParts = parentKey ? parentKey.split(':') : []
     const parentId = parentParts.pop()
     const parentQueue = parentParts.pop()
@@ -1417,14 +1446,15 @@ export class QueueService {
       delay: Number(delay) || 0,
       runsAt: score ? Math.floor(Number(score) / 0x1000) : undefined,
       priority: Number(priority) || 0,
-      progress: progress || undefined,
-      data: at(0),
+      progress: progress ? redactField(field(progress, Buffer.byteLength(progress)), rules, []).field.value : undefined,
+      data: data.field,
       opts,
-      returnvalue: optional(2),
+      returnvalue: returnvalue && redactField(returnvalue, rules, rules.returnvalue).field,
       attempts,
       parent: parentId && parentQueue ? { queue: parentQueue, id: parentId } : undefined,
       logCount: Number(row[20]),
       worker: processedBy || undefined,
+      redacted: data.hidden || undefined,
       kept,
     }
   }
@@ -1441,7 +1471,15 @@ export class QueueService {
     const count = clamp(size, 1, LIMITS.maxLogPage)
     const from = Math.max(0, start)
     const [logs, total] = await Promise.all([redis.lrange(key, from, from + count - 1), redis.llen(key)])
-    return { logs: logs.map((line) => (line.length > 4096 ? `${line.slice(0, 4096)}…` : line)), total, start: from }
+    const rules = this.redaction.rules()
+    return {
+      logs: logs.map((raw) => {
+        const line = redactText(raw, rules).text
+        return line.length > 4096 ? `${line.slice(0, 4096)}…` : line
+      }),
+      total,
+      start: from,
+    }
   }
 
   /**
@@ -1489,6 +1527,7 @@ export class QueueService {
         return fallback
       }
     }
+    const rules = this.redaction.rules()
     const schedulers = rows.map(([, value], i): SchedulerRow => {
       const [name, pattern, every, tz, ic, limit, startDate, endDate, offset, data, opts] =
         (value as Array<string | null>) ?? []
@@ -1505,7 +1544,7 @@ export class QueueService {
         limit: num(limit),
         startDate: num(startDate),
         endDate: num(endDate),
-        data: json(data, {}),
+        data: redactValue(json(data, {}), rules.keys, rules.data).value,
         opts: (json(opts, {}) ?? {}) as Record<string, unknown>,
       }
       const { times, count } = upcomingRuns(row, now, now + 86_400_000, LIMITS.schedulerUpcoming)
@@ -1792,6 +1831,7 @@ export class QueueService {
     ) as { nodes: Array<Record<string, unknown>> | Record<string, never>; truncated: boolean }
     const list = Array.isArray(raw.nodes) ? raw.nodes : []
     const num = (v: unknown) => (typeof v === 'number' && v > 0 ? v : undefined)
+    const rules = this.redaction.rules()
     const nodes: FlowNode[] = list.map((n) => {
       const flags = typeof n.fl === 'string' ? n.fl : ''
       const groups = Array.isArray(n.g)
@@ -1816,7 +1856,7 @@ export class QueueService {
         attemptsMade: Number(n.a) || 0,
         maxAttempts: num(n.at),
         delay: Number(n.dl) || 0,
-        reason: typeof n.r === 'string' ? n.r : undefined,
+        reason: typeof n.r === 'string' ? redactText(n.r, rules).text : undefined,
         depth: Number(n.d),
         parent: Number(n.pi) - 1,
         failParent: flags.includes('fpof'),
@@ -2192,7 +2232,7 @@ export function summarizeFlow(nodes: FlowNode[]): FlowSummary {
   }
 }
 
-/** The filter as the Lua scripts take it; a payload search carries its byte budget. */
-function filterSpec(filter: JobFilter): string {
-  return JSON.stringify(filter.data ? { ...filter, maxBytes: LIMITS.filterBytes } : filter)
+/** The filter as the Lua scripts take it; a payload search carries its byte budget and the fields it skips. */
+function filterSpec(filter: JobFilter, hide: ReturnType<typeof luaRules>): string {
+  return JSON.stringify(filter.data ? { ...filter, maxBytes: LIMITS.filterBytes, ...(hide && { hide }) } : filter)
 }

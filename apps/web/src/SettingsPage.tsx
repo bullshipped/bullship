@@ -1,8 +1,9 @@
 // Settings, in sections: General (this server and your display preferences), Members (admins),
-// Alert destinations, Queue grouping for the current connection, and Your account. Each section is
+// Redaction, Alert destinations, Queue grouping for the current connection, and Your account. Each section is
 // a card of rows: the label and help on the left, the control on the right.
 import {
   Bell,
+  EyeOff,
   Check,
   History,
   KeyRound,
@@ -31,6 +32,7 @@ import { api, formatAgo, formatCount, usePolled } from './api.ts'
 import { browserOf, ChangePasswordDialog, reloadMe, useDenied, useMe, useSessions } from './auth.tsx'
 import { UsersSection } from './UsersSection.tsx'
 import { ActivitySection } from './ActivitySection.tsx'
+import { RedactionSection } from './RedactionSection.tsx'
 import { TokensSection } from './TokensSection.tsx'
 import { DEST_ICON } from './AlertsPage.tsx'
 import { DestinationDialog } from './DestinationDialog.tsx'
@@ -79,6 +81,7 @@ export function SettingsPage({
                 { id: 'activity', label: 'Activity', icon: <History size={15} aria-hidden="true" /> },
               ]
             : []),
+          { id: 'redaction', label: 'Redaction', icon: <EyeOff size={15} aria-hidden="true" /> },
           {
             id: 'destinations',
             label: 'Alert destinations',
@@ -144,6 +147,8 @@ export function SettingsPage({
               <UsersSection />
             ) : current === 'activity' ? (
               <ActivitySection />
+            ) : current === 'redaction' ? (
+              <RedactionSection />
             ) : current === 'destinations' ? (
               <DestinationsSection />
             ) : current === 'grouping' ? (

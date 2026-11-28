@@ -22,8 +22,18 @@ import type {
   NewDestination,
   ApiTokensResponse,
   NewApiToken,
+  RedactionResponse,
 } from '@bullship/shared'
-import { atLeast, ERROR_WINDOWS, JOB_SORTS, JOB_STATES, JOB_TABS, QUEUE_FILTERS, QUEUE_SORTS } from '@bullship/shared'
+import {
+  atLeast,
+  DEFAULT_REDACTED_FIELDS,
+  ERROR_WINDOWS,
+  JOB_SORTS,
+  JOB_STATES,
+  JOB_TABS,
+  QUEUE_FILTERS,
+  QUEUE_SORTS,
+} from '@bullship/shared'
 import type { AlertService } from './alerts.ts'
 import { describeWrite, type AuditLog } from './audit.ts'
 import { testConnection, type ConnectionMonitor } from './connection-health.ts'
@@ -33,9 +43,12 @@ import { prometheusText } from './prometheus.ts'
 import { LIMITS, NotFoundError, type JobFilter, type QueueService } from './queues.ts'
 import { mcp, ToolError, type ApiCall } from './mcp.ts'
 import { TokenInputError } from './tokens.ts'
+import { RedactionError } from './redaction.ts'
 import { RedisUnavailableError, UnknownConnectionError, type RedisPool } from './redis-pool.ts'
 
 const RETRYABLE = new Set<JobState>(['failed', 'completed'])
+const HIDDEN_DATA =
+  'Some of this job’s data is hidden by Settings › Redaction, so it can’t be edited or duplicated here'
 /** States whose priority BullMQ still uses: changePriority reorders waiting jobs and stores it on the rest. */
 const UNSTARTED = new Set<string>(['waiting', 'prioritized', 'paused', 'delayed', 'waiting-children'])
 /** BullMQ's PRIORITY_LIMIT, 2^21 - 1. */
@@ -67,7 +80,8 @@ export function createApi(
   api.onError((error, c) => {
     if (error instanceof NotFoundError || error instanceof UnknownConnectionError)
       return c.json({ error: error.message }, 404)
-    if (error instanceof BadRequest || error instanceof TokenInputError) return c.json({ error: error.message }, 400)
+    if (error instanceof BadRequest || error instanceof TokenInputError || error instanceof RedactionError)
+      return c.json({ error: error.message }, 400)
     if (error instanceof ConnectionInputError) return c.json({ error: error.message }, error.status)
     if (error instanceof RedisUnavailableError) {
       c.header('Retry-After', String(Math.max(1, Math.ceil((error.retryAt - Date.now()) / 1000))))
@@ -444,6 +458,7 @@ export function createApi(
     const newId = await service.mutate(c.req.param('conn')!, c.req.param('queue'), async (queue) => {
       const job = await queue.getJob(id)
       if (!job) throw new NotFoundError(`Job not found: ${id}`)
+      if (service.hidesData(job.data)) throw new BadRequest(HIDDEN_DATA)
       // A custom jobId would make BullMQ return the existing job; repeat options belong to a scheduler.
       const {
         jobId: _jobId,
@@ -507,6 +522,7 @@ export function createApi(
     await service.mutate(c.req.param('conn')!, c.req.param('queue'), async (queue) => {
       const job = await queue.getJob(id)
       if (!job) throw new NotFoundError(`Job not found: ${id}`)
+      if (service.hidesData(job.data)) throw new BadRequest(HIDDEN_DATA)
       if ((await job.getState()) === 'active')
         throw new BadRequest('A worker is running this job; edit its data after it finishes')
       await job.updateData(body.data)
@@ -609,6 +625,15 @@ export function createApi(
       email: !!general.email,
     })
   )
+  /** Settings › Redaction: job fields nobody sees. Everyone may read the list; admins change it. */
+  const redaction = (): RedactionResponse => ({ ...service.redaction.get(), defaultFields: DEFAULT_REDACTED_FIELDS })
+  api.get('/settings/redaction', (c) => c.json(redaction()))
+  api.put('/settings/redaction', async (c) => {
+    service.redaction.set(await c.req.json().catch(() => undefined))
+    // Searches and sorts share results for 2 s; none may outlive the old rules.
+    for (const conn of store.list()) service.forgetQueues(conn.id)
+    return c.json(redaction())
+  })
   /** Settings › Members: last active per person, for admins (it reads every session). */
   api.get('/members/activity', (c) => {
     if (!atLeast(c.get('user').role, 'admin')) return c.json({ error: 'This needs the admin role' }, 403)

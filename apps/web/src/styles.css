@@ -1352,3 +1352,13 @@ input[type='checkbox']:focus-visible { outline: none; box-shadow: 0 0 0 1px var(
   border-radius: var(--radius-md);
   background: var(--code);
 }
+
+/* Redaction: a hidden value, and Settings › Redaction */
+.redacted { display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 4px; background: var(--hover); box-shadow: inset 0 0 0 1px var(--border); color: var(--muted); font: 11.5px/1 var(--mono); white-space: nowrap; vertical-align: 1px; }
+.st-row.full.off .chips { opacity: 0.45; }
+.rd-fields { margin-top: 0; }
+.rd-fields .chip { padding-right: 2px; }
+.rd-fields .chip:not(:has(button)) { padding-right: 8px; }
+.rd-add { display: flex; gap: 8px; margin-top: 12px; }
+.rd-add input { width: 280px; }
+.rd-bar-icon { vertical-align: -2px; margin-right: 2px; }

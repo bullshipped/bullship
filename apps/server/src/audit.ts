@@ -174,6 +174,11 @@ export function describeWrite(
     const action = m[3] ? (body?.until ? 'mute alert rule' : 'unmute alert rule') : `${verb(method)} alert rule`
     return { action, conn: dec(m[1]), detail: f('name') || m[2] || undefined }
   }
+  if (p === '/settings/redaction')
+    return {
+      action: 'change redaction',
+      detail: `${Array.isArray(body?.fields) ? body.fields.length : 0} fields${body?.defaults === false ? ', common secret names off' : ''}`,
+    }
   if ((m = /^\/c\/([^/]+)\/settings\/grouping$/.exec(p))) return { action: 'change queue grouping', conn: dec(m[1]) }
   if ((m = /^\/connections(?:\/([^/]+))?$/.exec(p)))
     return { action: `${verb(method)} connection`, conn: m[1] ? dec(m[1]) : f('name') || undefined }

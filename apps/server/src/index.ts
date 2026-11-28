@@ -14,13 +14,18 @@ import { loadConfig } from './config.ts'
 import { createMailer } from './mail.ts'
 import { ConnectionStore } from './connections.ts'
 import { QueueService } from './queues.ts'
+import { RedactionStore } from './redaction.ts'
 import { RedisPool } from './redis-pool.ts'
 
 const config = await startup('reading the settings', () => loadConfig())
 await startup(`opening the data directory ${config.dataDir}`, () => checkDataDir(config.dataDir))
 const mail = createMailer(config.smtpUrl, config.smtpFrom)
 const pool = new RedisPool(config.connections)
-const service = new QueueService(pool)
+const redaction = await startup(
+  `reading ${join(config.dataDir, 'redaction.json')}`,
+  () => new RedactionStore(config.dataDir)
+)
+const service = new QueueService(pool, redaction)
 
 const store = await startup(
   `reading ${join(config.dataDir, 'connections.json')}`,

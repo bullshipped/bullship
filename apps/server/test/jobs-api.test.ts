@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { after, test } from 'node:test'
 import { Hono } from 'hono'
 import { Redis } from 'ioredis'
+import { REDACTED } from '@bullship/shared'
 import { AlertService } from '../src/alerts.ts'
 import { createApi } from '../src/app.ts'
 import { AuditLog } from '../src/audit.ts'
@@ -95,4 +96,96 @@ test('adds a delayed job, then moves its run time from now and changes its prior
       ['add job', 'q', 'send, delay 3600000 ms, priority 5'],
     ]
   )
+})
+
+test('hidden job fields never leave the server, not through the job, its logs, search or edits', async () => {
+  const settings = async (body?: unknown) => {
+    const res = await app.request(`${base}/api/settings/redaction`, {
+      method: body ? 'PUT' : 'GET',
+      headers: { origin: base, 'content-type': 'application/json' },
+      body: body ? JSON.stringify(body) : undefined,
+    })
+    return { status: res.status, body: (await res.json()) as any }
+  }
+  assert.deepEqual((await settings()).body.defaults, true, 'common secret names are hidden out of the box')
+  const fields = ['data.customer.ssn', 'data.cards.*.number', 'returnvalue.receipt']
+  assert.equal((await settings({ defaults: true, fields })).status, 200)
+  assert.equal((await settings({ defaults: true, fields: ['two words'] })).status, 400)
+
+  const secret = 'hunter2xyz'
+  const data = {
+    user: { name: 'ada', password: secret, api_key: `k-${secret}` },
+    customer: { ssn: '123-45-6789', city: 'Aarhus' },
+    cards: [{ number: '4242424242', brand: 'visa' }],
+    plan: 'pro',
+  }
+  const id = (await call('POST', '/jobs', { name: 'signup', data })).body.id as string
+  // Make it a failed job with a return value, an error, a trace and logs that all carry secrets.
+  const key = `${prefix}:q:${id}`
+  await redis.lrem(`${prefix}:q:wait`, 0, id)
+  await redis.zadd(`${prefix}:q:failed`, Date.now(), id)
+  await redis.hset(key, {
+    atm: '1',
+    processedOn: String(Date.now() - 10),
+    finishedOn: String(Date.now()),
+    returnvalue: JSON.stringify({ receipt: 'rcpt-777', ok: true, Token: secret }),
+    failedReason: `Login refused for password=${secret}`,
+    stacktrace: JSON.stringify([`Error: refused\n  headers: { authorization: "Bearer ${secret}" }`]),
+  })
+  await redis.rpush(`${key}:logs`, `Authorization: Bearer ${secret}`, `{"msg":"login","sessionId":"${secret}"}`)
+  await redis.zadd(`${prefix}:q:repeat`, Date.now() + 60_000, 'nightly')
+  await redis.hset(`${prefix}:q:repeat:nightly`, {
+    name: 'sync',
+    every: '60000',
+    data: JSON.stringify({ token: secret }),
+  })
+
+  const detail = await call('GET', `/jobs/${id}`)
+  const logs = await call('GET', `/jobs/${id}/logs`)
+  const list = await call('GET', '/jobs?tab=failed')
+  const schedulers = await call('GET', '/schedulers')
+  for (const res of [detail, logs, list, schedulers]) {
+    const text = JSON.stringify(res.body)
+    for (const hidden of [secret, '123-45-6789', '4242424242', 'rcpt-777']) assert.ok(!text.includes(hidden), text)
+  }
+  const shown = JSON.parse(detail.body.data.value)
+  assert.equal(shown.user.password, REDACTED)
+  assert.equal(shown.user.api_key, REDACTED, 'names match ignoring case and punctuation')
+  assert.equal(shown.customer.ssn, REDACTED)
+  assert.equal(shown.cards[0].number, REDACTED)
+  assert.deepEqual(
+    [shown.user.name, shown.customer.city, shown.cards[0].brand, shown.plan],
+    ['ada', 'Aarhus', 'visa', 'pro']
+  )
+  assert.equal(detail.body.redacted, true)
+  assert.deepEqual(JSON.parse(detail.body.returnvalue.value), { receipt: REDACTED, ok: true, Token: REDACTED })
+  assert.match(detail.body.attempts[0].reason.value, /password=••• hidden$/)
+  assert.deepEqual(logs.body.logs, ['Authorization: ••• hidden', '{"msg":"login","sessionId":"••• hidden"}'])
+
+  // Both payload searches look only at what a viewer sees: guessing a secret finds nothing.
+  const found = async (q: string) => [
+    (await call('GET', `/jobs?state=failed&data=${encodeURIComponent(q)}`)).body.jobs.map((j: any) => j.id),
+    (await call('GET', `/jobs?tab=failed&data=${encodeURIComponent(q)}`)).body.jobs.map((j: any) => j.id),
+  ]
+  assert.deepEqual(await found(secret), [[], []])
+  assert.deepEqual(await found('123-45'), [[], []])
+  assert.deepEqual(await found('4242'), [[], []])
+  assert.deepEqual(await found('Aarhus'), [[id], [id]])
+  assert.deepEqual(await found('"plan":"pro"'), [[id], [id]])
+
+  // Saving the shown copy would write the dots into Redis, so edit and duplicate are refused.
+  for (const res of [
+    await call('PUT', `/jobs/${id}/data`, { data: shown }),
+    await call('POST', `/jobs/${id}/duplicate`),
+  ]) {
+    assert.equal(res.status, 400)
+    assert.match(res.body.error, /hidden by Settings › Redaction/)
+  }
+  assert.deepEqual(JSON.parse((await redis.hget(key, 'data'))!), data)
+
+  // With nothing listed, the job reads and searches as stored.
+  assert.equal((await settings({ defaults: false, fields: [] })).status, 200)
+  assert.deepEqual(await found(secret), [[id], [id]])
+  assert.equal(JSON.parse((await call('GET', `/jobs/${id}`)).body.data.value).user.password, secret)
+  await settings({ defaults: true, fields: [] })
 })

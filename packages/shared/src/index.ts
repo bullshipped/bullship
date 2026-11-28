@@ -369,6 +369,8 @@ export interface JobDetail {
   logCount: number
   /** processedBy: the worker's name option, or its connection name. */
   worker?: string
+  /** Some of the job's data is hidden by Settings › Redaction, so it can't be edited or duplicated here. */
+  redacted?: boolean
   /** How many finished jobs the job's removeOnComplete/removeOnFail keep: "1,000", "all", "none". */
   kept?: { completed: string; failed: string }
 }
@@ -652,6 +654,49 @@ export interface GeneralSettings {
   /** True when BULLSHIP_SMTP_URL is set, so email destinations can send. */
   email: boolean
 }
+
+/** What a hidden value reads as, everywhere Bullship sends job data, logs or errors. */
+export const REDACTED = '••• hidden'
+
+/**
+ * Settings › Redaction: job fields nobody sees in Bullship, admins included. A name without dots
+ * (`password`) is that key at any depth; a dotted path (`data.customer.ssn`, `returnvalue.token`,
+ * `data.cards.*.number`) is one place, with `*` for any one key or array index. Names match
+ * ignoring case and punctuation, so `api_key` also hides `apiKey`.
+ */
+export interface RedactionSettings {
+  /** Hide DEFAULT_REDACTED_FIELDS as well as `fields`. */
+  defaults: boolean
+  fields: string[]
+}
+
+export interface RedactionResponse extends RedactionSettings {
+  defaultFields: string[]
+}
+
+/** Common secret names, hidden unless an admin turns them off. */
+export const DEFAULT_REDACTED_FIELDS = [
+  'password',
+  'passwd',
+  'secret',
+  'token',
+  'accessToken',
+  'refreshToken',
+  'apiKey',
+  'xApiKey',
+  'clientSecret',
+  'privateKey',
+  'authorization',
+  'proxyAuthorization',
+  'cookie',
+  'setCookie',
+  'session',
+  'sessionId',
+  'creditCard',
+  'cardNumber',
+  'cvv',
+  'ssn',
+]
 
 /** Settings › Members: when each person was last active, and who created this Bullship. */
 export interface MembersActivity {

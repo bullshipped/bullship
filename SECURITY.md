@@ -1,8 +1,10 @@
 # Security
 
-Please report vulnerabilities privately, not in public issues: email **security@bullship.app** with
-what you found, how to reproduce it, and the Bullship version (Settings › General shows it). You
-should hear back within three working days. We fix confirmed issues in the newest release and say
+Please report vulnerabilities privately, not in public issues:
+[open a private report on GitHub](https://github.com/bullshipped/bullship/security/advisories/new)
+(Security › Report a vulnerability) with what you found, how to reproduce it, and the Bullship
+version (Settings › General shows it). Only the maintainers can see the report. You should hear
+back within three working days. We fix confirmed issues in the newest release and say
 so in [CHANGELOG.md](CHANGELOG.md) once the fix is out.
 
 Bullship's security model (sign-in, roles, what is stored where, what it writes to your Redis) is

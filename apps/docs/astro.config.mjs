@@ -1,11 +1,13 @@
 // The Bullship docs: Starlight, styled with the app's and the landing page's Geist tokens.
-// `base` is where the site is served; bullship.app/docs keeps it next to the landing page.
+// They're served at bullship.app/docs by the landing page's Worker: the build writes into the
+// landing page's static files, so one `wrangler deploy` in apps/landing ships both.
 import starlight from '@astrojs/starlight'
 import { defineConfig } from 'astro/config'
 
 export default defineConfig({
   site: 'https://bullship.app',
   base: '/docs',
+  outDir: '../landing/public/docs',
   trailingSlash: 'ignore',
   integrations: [
     starlight({

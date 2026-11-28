@@ -5,3 +5,4 @@ dist/
 .box/
 .wrangler/
 .astro/
+apps/landing/public/docs/

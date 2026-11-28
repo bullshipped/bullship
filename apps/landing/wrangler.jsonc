@@ -6,6 +6,8 @@
   "compatibility_date": "2026-11-28",
   "assets": {
     "directory": "./public",
+    // A missing page gets the nearest 404.html: the docs' own under /docs, the default elsewhere.
+    "not_found_handling": "404-page",
   },
   "workers_dev": true,
   "preview_urls": false,

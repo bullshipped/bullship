@@ -695,3 +695,27 @@ describe('alert readings', () => {
     )
   })
 })
+
+test('the queue list shows a new job on a quiet queue at the first refresh after its event', async () => {
+  const q = new Queue('lq', { connection: redis, prefix })
+  const waiting = async () => {
+    const res = await service.listQueues('t', { page: 1, pageSize: 100, search: 'lq' })
+    return res.queues.find((r) => r.name === 'lq')?.counts.waiting
+  }
+  const pause = () => new Promise((r) => setTimeout(r, 2_100))
+  try {
+    await q.add('a', {})
+    service.forgetQueues('t')
+    assert.equal(await waiting(), 1)
+    // Read again with nothing new, it is quiet: the next refresh only asks Redis whether it changed.
+    await pause()
+    assert.equal(await waiting(), 1)
+    await pause()
+    assert.equal(await waiting(), 1)
+    await q.add('b', {})
+    await pause()
+    assert.equal(await waiting(), 2)
+  } finally {
+    await q.close()
+  }
+})

@@ -1,6 +1,10 @@
 // Alert rules, evaluated by Bullship's server every 30 seconds. BullMQ has no alerts, so the rules,
 // the recorded readings and the history live in Bullship's own SQLite file (<dataDir>/alerts.db,
 // node:sqlite), not in the Redis being watched: a full or unreachable Redis is what an alert is for.
+//
+// A queue whose event stream didn't move since the last check keeps the value it had (see CARRIED),
+// so a quiet fleet costs one XREAD per check instead of a few commands per queue and rule; each
+// queue is still read in full every REFRESH_MS.
 import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import { createHmac, randomUUID, scryptSync } from 'node:crypto'
@@ -36,7 +40,7 @@ import {
 import { ConnectionInputError, decrypt, encrypt, hostOf } from './connections.ts'
 import type { Mailer } from './mail.ts'
 import { assertAllowedAddress, guardedLookup } from './net-guard.ts'
-import type { QueueService } from './queues.ts'
+import { refreshDue, type QueueService } from './queues.ts'
 import type { RedisPool } from './redis-pool.ts'
 
 const DAY = 24 * 3_600_000
@@ -87,6 +91,19 @@ const NOT_SENT = {
 const RETRY_BASE_MS = 30_000
 const RETRY_MAX_MS = 10 * 60_000
 
+/**
+ * Metrics a queue with no new events keeps from its last reading. Waiting jobs, the oldest one's
+ * age (which only grows) and a scheduler's last run change only with an event; failed and stalled
+ * jobs in the window can still drop as it slides, so only a 0 is kept.
+ */
+const CARRIED: Partial<Record<AlertMetric, (value: number) => boolean>> = {
+  waiting: () => true,
+  oldest: () => true,
+  scheduler: () => true,
+  failed: (v) => v === 0,
+  stalled: (v) => v === 0,
+}
+
 interface Reading {
   at: number
   value?: number
@@ -117,6 +134,13 @@ export class AlertService {
   private timer?: ReturnType<typeof setInterval>
   /** Connections whose rules are being checked now. */
   private readonly busy = new Set<string>()
+  /** Per connection and queue: its newest event when last read, when that was, and whether it had moved since the read before. */
+  private readonly seen = new Map<
+    string,
+    Map<string, { eventId: string; at: number; fullAt: number; quiet: boolean }>
+  >()
+  /** Per rule, each queue's last value and when it was read, kept while the queue is quiet. */
+  private readonly carried = new Map<string, Map<string, { value: number; at: number }>>()
 
   private constructor(
     db: DatabaseSync,
@@ -345,6 +369,7 @@ export class AlertService {
       for (const r of this.db.prepare('SELECT id FROM rules WHERE conn = ?').all(conn) as Array<{ id: string }>) {
         this.db.prepare('DELETE FROM state WHERE rule = ?').run(r.id)
         this.latest.delete(r.id)
+        this.carried.delete(r.id)
       }
       for (const t of ['rules', 'events', 'samples']) this.db.prepare(`DELETE FROM ${t} WHERE conn = ?`).run(conn)
       this.db.exec('COMMIT')
@@ -444,6 +469,7 @@ export class AlertService {
       this.db.prepare('DELETE FROM state WHERE rule = ?').run(id)
       this.latest.delete(id)
     }
+    this.carried.delete(id)
     this.saveRule(rule, conn)
     return rule
   }
@@ -454,6 +480,7 @@ export class AlertService {
     this.db.prepare('DELETE FROM state WHERE rule = ?').run(id)
     this.db.prepare('DELETE FROM events WHERE rule = ?').run(id)
     this.latest.delete(id)
+    this.carried.delete(id)
   }
 
   /** Mutes until `until` (ms), or unmutes with null. Muted rules are still checked but notify nobody. */
@@ -591,7 +618,15 @@ export class AlertService {
     }
   }
 
-  private async read(conn: string, metric: AlertMetric, targets: string[], windowMs: number, scope: AlertScope) {
+  /** A reading of each target. With `carry` (the evaluator's), quiet queues keep their last value instead of being read. */
+  private async read(
+    conn: string,
+    metric: AlertMetric,
+    targets: string[],
+    windowMs: number,
+    scope: AlertScope,
+    carry?: { rule: string; quiet: Map<string, number>; now: number }
+  ) {
     if (!targets.length)
       return {
         values: new Map<string, number>(),
@@ -599,7 +634,28 @@ export class AlertService {
         lo: undefined,
         problem: scope.kind === 'match' ? 'No queue matches this pattern yet' : 'No queues yet',
       }
-    const { values, problem } = await this.service.alertReadings(conn, metric, targets, windowMs)
+    const keeps = carry && CARRIED[metric]
+    const last = (keeps && this.carried.get(carry.rule)) || new Map<string, { value: number; at: number }>()
+    // Only a value read after the queue's newest event was noted, so a reading that failed then can't leave an older one.
+    const kept = keeps
+      ? targets.filter((q) => (last.get(q)?.at ?? -1) >= (carry.quiet.get(q) ?? Infinity) && keeps(last.get(q)!.value))
+      : []
+    const keptSet = new Set(kept)
+    const ask = targets.filter((q) => !keptSet.has(q))
+    const { values, problem } = ask.length
+      ? await this.service.alertReadings(conn, metric, ask, windowMs)
+      : { values: new Map<string, number>(), problem: undefined }
+    if (keeps) {
+      const next = new Map<string, { value: number; at: number }>()
+      for (const q of kept) {
+        const c = last.get(q)!
+        next.set(q, c)
+        // The oldest waiting job is the same one, so it has waited that much longer.
+        values.set(q, metric === 'oldest' && c.value > 0 ? c.value + Math.round((carry.now - c.at) / 1000) : c.value)
+      }
+      for (const q of ask) if (values.has(q)) next.set(q, { value: values.get(q)!, at: carry.now })
+      this.carried.set(carry.rule, next)
+    }
     const all = [...values.values()]
     return {
       values,
@@ -626,8 +682,9 @@ export class AlertService {
         if (this.busy.has(conn) || !this.pool.connection(conn)) return
         this.busy.add(conn)
         try {
+          const quiet = await this.quietQueues(conn, rules, now).catch(() => new Map<string, number>())
           for (const rule of rules)
-            await this.evaluate(rule, now).catch((error: Error) => {
+            await this.evaluate(rule, now, quiet).catch((error: Error) => {
               this.latest.set(rule.id, { at: now, problem: error.message })
             })
         } finally {
@@ -637,10 +694,43 @@ export class AlertService {
     )
   }
 
-  private async evaluate(rule: AlertRule & { conn: string }, now: number) {
+  /**
+   * The queues the rules watch that are quiet (no event since they were last read, and not due a
+   * full read), with when their newest event was noted. Ids are noted before any rule reads the
+   * queues, so an event that comes while the rules run counts as a change next time.
+   */
+  private async quietQueues(conn: string, rules: AlertRule[], now: number): Promise<Map<string, number>> {
+    const watched = new Set<string>()
+    for (const rule of rules)
+      if (CARRIED[rule.metric]) for (const q of await this.service.alertTargets(conn, rule.scope)) if (q) watched.add(q)
+    let seen = this.seen.get(conn)
+    if (!seen) this.seen.set(conn, (seen = new Map()))
+    for (const q of seen.keys()) if (!watched.has(q)) seen.delete(q)
+    const ask = [...watched].flatMap((name) => {
+      const s = seen.get(name)
+      return s?.quiet && !refreshDue(name, s.fullAt, now) ? [{ name, eventId: s.eventId, since: s.at }] : []
+    })
+    const changed = ask.length ? await this.service.changedQueues(conn, ask) : new Set<string>()
+    const quiet = new Map<string, number>()
+    for (const q of ask)
+      if (!changed.has(q.name)) {
+        const s = seen.get(q.name)!
+        s.at = now
+        quiet.set(q.name, s.fullAt)
+      }
+    const read = [...watched].filter((q) => !quiet.has(q))
+    const ids = read.length ? await this.service.lastEventIds(conn, read) : []
+    read.forEach((name, i) => {
+      const prev = seen.get(name)
+      seen.set(name, { eventId: ids[i], at: now, fullAt: now, quiet: ids[i] !== '' && prev?.eventId === ids[i] })
+    })
+    return quiet
+  }
+
+  private async evaluate(rule: AlertRule & { conn: string }, now: number, quiet = new Map<string, number>()) {
     const conn = rule.conn
     const targets = await this.service.alertTargets(conn, rule.scope)
-    const r = await this.read(conn, rule.metric, targets, rule.windowMs, rule.scope)
+    const r = await this.read(conn, rule.metric, targets, rule.windowMs, rule.scope, { rule: rule.id, quiet, now })
     // The value shown is the worst queue's: the highest for "is above", the lowest otherwise.
     const value = rule.op === 'above' ? r.hi : r.lo
     this.latest.set(rule.id, { at: now, value, problem: r.problem })
@@ -752,7 +842,7 @@ export class AlertService {
     // Queues that went away (obliterated, or no longer matching): what fired there resolves. When
     // the connection has more queues than Bullship lists, a missing queue may just be unlisted.
     const partial =
-      (rule.scope.kind === 'all' || rule.scope.kind === 'match') && (await this.service.listNames(conn)).truncated
+      (rule.scope.kind === 'all' || rule.scope.kind === 'match') && (await this.service.listNames(conn, true)).truncated
     if (!partial)
       for (const [target, s] of states) {
         await resolve(target, s, undefined)

@@ -306,3 +306,75 @@ test('a notice owed to a destination taken off the rule is not sent to it', asyn
   t.mock.timers.reset()
   alerts.remove('t', rule.id)
 })
+
+test('a quiet queue is not read again until it has an event, and its rule fires at the next check after one', async () => {
+  const own = `${prefix}w`
+  const ownPool = new RedisPool([{ id: 'w', name: 'Quiet', url, prefix: own }])
+  const asked: string[][] = []
+  const service = new (class extends QueueService {
+    override alertReadings(...args: Parameters<QueueService['alertReadings']>) {
+      asked.push(args[2])
+      return super.alertReadings(...args)
+    }
+  })(ownPool)
+  const own2 = await AlertService.open(ownPool, service, { dataDir: join(dataDir, 'quiet') })
+  const base = `${own}:q:`
+  await redis.hset(`${base}meta`, 'opts.maxLenEvents', '10000')
+  await redis.xadd(`${base}events`, '*', 'event', 'added', 'jobId', 'j1')
+  await redis.hset(`${base}j1`, 'timestamp', String(Date.now()))
+  await redis.lpush(`${base}wait`, 'j1')
+  const hook = own2.addDestination({
+    kind: 'webhook',
+    target: `http://127.0.0.1:${(sink.address() as AddressInfo).port}/`,
+    secret: SECRET,
+  })
+  const rule = (metric: 'waiting' | 'failed') =>
+    own2.create(
+      'w',
+      {
+        name: `Quiet ${metric}`,
+        metric,
+        scope: { kind: 'all' },
+        op: 'above',
+        threshold: 2,
+        windowMs: metric === 'failed' ? 5 * 60_000 : 0,
+        destinations: [hook.id],
+        repeatMs: 0,
+      },
+      'tester'
+    )
+  const waiting = rule('waiting')
+  const failed = rule('failed')
+  const value = (id: string) => own2.list('w').rules.find((r) => r.id === id)!.value
+  try {
+    await own2.tick()
+    await own2.tick()
+    assert.equal(asked.length, 4)
+    // The stream hasn't moved since the last two checks: nothing is read, and the values stay.
+    await own2.tick()
+    await own2.tick()
+    assert.equal(asked.length, 4)
+    assert.equal(value(waiting.id), 1)
+    assert.equal(value(failed.id), 0)
+
+    // Two more jobs and three failures, with their events: both fire at the next check.
+    for (const id of ['j2', 'j3']) {
+      await redis.hset(`${base}${id}`, 'timestamp', String(Date.now()))
+      await redis.lpush(`${base}wait`, id)
+    }
+    for (let i = 0; i < 3; i++) await redis.zadd(`${base}failed`, Date.now(), `f${i}`)
+    await redis.xadd(`${base}events`, '*', 'event', 'failed', 'jobId', 'f2')
+    const before = received.length
+    await own2.tick()
+    assert.equal(asked.length, 6)
+    assert.equal(value(waiting.id), 3)
+    assert.equal(value(failed.id), 3)
+    const sent = received.slice(before).filter((b) => b.event === 'alert.fired')
+    assert.deepEqual(sent.map((b) => b.rule).sort(), ['Quiet failed', 'Quiet waiting'])
+  } finally {
+    own2.stop()
+    const keys = await redis.keys(`${own}:*`)
+    if (keys.length) await redis.del(...keys)
+    await ownPool.close()
+  }
+})

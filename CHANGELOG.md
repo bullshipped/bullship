@@ -42,6 +42,17 @@ The first version: queues, jobs, errors, workers, schedulers, flows, alerts, sig
 - Pages carry a Content-Security-Policy, `X-Frame-Options: DENY`, `nosniff` and
   `Referrer-Policy: no-referrer`, and HSTS when `BULLSHIP_URL` is https.
 
+### Fewer Redis commands
+- Bullship sends far fewer commands to Redis when nobody has it open, which matters on Redis
+  billed per command, such as Upstash pay-as-you-go. History, alerts and the Prometheus endpoint
+  ask Redis with one `XREAD` per 100 queues which queues have new BullMQ events, and read only
+  those; a quiet queue keeps its last reading and is read in full every 5 minutes anyway. The
+  history script reads less per queue too.
+- The queue list rereads only the queues that changed, and the job list's default sort and its
+  "N new jobs" count read finish times from Redis's sorted sets instead of from every job.
+- Connection health (`PING` and `INFO`) is checked when the Connections page asks, at most every
+  10 s, instead of every 10 s around the clock.
+
 ### Redaction
 - Settings › Redaction hides job fields from everyone, admins included: common secret names
   (`password`, `token`, `apiKey`, `authorization`, `ssn` and more) out of the box, plus names

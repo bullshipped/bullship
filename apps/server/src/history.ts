@@ -4,6 +4,12 @@
 // (<dataDir>/history.db). Nothing is written to the Redis being watched, and the current minute is
 // the only thing held in memory.
 //
+// Most queues are quiet most of the time, and some Redis services bill every command, so a queue
+// whose event stream didn't move between two readings is not read again: one XREAD for all of them
+// tells which got new events, and the rest carry their last reading forward (nothing finished, the
+// same backlog). Every queue is still read in full every 5 minutes (REFRESH_MS), for writes that add
+// no event, such as a drain by another tool.
+//
 // Wait and run times are kept as log-scale histograms (buckets 15% wide), so minutes merge into
 // hours and hours into any range exactly, and a p95 is within about 7% of the true value.
 import { mkdirSync } from 'node:fs'
@@ -18,7 +24,7 @@ import {
   type Percentiles,
   type QueueHistory,
 } from '@bullship/shared'
-import type { QueueService } from './queues.ts'
+import { refreshDue, type HistoryRow, type QueueService } from './queues.ts'
 
 export const READ_INTERVAL_MS = 15_000
 /** Finished jobs sampled per state and reading: up to 32 a minute each for wait and run times. */
@@ -124,6 +130,13 @@ interface QueueState {
   kept: [number, number]
   /** The minutes not yet written: at most the previous and the current one. */
   points: Map<number, Point>
+  /** The newest event at the last full reading ('' with no event stream), and when that was. */
+  eventId: string
+  fullAt: number
+  /** No events between the last two full readings, so the next tick only asks whether it changed. */
+  quiet: boolean
+  /** The last full reading's figures (the 14 before the sampled jobs), carried forward while quiet. */
+  head: number[]
 }
 
 type Row = {
@@ -150,8 +163,8 @@ export class HistoryService {
   private connections: () => string[] = () => []
   private readonly upsert: StatementSync
   private readonly existing: StatementSync
-  /** How long the last round took per connection, and how many queues it read, for /api/health. */
-  readonly lastRound = new Map<string, { ms: number; queues: number; at: number }>()
+  /** How long the last round took per connection, its queues and how many it read in full, for /api/health. */
+  readonly lastRound = new Map<string, { ms: number; queues: number; read: number; at: number }>()
 
   private constructor(db: DatabaseSync, service: QueueService, keepDays: number) {
     this.db = db
@@ -226,12 +239,38 @@ export class HistoryService {
 
   private async read(conn: string, to: number) {
     const started = performance.now()
-    const { names } = await this.service.listNames(conn)
+    const { names } = await this.service.listNames(conn, true)
     let states = this.states.get(conn)
     if (!states) this.states.set(conn, (states = new Map()))
     const edge = Math.floor(to / MINUTE) * MINUTE
-    for (let i = 0; i < names.length; i += BATCH) {
-      const batch = names.slice(i, i + BATCH).map((name) => {
+    const contiguous = (s: QueueState) => to - s.to <= 2 * READ_INTERVAL_MS + 5_000
+    const quiet = names.flatMap((name) => {
+      const s = states.get(name)
+      return s?.quiet && contiguous(s) && !refreshDue(name, s.fullAt, to)
+        ? [{ name, eventId: s.eventId, since: s.to }]
+        : []
+    })
+    const changed = quiet.length ? await this.service.changedQueues(conn, quiet) : new Set<string>()
+    const same = new Set(quiet.filter((q) => !changed.has(q.name)).map((q) => q.name))
+    const toRead = names.filter((name) => !same.has(name))
+    if (same.size) {
+      this.db.exec('BEGIN')
+      try {
+        for (const name of same) {
+          const s = states.get(name)!
+          // What a full reading would find: nothing finished, the same counters, backlog and oldest job.
+          const values = s.head.slice()
+          for (const st of [0, 6]) values[st] = values[st + 1] = values[st + 5] = 0
+          this.apply(conn, name, states, { values, eventId: s.eventId }, s.to, to, edge > s.to ? edge : 0, false)
+        }
+        this.db.exec('COMMIT')
+      } catch (e) {
+        this.db.exec('ROLLBACK')
+        throw e
+      }
+    }
+    for (let i = 0; i < toRead.length; i += BATCH) {
+      const batch = toRead.slice(i, i + BATCH).map((name) => {
         const prev = states.get(name)
         // After a gap (Redis down, Bullship paused) start over instead of smearing it into one minute.
         const from = prev && to - prev.to <= 2 * READ_INTERVAL_MS + 5_000 ? prev.to : to - READ_INTERVAL_MS
@@ -242,7 +281,7 @@ export class HistoryService {
       try {
         batch.forEach((q, j) => {
           const row = rows[j]
-          if (row) this.apply(conn, q.name, states, row, q.from, to, q.edge)
+          if (row) this.apply(conn, q.name, states, row, q.from, to, q.edge, true)
         })
         this.db.exec('COMMIT')
       } catch (e) {
@@ -259,23 +298,39 @@ export class HistoryService {
       }
     this.cover(conn, to)
     this.rollup(conn, to)
-    this.lastRound.set(conn, { ms: Math.round(performance.now() - started), queues: names.length, at: to })
+    this.lastRound.set(conn, {
+      ms: Math.round(performance.now() - started),
+      queues: names.length,
+      read: toRead.length,
+      at: to,
+    })
   }
 
   private apply(
     conn: string,
     queue: string,
     states: Map<string, QueueState>,
-    row: number[],
+    reading: NonNullable<HistoryRow>,
     from: number,
     to: number,
-    edge: number
+    edge: number,
+    full: boolean
   ) {
+    const row = reading.values
     const prev = states.get(queue)
     const s: QueueState =
       prev && prev.to === from
         ? prev
-        : { to: from, counters: [-1, -1], kept: [-1, -1], points: prev?.points ?? new Map() }
+        : {
+            to: from,
+            counters: [-1, -1],
+            kept: [-1, -1],
+            points: prev?.points ?? new Map(),
+            eventId: '',
+            fullAt: 0,
+            quiet: false,
+            head: [],
+          }
     const minuteOf = (t: number) => Math.floor(t / MINUTE) * MINUTE
     const point = (t: number) => {
       const m = minuteOf(t)
@@ -325,6 +380,12 @@ export class HistoryService {
     current.waiting = Math.max(current.waiting ?? 0, waiting)
     current.oldest = Math.max(current.oldest ?? 0, oldestReady ? Math.max(0, to - oldestReady) : 0)
     s.to = to
+    if (full) {
+      s.quiet = reading.eventId !== '' && reading.eventId === s.eventId
+      s.eventId = reading.eventId
+      s.fullAt = to
+      s.head = row.slice(0, 14)
+    }
     states.set(queue, s)
     this.flush(conn, queue, s, minuteOf(to))
   }

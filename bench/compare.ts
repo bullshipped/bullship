@@ -41,6 +41,9 @@ if (BULL_BOARD_BIN && !existsSync(BULL_BOARD_BIN)) {
 if (!BULL_BOARD_BIN) console.log('BULL_BOARD_DIR is not set; skipping Bull Board.')
 const REDIS_PORT = Number(process.env.BENCH_REDIS_PORT) || 6390
 const REDIS_URL = `redis://127.0.0.1:${REDIS_PORT}`
+/** Nobody looking: the server's first readings are left out, then commands are counted this long. */
+const IDLE_WARM_MS = Number(process.env.BENCH_IDLE_WARM_S ?? 35) * 1000
+const IDLE_MS = Number(process.env.BENCH_IDLE_S ?? 60) * 1000
 const RUNS = Number(process.env.BENCH_RUNS) || 3
 const BIG = 'big-queue'
 
@@ -104,6 +107,8 @@ async function seed(redis: Redis) {
       await p.exec()
     }
     await redis.set(`${base}id`, String(count))
+    // BullMQ writes an event for every change a queue goes through; the newest is enough here.
+    await redis.xadd(`${base}events`, 'MAXLEN', '~', '10000', '*', 'event', 'failed', 'jobId', String(count))
   }
   for (let q = 0; q < QUEUES; q++) {
     const name = `queue-${String(q).padStart(4, '0')}`
@@ -378,6 +383,17 @@ async function run(server: Server, redis: Redis) {
     await sleep(2000)
     out['Idle RSS after start (MB)'] = rssMB(pid).toFixed(0)
 
+    // Nobody looking: what the server sends Redis on its own, past its first readings. Counted the
+    // way Redis services that bill per command count it: every command, each one a Lua script
+    // runs included, but not PING or INFO, which they don't bill.
+    await sleep(IDLE_WARM_MS)
+    const idleStart = await redisCost(redis)
+    await sleep(IDLE_MS)
+    const idleEnd = await redisCost(redis)
+    out['Redis commands per minute, nobody looking'] = Math.round(
+      ((idleEnd.billed - idleStart.billed) * 60_000) / IDLE_MS
+    )
+
     // 1. A dashboard open on the queue list, refreshing every page of queues 10 times.
     const pages = server.queuePages ?? Math.ceil((QUEUES + 1) / 50)
     const overview = await withPeak(pid, async () => {
@@ -490,14 +506,24 @@ async function run(server: Server, redis: Redis) {
   return out
 }
 
-/** Redis main-thread CPU (ms) and commands run so far, scripts' own commands included, INFO left out. */
-async function redisCost(redis: Redis): Promise<{ cpuMs: number; commands: number }> {
+/**
+ * Redis main-thread CPU (ms) and commands run so far, scripts' own commands included, INFO left
+ * out; billed also leaves out PING, which Upstash doesn't bill either.
+ */
+async function redisCost(redis: Redis): Promise<{ cpuMs: number; commands: number; billed: number }> {
   const info = await redis.info('everything')
   const field = (name: string) => Number(new RegExp(`^${name}:([\\d.]+)`, 'm').exec(info)?.[1] ?? 0)
   let commands = 0
-  for (const [, name, calls] of info.matchAll(/^cmdstat_([^:]+):calls=(\d+)/gm))
+  let pings = 0
+  for (const [, name, calls] of info.matchAll(/^cmdstat_([^:]+):calls=(\d+)/gm)) {
     if (name !== 'info') commands += Number(calls)
-  return { cpuMs: (field('used_cpu_user_main_thread') + field('used_cpu_sys_main_thread')) * 1000, commands }
+    if (name === 'ping') pings += Number(calls)
+  }
+  return {
+    cpuMs: (field('used_cpu_user_main_thread') + field('used_cpu_sys_main_thread')) * 1000,
+    commands,
+    billed: commands - pings,
+  }
 }
 
 function median(xs: number[]) {

@@ -460,14 +460,58 @@ end
 if not filtering and total > cap then return {-1, total} end
 
 -- Candidates: every job, or with a filter the newest \`limit\` of each state, then the newest \`limit\` overall.
+-- Sorting by finish time (the default) takes completed and failed jobs' from their scores, which
+-- BullMQ sets to finishedOn, instead of reading each job.
+local scored = field == 'finishedOn' and not filtering
 local cand = {}
 local each = filtering and limit - 1 or -1
 for i = 8, #ARGV, 3 do
   local state, key = ARGV[i], base .. ARGV[i + 1]
-  local ids
-  if ARGV[i + 2] == 'l' then ids = redis.call('LRANGE', key, 0, each) else ids = redis.call('ZREVRANGE', key, 0, each) end
-  for _, id in ipairs(ids) do
-    if string.sub(id, 1, 2) ~= '0:' then cand[#cand + 1] = {id, state} end
+  if scored and (state == 'completed' or state == 'failed') then
+    local ids = redis.call('ZREVRANGE', key, 0, each, 'WITHSCORES')
+    for j = 1, #ids, 2 do cand[#cand + 1] = {ids[j], state, score = tonumber(ids[j + 1])} end
+  else
+    local ids
+    if ARGV[i + 2] == 'l' then ids = redis.call('LRANGE', key, 0, each) else ids = redis.call('ZREVRANGE', key, 0, each) end
+    for _, id in ipairs(ids) do
+      if string.sub(id, 1, 2) ~= '0:' then cand[#cand + 1] = {id, state} end
+    end
+  end
+end
+
+local function before(a, b)
+  local x, y = a[1], b[1]
+  if x == nil or y == nil then
+    if x == nil and y == nil then
+      if a[4] ~= b[4] then return a[4] > b[4] end
+      return a[2] < b[2]
+    end
+    return y == nil
+  end
+  if x ~= y then
+    local tx, ty = type(x), type(y)
+    if tx ~= ty then return tx == 'number' end
+    if desc then return x > y end
+    return x < y
+  end
+  return a[2] < b[2]
+end
+
+-- Jobs without a finish time sort after the finished ones either way (BullMQ clears finishedOn when
+-- a job goes back to wait), so a page of finished jobs needs no other job read.
+if scored then
+  local done = {}
+  for _, c in ipairs(cand) do
+    if c.score then done[#done + 1] = {c.score, c[1], c[2], 0} end
+  end
+  if start + count <= #done then
+    table.sort(done, before)
+    local out = {#cand, #cand}
+    for i = start + 1, start + count do
+      out[#out + 1] = done[i][2]
+      out[#out + 1] = done[i][3]
+    end
+    return out
   end
 end
 if filtering and #cand > limit then
@@ -486,6 +530,7 @@ for _, c in ipairs(cand) do
   read = read + 1
   if hit then
     local v
+    local added
     if field == 'id' then v = tonumber(id) or id
     elseif field == 'state' then v = state
     elseif field == 'name' then v = string.lower(redis.call('HGET', jk, 'name') or '')
@@ -494,34 +539,23 @@ for _, c in ipairs(cand) do
     elseif field == 'duration' then
       local f = redis.call('HMGET', jk, 'processedOn', 'finishedOn')
       if f[1] and f[2] then v = tonumber(f[2]) - tonumber(f[1]) end
+    elseif c.score then v = c.score
+    elseif field == 'finishedOn' then
+      local f = redis.call('HMGET', jk, 'finishedOn', 'timestamp')
+      v = tonumber(f[1] or '')
+      added = tonumber(f[2] or '') or 0
     else
       v = tonumber(redis.call('HGET', jk, field) or '')
       if v == nil and (field == 'atm' or field == 'priority') then v = 0 end
     end
     -- Jobs without a value go last in either direction, newest added first.
-    local added = 0
-    if v == nil then added = tonumber(redis.call('HGET', jk, 'timestamp') or '') or 0 end
+    if v ~= nil then added = 0
+    elseif added == nil then added = tonumber(redis.call('HGET', jk, 'timestamp') or '') or 0 end
     rows[#rows + 1] = {v, id, state, added}
   end
 end
 
-table.sort(rows, function(a, b)
-  local x, y = a[1], b[1]
-  if x == nil or y == nil then
-    if x == nil and y == nil then
-      if a[4] ~= b[4] then return a[4] > b[4] end
-      return a[2] < b[2]
-    end
-    return y == nil
-  end
-  if x ~= y then
-    local tx, ty = type(x), type(y)
-    if tx ~= ty then return tx == 'number' end
-    if desc then return x > y end
-    return x < y
-  end
-  return a[2] < b[2]
-end)
+table.sort(rows, before)
 
 local out = {#rows, read}
 for i = start + 1, math.min(#rows, start + count) do
@@ -546,7 +580,12 @@ local n = 0
 for i = 5, #ARGV, 3 do
   local key, kind, ordered = base .. ARGV[i], ARGV[i + 1], ARGV[i + 2] == '1'
   local ids
-  if kind == 'l' then ids = redis.call('LRANGE', key, 0, cap - 1) else ids = redis.call('ZREVRANGE', key, 0, cap - 1) end
+  if kind == 'l' then ids = redis.call('LRANGE', key, 0, cap - 1)
+  elseif ordered then
+    -- Completed and failed are scored by finishedOn, no earlier than any of a job's times, so only
+    -- jobs that finished after \`after\` can count.
+    ids = redis.call('ZREVRANGEBYSCORE', key, '+inf', '(' .. after, 'LIMIT', 0, cap)
+  else ids = redis.call('ZREVRANGE', key, 0, cap - 1) end
   for _, id in ipairs(ids) do
     local jk = base .. id
     local v = tonumber(redis.call('HGET', jk, field) or '')
@@ -985,20 +1024,40 @@ return out
 `
 
 /**
+ * Alerts: the newest entry id of each event stream in KEYS, '' for one with no entries, so the next
+ * check can ask Redis which queues changed since (XREAD) instead of reading every queue again.
+ */
+export const LAST_EVENTS = `
+local out = {}
+for i, key in ipairs(KEYS) do
+  local e = redis.call('XREVRANGE', key, '+', '-', 'COUNT', 1)[1]
+  out[i] = e and e[1] or ''
+end
+return out
+`
+
+/**
  * History: one 15-second reading of a queue. KEYS[1] queue key prefix ("bull:<queue>:"),
  * ARGV[1] the previous reading's end (exclusive), ARGV[2] this one's end (ms), ARGV[3] the most
  * jobs to sample per state, ARGV[4] a minute boundary inside the window (or 0).
  *
  * For completed and failed: how many jobs finished in the window and before the boundary, BullMQ's
- * metrics counter (-1 when metrics are off), the finish time of the oldest job Redis still keeps and
- * how many it keeps, then up to ARGV[3] jobs evenly spaced through the window by rank (ZRANGE by
- * index is O(log N), so a busy minute costs the same as a quiet one).
+ * metrics counter (-1 when metrics are off), then, only without the counter, the finish time of the
+ * oldest job Redis still keeps and how many it keeps (-1 with it), then up to ARGV[3] jobs evenly
+ * spaced through the window by rank (ZRANGE by index is O(log N), so a busy minute costs the same as
+ * a quiet one).
  * Returns {completed n, n before, counter, oldest kept, kept, k, the same six for failed, waiting, oldest
- * ready time, then k × (timestamp, processedOn, finishedOn, delay, atm) for completed, then failed}.
+ * ready time, the newest event's id ('' without an event stream), then k × (timestamp, processedOn,
+ * finishedOn, delay, atm) for completed, then failed}.
+ *
+ * Redis services that bill per command (Upstash) count every redis.call, so the script makes as few
+ * as it can: an empty list is not read, and the sampled ids of a short window come from one ZRANGE.
  */
 export const HISTORY_READING = `
 local base, from, to, cap, edge = KEYS[1], ARGV[1], ARGV[2], tonumber(ARGV[3]), tonumber(ARGV[4])
 local head, rows = {}, {}
+-- The newest event this reading covers: anything written after it is a change next time.
+local last = redis.call('XREVRANGE', base .. 'events', '+', '-', 'COUNT', 1)[1]
 for _, state in ipairs({'completed', 'failed'}) do
   local key = base .. state
   local n = redis.call('ZCOUNT', key, '(' .. from, to)
@@ -1009,13 +1068,22 @@ for _, state in ipairs({'completed', 'failed'}) do
   head[#head + 1] = n
   head[#head + 1] = before
   head[#head + 1] = counter and tonumber(counter) or -1
-  head[#head + 1] = tonumber(redis.call('ZRANGE', key, 0, 0, 'WITHSCORES')[2]) or 0
-  head[#head + 1] = redis.call('ZCARD', key)
+  -- Only the count without BullMQ's counter needs to know what Redis still keeps.
+  if counter then
+    head[#head + 1] = -1
+    head[#head + 1] = -1
+  else
+    head[#head + 1] = tonumber(redis.call('ZRANGE', key, 0, 0, 'WITHSCORES')[2]) or 0
+    head[#head + 1] = redis.call('ZCARD', key)
+  end
   head[#head + 1] = k
   if k > 0 then
     local first = redis.call('ZCOUNT', key, '-inf', from)
+    local ids = n <= 4 * cap and redis.call('ZRANGE', key, first, first + n - 1) or nil
     for i = 0, k - 1 do
-      local id = redis.call('ZRANGE', key, first + math.floor(i * n / k), first + math.floor(i * n / k))[1]
+      local at = math.floor(i * n / k)
+      local id
+      if ids then id = ids[at + 1] else id = redis.call('ZRANGE', key, first + at, first + at)[1] end
       local f = id and redis.call('HMGET', base .. id, 'timestamp', 'processedOn', 'finishedOn', 'delay', 'atm', 'opts') or {}
       -- BullMQ sets the hash's delay to 0 when it promotes a delayed job; opts keeps the delay asked for.
       local delay = tonumber(f[4]) or 0
@@ -1025,10 +1093,11 @@ for _, state in ipairs({'completed', 'failed'}) do
     end
   end
 end
-local waiting = redis.call('LLEN', base .. 'wait') + redis.call('LLEN', base .. 'paused') + redis.call('ZCARD', base .. 'prioritized')
+local lengths = {wait = redis.call('LLEN', base .. 'wait'), paused = redis.call('LLEN', base .. 'paused')}
+local waiting = lengths.wait + lengths.paused + redis.call('ZCARD', base .. 'prioritized')
 local oldest = 0
 for _, list in ipairs({'wait', 'paused'}) do
-  local id = redis.call('LINDEX', base .. list, -1)
+  local id = lengths[list] > 0 and redis.call('LINDEX', base .. list, -1) or nil
   if id and string.sub(id, 1, 2) == '0:' then id = redis.call('LINDEX', base .. list, -2) end
   if id then
     local f = redis.call('HMGET', base .. id, 'timestamp', 'delay')
@@ -1038,6 +1107,7 @@ for _, list in ipairs({'wait', 'paused'}) do
 end
 head[#head + 1] = waiting
 head[#head + 1] = oldest
+head[#head + 1] = last and last[1] or ''
 for _, v in ipairs(rows) do head[#head + 1] = v end
 return head
 `

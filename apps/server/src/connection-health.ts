@@ -1,6 +1,6 @@
-// Connection health for the Connections page: a PING and INFO every 10 s on each connection's one
-// shared client, plus what Bullship found under its prefix. Also tests a URL before it is saved,
-// on a short-lived client of its own.
+// Connection health for the Connections page: a PING and INFO on each connection's one shared
+// client, at most every 10 s and only while someone asks, plus what Bullship found under its prefix.
+// Also tests a URL before it is saved, on a short-lived client of its own.
 import type { Redis } from 'ioredis'
 import { connectionProblems, type ConnectionHealth, type ConnectionTest, type RedisFacts } from '@bullship/shared'
 import type { QueueService } from './queues.ts'
@@ -64,14 +64,13 @@ export class ConnectionMonitor {
     this.service = service
   }
 
+  /** Checks every connection once, so the first visit has answers; later checks wait for someone to ask. */
   start(ids: () => string[]) {
-    const tick = () => {
-      for (const id of ids()) void this.check(id)
+    for (const id of ids()) void this.check(id)
+    this.timer = setInterval(() => {
       for (const id of this.entries.keys()) if (!this.pool.connection(id)) this.entries.delete(id)
-    }
-    this.timer = setInterval(tick, HEALTH_INTERVAL_MS)
+    }, HEALTH_INTERVAL_MS)
     this.timer.unref()
-    tick()
   }
 
   stop() {
@@ -110,9 +109,10 @@ export class ConnectionMonitor {
     }
   }
 
-  /** The connection's health, with its queues found, those needing attention, and workers. */
+  /** The connection's health, with its queues found, those needing attention, and workers. Checked again when 10 s old. */
   async health(id: string, fresh = false): Promise<ConnectionHealth> {
-    if (fresh || !this.entries.get(id)?.checkedAt) await this.check(id)
+    const checkedAt = this.entries.get(id)?.checkedAt
+    if (fresh || !checkedAt || Date.now() - checkedAt >= HEALTH_INTERVAL_MS) await this.check(id)
     const e = this.entries.get(id) ?? { facts: {} }
     const base = {
       id,

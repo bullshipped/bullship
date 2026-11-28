@@ -42,7 +42,7 @@ import type {
   WorkerTabRow,
 } from '@bullship/shared'
 import { ALERT_POINTS, ALERT_STEP_MS, JOB_STATES, JOB_TABS, queueMatches } from '@bullship/shared'
-import { SharedResults } from './cache.ts'
+import { BoundedCache, SharedResults } from './cache.ts'
 import type { RedisPool } from './redis-pool.ts'
 import {
   DEFAULT_GROUPING,
@@ -68,6 +68,7 @@ import {
   QUEUE_BACKLOG,
   JOB_SUMMARIES,
   QUEUE_LIST,
+  LAST_EVENTS,
   QUEUE_METRICS,
   SCHEDULER_RUNS,
   SORT_JOBS,
@@ -119,6 +120,23 @@ export const LIMITS = {
   flowDetailNodes: 1_000,
   flowFanout: 50,
   flowGroupRead: 2_000,
+  /** Event streams asked about per XREAD when checking which queues changed. */
+  changeBatch: 100,
+}
+
+/**
+ * History and alerts skip queues whose event stream didn't move, but still read each one in full
+ * this often, for writes that add no event (a drain by another tool, say). Each queue has its own
+ * moment in the cycle, so these reads spread out instead of landing on one tick.
+ */
+export const REFRESH_MS = 5 * 60_000
+
+/** True when a full read of `name` last done at `last` is due again at `now`. */
+export function refreshDue(name: string, last: number, now: number): boolean {
+  let h = 0
+  for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) | 0
+  const phase = Math.abs(h) % REFRESH_MS
+  return Math.floor((now + phase) / REFRESH_MS) !== Math.floor((last + phase) / REFRESH_MS)
 }
 
 const LIST_STATES = new Set<JobState>(['waiting', 'active', 'paused'])
@@ -151,10 +169,11 @@ type ScriptClient = Redis & {
   bsFlowRoots(prefix: string, ...args: Array<string | number>): Promise<string>
   bsFlowTree(rootKey: string, ...args: Array<string | number>): Promise<string>
   bsStalled(eventsKey: string, since: number, budget: number): Promise<number[]>
+  bsLastEvents(keys: number, ...eventsKeys: string[]): Promise<string[]>
 }
 
-/** One queue's raw history reading (see HISTORY_READING), or null when Redis refused the script. */
-export type HistoryRow = number[] | null
+/** One queue's raw history reading (see HISTORY_READING) and its newest event id, or null when Redis refused the script. */
+export type HistoryRow = { values: number[]; eventId: string } | null
 
 const withScripts = new WeakSet<Redis>()
 function scripts(client: Redis): ScriptClient {
@@ -176,6 +195,7 @@ function scripts(client: Redis): ScriptClient {
     client.defineCommand('bsList', { numberOfKeys: 1, lua: QUEUE_LIST })
     client.defineCommand('bsStalled', { numberOfKeys: 1, lua: STALLED_EVENTS })
     client.defineCommand('bsHistory', { numberOfKeys: 1, lua: HISTORY_READING })
+    client.defineCommand('bsLastEvents', { lua: LAST_EVENTS })
     withScripts.add(client)
   }
   return client as ScriptClient
@@ -225,9 +245,26 @@ export class QueueService {
   private readonly counts = new SharedResults<QueueSummary[]>({ max: 64, ttlMs: 2_000, refreshAhead: 4_000 })
   private readonly clients = new SharedResults<string | null>({ max: 64, ttlMs: 5_000 })
   private readonly scrapes = new SharedResults<ScrapedConnection>({ max: 64, ttlMs: 5_000 })
-  // Scrapes run around the clock, so they rediscover queues once a minute: on a Redis with a
-  // million keys, each discovery SCANs for about half a second of Redis time.
-  private readonly scrapeNames = new SharedResults<{ names: string[]; truncated: boolean }>({ max: 64, ttlMs: 60_000 })
+  /** Per connection, each queue's row in the last queue list and its newest event then, for liveOverview. */
+  private readonly lastList = new BoundedCache<
+    string,
+    Map<string, { eventId: string; at: number; minute: number; quiet: boolean; row: QueueSummary }>
+  >({ max: 64, ttlMs: 30 * 60_000 })
+  /** Per connection, each queue's last scrape and its newest event then, for skipping quiet queues. */
+  private readonly lastScrape = new BoundedCache<
+    string,
+    Map<
+      string,
+      { eventId: string; at: number; fullAt: number; quiet: boolean; queue: ScrapedConnection['queues'][number] }
+    >
+  >({ max: 64, ttlMs: 30 * 60_000 })
+  // Scrapes, history and alerts run around the clock, so they rediscover queues once a minute: on a
+  // Redis with a million keys, each discovery SCANs for about half a second of Redis time, in a
+  // thousand SCAN calls, which a Redis billed per command charges one by one.
+  private readonly backgroundNames = new SharedResults<{ names: string[]; truncated: boolean }>({
+    max: 64,
+    ttlMs: 60_000,
+  })
   // Scripts that read many jobs: identical calls within 2 s share one run, and see heavy().
   private readonly heavyResults = new SharedResults<unknown>({ max: 128, ttlMs: 2_000 })
   private readonly heavyQueue = new Map<string, Promise<unknown>>()
@@ -236,6 +273,8 @@ export class QueueService {
   private readonly groupings = new WeakMap<string[], Map<string, { grouping: GroupingSettings; groupCount: number }>>()
   /** Queues in a failure spike on their last read, by connection and name; see healthOf. */
   private readonly spiking = new Set<string>()
+  /** When Bullship last wrote to a queue, by connection and name, for changedQueues. */
+  private readonly touched = new BoundedCache<string, number>({ max: 10_000, ttlMs: 3_600_000 })
 
   /** Settings › Redaction, applied to every job this service reads. */
   readonly redaction: RedactionStore
@@ -302,9 +341,12 @@ export class QueueService {
     return `${this.prefix(connectionId)}:${queue}:`
   }
 
-  /** Every queue name on the connection (cached like the queue list), for the grouping preview. */
-  async listNames(connectionId: string): Promise<{ names: string[]; truncated: boolean }> {
-    const { names, truncated } = await this.discover(connectionId)
+  /**
+   * Every queue name on the connection, cached like the queue list. background: for work that runs
+   * whether anyone looks or not (history, alerts), which rediscovers queues once a minute.
+   */
+  async listNames(connectionId: string, background = false): Promise<{ names: string[]; truncated: boolean }> {
+    const { names, truncated } = await this.discover(connectionId, background ? this.backgroundNames : this.queueNames)
     return { names, truncated }
   }
 
@@ -499,7 +541,7 @@ export class QueueService {
    */
   private allQueues(connectionId: string, names = this.queueNames): Promise<QueueSummary[]> {
     return this.counts.run(connectionId, async () =>
-      this.overview(connectionId, (await this.discover(connectionId, names)).names)
+      this.liveOverview(connectionId, (await this.discover(connectionId, names)).names)
     )
   }
 
@@ -534,6 +576,45 @@ export class QueueService {
       byKey.set(key, found)
     }
     return found
+  }
+
+  /**
+   * overview() for the queue list, reading again only the queues that changed. A queue whose event
+   * stream didn't move since it was last read keeps its counts and 30-minute figures until the
+   * minute turns (when those figures shift), with its workers and health worked out again, so an
+   * open page costs little more than its busy queues.
+   */
+  private async liveOverview(connectionId: string, names: string[]): Promise<QueueSummary[]> {
+    const now = Date.now()
+    const minute = Math.floor(now / 60_000)
+    let last = this.lastList.get(connectionId)
+    if (!last) this.lastList.set(connectionId, (last = new Map()))
+    const ask = names.flatMap((name) => {
+      const s = last.get(name)
+      return s?.quiet && s.minute === minute ? [{ name, eventId: s.eventId, since: s.at }] : []
+    })
+    const changed = ask.length ? await this.changedQueues(connectionId, ask) : new Set<string>()
+    const quiet = new Set(ask.filter((q) => !changed.has(q.name)).map((q) => q.name))
+    const toRead = names.filter((name) => !quiet.has(name))
+    // Noted before the queues are read, so an event that comes meanwhile is a change next time.
+    const ids = toRead.length ? await this.lastEventIds(connectionId, toRead) : []
+    const [read, workers] = await Promise.all([
+      toRead.length ? this.overview(connectionId, toRead) : [],
+      quiet.size ? this.workerCounts(connectionId) : null,
+    ])
+    toRead.forEach((name, i) => {
+      const unmoved = ids[i] !== '' && last.get(name)?.eventId === ids[i]
+      last.set(name, { eventId: ids[i], at: now, minute, quiet: unmoved, row: read[i] })
+    })
+    const live = new Set(names)
+    for (const name of last.keys()) if (!live.has(name)) last.delete(name)
+    return names.map((name) => {
+      const s = last.get(name)!
+      if (!quiet.has(name)) return s.row
+      s.at = now
+      const withStats = { ...s.row, workers: workers ? (workers.get(name) ?? 0) : null }
+      return { ...withStats, health: this.health(connectionId, withStats) }
+    })
   }
 
   async listQueues(
@@ -649,51 +730,94 @@ export class QueueService {
   }
 
   /**
-   * For /api/metrics: the queue list's cached overview (the same reads a page load makes, with queue
-   * names rediscovered once a minute), plus one
-   * pipeline of O(1) reads per queue: BullMQ's running completed and failed totals, and the oldest
-   * waiting job's id, then a second pipeline for those jobs' timestamps. Shared for 5 s, so several
-   * scrapers cost one.
+   * For /api/metrics, with queue names rediscovered once a minute. Shared for 5 s, so several
+   * scrapers cost one. Scrapers run around the clock, so a queue with no new events since the last
+   * scrape keeps its figures (as history and alerts do), with only its workers counted again; the
+   * rest are read by scrapeQueues.
    */
   scrape(connectionId: string): Promise<ScrapedConnection> {
     return this.scrapes.run(connectionId, async () => {
-      const { truncated } = await this.discover(connectionId, this.scrapeNames)
-      const all = await this.allQueues(connectionId, this.scrapeNames)
-      const redis = await this.pool.get(connectionId)
-      const prefix = this.prefix(connectionId)
-      const pipeline = redis.pipeline()
-      for (const q of all) {
-        const base = `${prefix}:${q.name}:`
-        pipeline.hget(`${base}metrics:completed`, 'count')
-        pipeline.hget(`${base}metrics:failed`, 'count')
-        // BullMQ pushes new jobs on the left, so the oldest waiting job is at the right end.
-        pipeline.lindex(`${base}wait`, -1)
-      }
-      const results = (await pipeline.exec()) ?? []
-      throwIfLost(results)
-      const value = (i: number) => (results[i]?.[0] ? null : (results[i]?.[1] as string | null))
-      const oldest = all.map((_, i) => value(i * 3 + 2))
-      const stamps = redis.pipeline()
-      all.forEach((q, i) => oldest[i] && stamps.hget(`${prefix}:${q.name}:${oldest[i]}`, 'timestamp'))
-      const times = stamps.length ? ((await stamps.exec()) ?? []) : []
-      throwIfLost(times)
-      let t = 0
-      const queues = all.map((q, i) => {
-        const completed = value(i * 3)
-        const failed = value(i * 3 + 1)
-        const added = oldest[i] ? Number(times[t++]?.[1]) || null : null
-        return {
-          name: q.name,
-          counts: q.counts,
-          isPaused: q.isPaused,
-          workers: q.workers,
-          completedTotal: completed === null ? null : Number(completed),
-          failedTotal: failed === null ? null : Number(failed),
-          oldestWaitingAddedAt: added,
-        }
+      const now = Date.now()
+      const { names, truncated } = await this.discover(connectionId, this.backgroundNames)
+      let last = this.lastScrape.get(connectionId)
+      if (!last) this.lastScrape.set(connectionId, (last = new Map()))
+      const ask = names.flatMap((name) => {
+        const s = last.get(name)
+        return s?.quiet && !refreshDue(name, s.fullAt, now) ? [{ name, eventId: s.eventId, since: s.at }] : []
       })
+      const changed = ask.length ? await this.changedQueues(connectionId, ask) : new Set<string>()
+      const quiet = new Set(ask.filter((q) => !changed.has(q.name)).map((q) => q.name))
+      const toRead = names.filter((name) => !quiet.has(name))
+      // Noted before the queues are read, so an event that comes meanwhile is a change next time.
+      const ids = toRead.length ? await this.lastEventIds(connectionId, toRead) : []
+      const [read, workers] = await Promise.all([
+        this.scrapeQueues(connectionId, toRead, toRead.length === names.length),
+        this.workerCounts(connectionId),
+      ])
+      toRead.forEach((name, i) => {
+        const prev = last.get(name)
+        const unmoved = ids[i] !== '' && prev?.eventId === ids[i]
+        last.set(name, { eventId: ids[i], at: now, fullAt: now, quiet: unmoved, queue: read[i] })
+      })
+      for (const name of quiet) last.get(name)!.at = now
+      const live = new Set(names)
+      for (const name of last.keys()) if (!live.has(name)) last.delete(name)
+      const queues = names.map((name) => ({
+        ...last.get(name)!.queue,
+        workers: workers ? (workers.get(name) ?? 0) : null,
+      }))
       return { queues, truncated }
     })
+  }
+
+  /**
+   * The queue list's overview of these queues (cached when it is all of them: the same reads a page
+   * load makes), plus one pipeline of O(1) reads per queue: BullMQ's running completed and failed
+   * totals, and the oldest waiting job's id, then a second pipeline for those jobs' timestamps.
+   */
+  private async scrapeQueues(
+    connectionId: string,
+    names: string[],
+    everyQueue: boolean
+  ): Promise<ScrapedConnection['queues']> {
+    if (!names.length) return []
+    const all = everyQueue
+      ? await this.allQueues(connectionId, this.backgroundNames)
+      : await this.overview(connectionId, names)
+    const redis = await this.pool.get(connectionId)
+    const prefix = this.prefix(connectionId)
+    const pipeline = redis.pipeline()
+    for (const q of all) {
+      const base = `${prefix}:${q.name}:`
+      pipeline.hget(`${base}metrics:completed`, 'count')
+      pipeline.hget(`${base}metrics:failed`, 'count')
+      // BullMQ pushes new jobs on the left, so the oldest waiting job is at the right end.
+      pipeline.lindex(`${base}wait`, -1)
+    }
+    const results = (await pipeline.exec()) ?? []
+    throwIfLost(results)
+    const value = (i: number) => (results[i]?.[0] ? null : (results[i]?.[1] as string | null))
+    const oldest = all.map((_, i) => value(i * 3 + 2))
+    const stamps = redis.pipeline()
+    all.forEach((q, i) => oldest[i] && stamps.hget(`${prefix}:${q.name}:${oldest[i]}`, 'timestamp'))
+    const times = stamps.length ? ((await stamps.exec()) ?? []) : []
+    throwIfLost(times)
+    let t = 0
+    const queues = all.map((q, i) => {
+      const completed = value(i * 3)
+      const failed = value(i * 3 + 1)
+      const added = oldest[i] ? Number(times[t++]?.[1]) || null : null
+      return {
+        name: q.name,
+        counts: q.counts,
+        isPaused: q.isPaused,
+        workers: q.workers,
+        completedTotal: completed === null ? null : Number(completed),
+        failedTotal: failed === null ? null : Number(failed),
+        oldestWaitingAddedAt: added,
+      }
+    })
+    return queues
   }
 
   /**
@@ -1640,7 +1764,7 @@ export class QueueService {
   async alertTargets(connectionId: string, scope: AlertScope): Promise<string[]> {
     if (scope.kind === 'connection') return ['']
     if (scope.kind === 'queue') return [scope.queue]
-    const { names } = await this.discover(connectionId)
+    const { names } = await this.discover(connectionId, this.backgroundNames)
     return scope.kind === 'all' ? names : names.filter((n) => queueMatches(scope.pattern, n))
   }
 
@@ -1706,12 +1830,13 @@ export class QueueService {
       case 'oldest': {
         // BullMQ adds to the head of wait and workers take from the tail, so the tail waited longest.
         const ids = await run((p, q) => p.lindex(`${keyOf(q)}wait`, -1))
-        const stamps = await run((p, q, i) => {
-          const id = ids[i]?.[1] as string | null
-          if (id) p.hget(`${keyOf(q)}${id}`, 'timestamp')
-          else p.echo('')
-        })
-        targets.forEach((q, i) => {
+        // Only queues with a waiting job are asked for its timestamp; the rest read 0.
+        const waitingIds = targets.flatMap((q, i) => (ids[i]?.[1] ? [[q, ids[i][1] as string]] : []))
+        const p = redis.pipeline()
+        for (const [q, id] of waitingIds) p.hget(`${keyOf(q)}${id}`, 'timestamp')
+        const stamps = waitingIds.length ? ((await p.exec()) ?? []) : []
+        for (const q of targets) values.set(q, 0)
+        waitingIds.forEach(([q], i) => {
           const ts = Number(stamps[i]?.[1])
           values.set(q, ts ? Math.max(0, Math.round((now - ts) / 1000)) : 0)
         })
@@ -1954,6 +2079,8 @@ export class QueueService {
       return await action(q)
     } finally {
       await q.close().catch(() => {})
+      // Some writes (drain, changePriority) add no event, so changedQueues hears of them from here.
+      this.touched.set(`${connectionId}\u0000${queue}`, Date.now())
       this.counts.invalidate(connectionId)
       this.heavyResults.invalidate(`${connectionId}\u0000`)
     }
@@ -1977,13 +2104,80 @@ export class QueueService {
     for (const q of queues) pipeline.bsHistory(this.queueKey(connectionId, q.name), q.from, to, sample, q.edge)
     const results = (await pipeline.exec()) ?? []
     throwIfLost(results)
-    return results.map(([error, value]) => (error ? null : (value as unknown[]).map(Number)))
+    return results.map(([error, value]) => {
+      if (error) return null
+      // Numbers, except the newest event's id after the first 14.
+      const raw = value as Array<number | string>
+      return { values: [...raw.slice(0, 14), ...raw.slice(15)].map(Number), eventId: String(raw[14]) }
+    })
+  }
+
+  /**
+   * Which queues have events newer than the id given for each (its newest event when it was last
+   * read at `since`), or were written to by Bullship since then: one XREAD per LIMITS.changeBatch
+   * queues, so a quiet fleet costs a command or two whatever its size. Each changed stream answers
+   * with one entry. A batch Redis refuses (no XREAD in its ACL, say) counts as changed.
+   */
+  async changedQueues(
+    connectionId: string,
+    seen: Array<{ name: string; eventId: string; since: number }>
+  ): Promise<Set<string>> {
+    const changed = new Set<string>()
+    for (const { name, since } of seen)
+      if ((this.touched.get(`${connectionId}\u0000${name}`) ?? 0) >= since) changed.add(name)
+    const ask = seen.filter((q) => !changed.has(q.name))
+    if (!ask.length) return changed
+    const redis = await this.pool.get(connectionId)
+    const pipeline = redis.pipeline()
+    for (let i = 0; i < ask.length; i += LIMITS.changeBatch) {
+      const batch = ask.slice(i, i + LIMITS.changeBatch)
+      pipeline.xread(
+        'COUNT',
+        1,
+        'STREAMS',
+        ...batch.map((q) => `${this.queueKey(connectionId, q.name)}events`),
+        ...batch.map((q) => q.eventId)
+      )
+    }
+    const results = (await pipeline.exec()) ?? []
+    throwIfLost(results)
+    const head = this.prefix(connectionId).length + 1
+    results.forEach(([error, value], b) => {
+      const batch = ask.slice(b * LIMITS.changeBatch, (b + 1) * LIMITS.changeBatch)
+      if (error) for (const q of batch) changed.add(q.name)
+      else
+        for (const [key] of (value as Array<[string, unknown]> | null) ?? [])
+          changed.add(key.slice(head, -':events'.length))
+    })
+    return changed
+  }
+
+  /** Each queue's newest event id, '' when its stream is empty or missing, read before the queue is, for changedQueues. */
+  async lastEventIds(connectionId: string, names: string[]): Promise<string[]> {
+    const redis = scripts(await this.pool.get(connectionId))
+    const pipeline = redis.pipeline() as unknown as {
+      bsLastEvents(keys: number, ...eventsKeys: string[]): void
+      exec(): Promise<Array<[Error | null, unknown]> | null>
+    }
+    for (let i = 0; i < names.length; i += LIMITS.changeBatch) {
+      const keys = names.slice(i, i + LIMITS.changeBatch).map((n) => `${this.queueKey(connectionId, n)}events`)
+      pipeline.bsLastEvents(keys.length, ...keys)
+    }
+    const results = (await pipeline.exec()) ?? []
+    throwIfLost(results)
+    return results.flatMap(([error, value], b) =>
+      error
+        ? names.slice(b * LIMITS.changeBatch, (b + 1) * LIMITS.changeBatch).map(() => '')
+        : (value as string[]).map(String)
+    )
   }
 
   forgetQueues(connectionId: string) {
     this.queueNames.invalidate(connectionId)
-    this.scrapeNames.invalidate(connectionId)
+    this.backgroundNames.invalidate(connectionId)
     this.scrapes.invalidate(connectionId)
+    this.lastScrape.delete(connectionId)
+    this.lastList.delete(connectionId)
     this.counts.invalidate(connectionId)
     this.heavyResults.invalidate(`${connectionId}\u0000`)
   }

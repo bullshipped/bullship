@@ -216,7 +216,10 @@ with 2,000 jobs each plus the live `pnpm workload`, about 963,000 keys and 2.2 G
 
 ### What Bullship needs from Redis
 
-Reads use `SCAN`, `EVALSHA` and the usual key commands; writes go through BullMQ's own scripts.
+Reads use `SCAN`, `EVALSHA`, `XREAD` and the usual key commands; writes go through BullMQ's own
+scripts. History, alerts and `/api/metrics` read only the queues with new BullMQ events since their
+last reading (one `XREAD` asks about 100 queues), plus each queue in full every 5 minutes, so a
+quiet fleet costs few commands on a Redis billed per command.
 `INFO` (memory and version on the Connections page, the Redis memory alert) and `CLIENT LIST`
 (worker counts) are optional: with an ACL user that lacks them, Bullship works and shows workers
 as unknown. For example: `ACL SETUSER bullship on >password ~bull:* ~bullship:* &* +@all -@dangerous +info +client|list`.
@@ -369,13 +372,14 @@ pnpm bench 300 20000 10
 | --- | ---: | ---: |
 | Start until ready (ms) | 156 (150–202) | 260 (255–277) |
 | Idle RSS after start (MB) | 73 | 81 |
+| Redis commands per minute, nobody looking | 46 | 46 |
 | Queue list: peak RSS (MB) | 92 | 96 |
 | Redis connections held | 1 | 1 |
 | Queue list: refresh polled every 2.5 s, median (ms) | 6 (6–7) | 13 (10–13) |
 | Queue list: polled response size (KB) | 44 | 44 |
 | Queue list: cold refresh, median (ms) | 35 (33–37) | 47 (42–49) |
 | Queue list: Redis CPU per cold refresh (ms) | 19.5 (19.4–22.6) | 20.2 (19.9–20.8) |
-| Queue list: Redis commands per cold refresh | 3949 | 3948 |
+| Queue list: Redis commands per cold refresh | 35 | 34 |
 | Failed jobs page: response size (KB) | 27 | 27 |
 | Failed jobs page: median time (ms) | 4 (4–6) | 6 (6–7) |
 | Failed jobs page: peak RSS (MB) | 95 | 98 |
@@ -392,8 +396,17 @@ bar, the sidebar's list and the sidebar's attention list (four requests, each wi
 when signed in). "Polled" is 10 refreshes 2.5 s apart; "cold" is three refreshes, each after 6 s
 without one, so nothing that warms up while a page polls helps it. Redis CPU is the time Redis's
 main thread spent during a cold refresh, socket reads and writes included, and it includes
-rediscovering queues with SCAN once Bullship's 10-second list of names expires. With 4 queues (the
-big one and 3 others, `pnpm bench 3 20000 10`) and with 301:
+rediscovering queues with SCAN once Bullship's 10-second list of names expires.
+
+The two Redis command rows count what a Redis billed per command, such as Upstash pay-as-you-go,
+bills: every command and every one a Lua script runs, but not `PING` or `INFO`. They were measured
+in one run each, as were Bull Board's 720 commands a minute nobody looking and Durabull's 2; before
+Bullship skipped quiet queues, its counts were 17,376 a minute and 3,919 per cold refresh. The
+seeded queues get no new jobs, so the queue list and the background readers only ask Redis whether
+any queue changed: one `XREAD` per 100 queues. With live workers on a quarter of 20 queues, nobody
+looking costs about 6.5 commands a second (about $33 a month on Upstash pay-as-you-go), and with a
+quarter of 300 queues busy, about 75. With 4 queues (the big one and 3 others,
+`pnpm bench 3 20000 10`) and with 301:
 
 | Measure, 4 → 301 queues | Bullship |
 | --- | ---: |

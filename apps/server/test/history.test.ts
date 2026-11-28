@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { after, test } from 'node:test'
 import { Redis } from 'ioredis'
 import { HistoryService } from '../src/history.ts'
-import { QueueService } from '../src/queues.ts'
+import { QueueService, refreshDue } from '../src/queues.ts'
 import { RedisPool } from '../src/redis-pool.ts'
 
 const url = process.env.REDIS_URL || 'redis://localhost:6379'
@@ -125,4 +125,68 @@ test('the Metrics page puts the queue that got slower first, ignores changes on 
     [['m-few', null]]
   )
   assert.equal(page.completed, 63)
+})
+
+test('a quiet queue is read again only after an event, keeps its backlog meanwhile, and is reread in full every 5 minutes', async () => {
+  const minute = 60_000
+  const own = `${prefix}q`
+  const ownPool = new RedisPool([{ id: 'q', name: 'Quiet', url, prefix: own }])
+  const sampler = await HistoryService.open(new QueueService(ownPool), { dataDir: join(dataDir, 'quiet') })
+  const base = `${own}:z:`
+  // Start on the queue's own 5-minute full read, so the next one is at m0 + 5 min.
+  let m0 = Date.now() - 30 * minute
+  while (!refreshDue('z', m0 - 1, m0)) m0++
+  await redis.hset(`${base}meta`, 'opts.maxLenEvents', '10000')
+  await redis.xadd(`${base}events`, '*', 'event', 'added', 'jobId', 'w1')
+  for (const id of ['w1', 'w2', 'w3']) {
+    await redis.hset(`${base}${id}`, { name: 'job', data: '{}', timestamp: String(m0 - minute) })
+    await redis.lpush(`${base}wait`, id)
+  }
+  const reads: number[] = []
+  const tick = async (t: number) => {
+    await sampler.tick(t, ['q'])
+    reads.push(sampler.lastRound.get('q')!.read)
+  }
+  try {
+    for (let t = m0 + 15_000; t <= m0 + 2 * minute; t += 15_000) await tick(t)
+    // Read twice, then the stream hadn't moved, so the queue was only asked about.
+    assert.deepEqual(reads, [1, 1, 0, 0, 0, 0, 0, 0])
+
+    // A job finishes with its event: read at the next tick and counted in its minute.
+    const id = 'c1'
+    await redis.hset(`${base}${id}`, {
+      name: 'job',
+      timestamp: String(m0 + 2 * minute + 1_000),
+      processedOn: String(m0 + 2 * minute + 2_000),
+      finishedOn: String(m0 + 2 * minute + 5_000),
+      atm: '1',
+    })
+    await redis.zadd(`${base}completed`, m0 + 2 * minute + 5_000, id)
+    await redis.xadd(`${base}events`, '*', 'event', 'completed', 'jobId', id)
+    await tick(m0 + 2 * minute + 15_000)
+    // Read at the next tick, and the one after, since the stream had moved.
+    await tick(m0 + 2 * minute + 30_000)
+    assert.deepEqual(reads.slice(-2), [1, 1])
+
+    // Another tool drains the backlog, which BullMQ writes no event for: its full read at m0 + 5 min sees it.
+    await redis.del(`${base}wait`)
+    const before = reads.length
+    for (let t = m0 + 2 * minute + 45_000; t <= m0 + 9 * minute; t += 15_000) await tick(t)
+    assert.equal(reads.slice(before).filter(Boolean).length, 1)
+    assert.equal(reads[before + (5 * minute - 2 * minute - 45_000) / 15_000], 1)
+
+    const h = sampler.queue('q', 'z', '1h', m0 + 10 * minute)
+    const at = (t: number) => Math.floor((t - h.start) / h.stepMs)
+    assert.equal(h.completedPerMin[at(m0 + 2 * minute + 5_000)], 1)
+    // The minutes it wasn't read still show the backlog, until the full read after the drain.
+    assert.deepEqual(
+      [1, 2, 3, 4].map((m) => h.waiting[at(m0 + m * minute)]),
+      [3, 3, 3, 3]
+    )
+    assert.equal(h.waiting[at(m0 + 8 * minute)], 0)
+  } finally {
+    const keys = await redis.keys(`${own}:*`)
+    if (keys.length) await redis.del(...keys)
+    await ownPool.close()
+  }
 })

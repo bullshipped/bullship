@@ -99,6 +99,8 @@ All settings are environment variables:
 | `BULLSHIP_AUTH_SECRET` | generated | Signs sessions; when unset, a random one is saved as `auth-secret` in the data directory |
 | `BULLSHIP_URL` | from each request | The address people open, such as `https://bullship.example.com`; an `https` URL makes session cookies `Secure`. Links in alerts and password reset emails use it |
 | `BULLSHIP_TRUSTED_PROXIES` | | Addresses or CIDRs of your reverse proxies, comma-separated; sign-in rate limits then count the client address they forward (see [Behind a reverse proxy](#behind-a-reverse-proxy)) |
+| `BULLSHIP_ALLOWED_HOSTS` | | Host names people open Bullship at besides `BULLSHIP_URL`'s, comma-separated, such as `bullship.corp.example`; `*` allows any (see [Security](#security)) |
+| `BULLSHIP_BLOCK_PRIVATE_ADDRESSES` | `false` | `true` stops connections and alert destinations added in the app from reaching loopback, private, link-local (cloud metadata) and other non-public addresses, for a Bullship whose admins shouldn't see into its network |
 | `BULLSHIP_SMTP_URL` | | An SMTP server, `smtp://user:pass@host:587` or `smtps://user:pass@host:465`: email alert destinations, and with `BULLSHIP_URL` password reset by email |
 | `BULLSHIP_SMTP_FROM` | `Bullship <bullship@<smtp host>>` | The From address of Bullship's email |
 | `BULLSHIP_HISTORY_DAYS` | `30` | Days of metrics history to keep, 1 to 90 (90 adds a 90-day range); `0` turns it off |
@@ -151,7 +153,9 @@ the client's address, so sign-in rate limits count each person and not the proxy
 BULLSHIP_URL=https://bullship.example.com BULLSHIP_TRUSTED_PROXIES=127.0.0.1,10.0.0.0/8
 ```
 
-The proxy must pass `Host` and append to `X-Forwarded-For`. Bullship polls over plain HTTP, so
+The proxy must pass `Host` and append to `X-Forwarded-For`. Requests from a trusted proxy may name
+any host; without `BULLSHIP_TRUSTED_PROXIES`, the host the proxy passes must be `BULLSHIP_URL`'s
+or one in `BULLSHIP_ALLOWED_HOSTS` (see [Security](#security)). Bullship polls over plain HTTP, so
 no WebSocket settings are needed. With Caddy, `reverse_proxy localhost:3200` does all of this;
 with nginx:
 
@@ -247,7 +251,13 @@ made-up `X-Forwarded-For` is ignored unless it comes from a proxy in
 `BULLSHIP_TRUSTED_PROXIES`), and sessions are cookies that last 7 days. Requests are capped at
 1 MB (16 MB for editing a job's data) before anything reads them. Writes must come from
 Bullship's own page: the server refuses ones a browser sends from another site and form or text
-bodies, and pages carry a Content-Security-Policy that also forbids framing them. Every change
+bodies, and pages carry a Content-Security-Policy that also forbids framing them. Bullship
+answers only at host names it is meant to be reached at, so another site can't point its own
+name at Bullship's address and use it as its own (DNS rebinding): `BULLSHIP_URL`'s host, those in
+`BULLSHIP_ALLOWED_HOSTS`, IP addresses, names without a dot (`localhost`, a Docker service name),
+and names under `.localhost`, `.local`, `.internal` and `.home.arpa`. Any other name gets 421 and a
+line in the log saying what to set. Job writes act only on jobs, never on the queue's own keys,
+and job filters read a bounded number of jobs and bytes, one heavy read at a time per connection. Every change
 someone makes (job and queue actions, limits, alert rules, connections, people) is recorded with
 who made it in Settings › Activity, for admins, for 90 days. Accounts and sessions are in `auth.db` in the data directory (SQLite through
 Node's built-in `node:sqlite`, with Better Auth), and passwords are stored as scrypt hashes.
@@ -275,10 +285,13 @@ where `*` is any one key or list item.
 
 The server replaces hidden values with "••• hidden" before anything leaves it: job data, return
 values and progress, and in logs, errors and stack traces the value after a hidden name (such as
-`password=…` or `Authorization: Bearer …`). The app, the API and MCP all get the same hidden
+`password=…` or `Authorization: Bearer …`), and the password in URLs (`postgres://app:…@db`). A
+payload too big to show whole is cut off at the first hidden name, and anything nested more than
+64 levels deep is hidden. The app, the API and MCP all get the same hidden
 copy. "Data contains" search runs on the payload with hidden values emptied, so guessing a secret
 finds nothing. Jobs whose data has hidden fields can't be edited or duplicated in Bullship. Error
-group fingerprints and queue names are not redacted. The list is saved in `redaction.json` in the
+group fingerprints hide the same values. Queue names and job names are not redacted, nor are
+secrets in free text without a name before them. The list is saved in `redaction.json` in the
 data directory.
 
 ### API tokens and MCP
@@ -318,7 +331,8 @@ the key outside the data directory, for example in a secret manager. Adding a co
 the server connect to the host the admin names; to rule that out, set
 `BULLSHIP_CONNECTIONS_EDITABLE=false` and configure connections with environment variables only.
 
-Development: `pnpm dev` (API with reload on :3200, Vite on :5173). `pnpm workload` runs a demo
+Development: `pnpm dev` (API with reload on :3200, Vite on :5173; it answers at any host name,
+so it works behind a portal or tunnel). `pnpm workload` runs a demo
 workload with a failing queue and a queue without workers; `pnpm test` runs the integration
 tests against `REDIS_URL`. In development, the first visit to http://localhost:5173 asks for the
 admin account too; accounts are kept in `~/.bullship` unless `BULLSHIP_DATA_DIR` says otherwise.

@@ -1,6 +1,8 @@
 // Alert rules, evaluated by Bullship's server every 30 seconds. BullMQ has no alerts, so the rules,
 // the recorded readings and the history live in Bullship's own SQLite file (<dataDir>/alerts.db,
 // node:sqlite), not in the Redis being watched: a full or unreachable Redis is what an alert is for.
+import { request as httpRequest } from 'node:http'
+import { request as httpsRequest } from 'node:https'
 import { createHmac, randomUUID, scryptSync } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
@@ -33,6 +35,7 @@ import {
 } from '@bullship/shared'
 import { ConnectionInputError, decrypt, encrypt, hostOf } from './connections.ts'
 import type { Mailer } from './mail.ts'
+import { assertAllowedAddress, guardedLookup } from './net-guard.ts'
 import type { QueueService } from './queues.ts'
 import type { RedisPool } from './redis-pool.ts'
 
@@ -424,6 +427,10 @@ export class AlertService {
   }
 
   create(conn: string, input: AlertRuleInput, by: string): AlertRule {
+    // Every rule is read on every 30 s tick, so their number bounds the evaluator's Redis work.
+    const n = Number((this.db.prepare('SELECT count(*) AS n FROM rules WHERE conn = ?').get(conn) as { n: number }).n)
+    if (n >= MAX_RULES)
+      throw new ConnectionInputError(`A connection has at most ${MAX_RULES} alert rules; remove one you no longer need`)
     const rule: AlertRule = { ...this.check(input), id: randomUUID().slice(0, 8), createdAt: Date.now(), createdBy: by }
     this.saveRule(rule, conn)
     return rule
@@ -867,9 +874,12 @@ function maskTarget(kind: DestinationKind, target: string): string {
   }
 }
 
-/** Sends one message. Answers the HTTP status, or throws with the status or network error. */
+/** Alert rules per connection. */
+const MAX_RULES = 100
+
 const NO_SMTP = 'Email needs an SMTP server: set BULLSHIP_SMTP_URL, or use Slack, PagerDuty or a webhook'
 
+/** Sends one message. Answers the HTTP status, or throws with the status or network error. */
 async function post(
   kind: DestinationKind,
   target: string,
@@ -917,14 +927,36 @@ async function post(
   const json = JSON.stringify(body)
   if (kind === 'webhook' && extra.secret)
     headers['x-bullship-signature'] = `sha256=${createHmac('sha256', extra.secret).update(json).digest('hex')}`
-  const res = await fetch(url, {
-    method: 'POST',
-    headers,
-    body: json,
-    signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
-    redirect: 'error',
+  const { status, statusText } = await send(url, headers, json)
+  if (status < 200 || status > 299) throw Object.assign(new Error(`${status} ${statusText}`.trim()), { status })
+  return { status }
+}
+
+/**
+ * POSTs the body and answers the status. Redirects are not followed (a 3xx is a failed send). The
+ * address goes through guardedLookup, so with BULLSHIP_BLOCK_PRIVATE_ADDRESSES a destination
+ * can't reach the network Bullship runs in, even with a name whose DNS answer changes.
+ */
+function send(url: string, headers: Record<string, string>, body: string) {
+  const u = new URL(url)
+  const request = u.protocol === 'https:' ? httpsRequest : httpRequest
+  assertAllowedAddress(u.hostname)
+  return new Promise<{ status: number; statusText: string }>((resolve, reject) => {
+    const req = request(
+      u,
+      {
+        method: 'POST',
+        headers: { ...headers, 'content-length': String(Buffer.byteLength(body)) },
+        lookup: guardedLookup(),
+        signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
+      },
+      (res) => {
+        // Only the status matters; the body is never read.
+        res.destroy()
+        resolve({ status: res.statusCode ?? 0, statusText: res.statusMessage ?? '' })
+      }
+    )
+    req.on('error', reject)
+    req.end(body)
   })
-  await res.body?.cancel()
-  if (!res.ok) throw Object.assign(new Error(`${res.status} ${res.statusText}`.trim()), { status: res.status })
-  return { status: res.status }
 }

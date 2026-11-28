@@ -6,7 +6,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
 import { connectionProblems } from '@bullship/shared'
+import { AlertService } from '../src/alerts.ts'
+import { testConnection } from '../src/connection-health.ts'
 import { ConnectionStore } from '../src/connections.ts'
+import { blockPrivateAddresses, isBlocked } from '../src/net-guard.ts'
+import { QueueService } from '../src/queues.ts'
 import { RedisPool } from '../src/redis-pool.ts'
 
 const url = process.env.REDIS_URL || 'redis://localhost:6379'
@@ -110,4 +114,42 @@ test('BullMQ warns about any eviction policy but noeviction, and Redis before 6.
   assert.deepEqual(connectionProblems({ version: '7.2.4', policy: 'noeviction', mode: 'standalone' }), [])
   // Managed hosts that hide INFO fields are not flagged for what they hide.
   assert.deepEqual(connectionProblems({}), [])
+})
+
+test('BULLSHIP_BLOCK_PRIVATE_ADDRESSES keeps app-added connections and webhooks off local networks', async () => {
+  for (const a of [
+    '127.0.0.1',
+    '10.1.2.3',
+    '172.20.0.1',
+    '192.168.1.1',
+    '169.254.169.254',
+    '::1',
+    'fd00:ec2::254',
+    '::ffff:10.0.0.1',
+  ])
+    assert.ok(isBlocked(a), a)
+  for (const a of ['8.8.8.8', '1.1.1.1', '2606:4700:4700::1111', '172.32.0.1']) assert.ok(!isBlocked(a), a)
+
+  const { pool, store } = open()
+  const alerts = await AlertService.open(pool, new QueueService(pool), { dataDir: join(dir, 'alerts') })
+  blockPrivateAddresses(true)
+  try {
+    // A name is checked by what it resolves to, not by how it looks; nothing is connected to.
+    for (const target of ['redis://127.0.0.1:6379', 'redis://localhost:6379']) {
+      assert.match((await testConnection(target, 'bull')).error ?? '', /private or local address/, target)
+      await assert.rejects(store.add({ name: `Local ${target.length}`, url: target }), /private or local address/)
+    }
+    for (const target of ['http://127.0.0.1:9/hook', 'http://localhost:9/hook', 'http://[::1]:9/hook']) {
+      const hook = await alerts.testUnsaved({ kind: 'webhook', target })
+      assert.equal(hook.ok, false)
+      assert.match(hook.error ?? '', /private or local address/, target)
+    }
+    // The environment's own connections are whoever runs Bullship's choice, and still connect.
+    const envPool = new RedisPool([{ id: 'env', name: 'Env', url, prefix: 'bull', envVar: 'REDIS_URL' }])
+    pools.push(envPool)
+    assert.equal(await (await envPool.get('env')).ping(), 'PONG')
+    assert.equal((await testConnection(url, 'bull', false)).ok, true)
+  } finally {
+    blockPrivateAddresses(false)
+  }
 })

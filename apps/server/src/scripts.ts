@@ -181,10 +181,11 @@ local function hideWalk(t, path, hide)
         end
       end
     end
-    if hit then
+    -- Deeper than 64 levels nothing is checked, so it is emptied too, as redactValue hides it.
+    if hit or (type(v) == 'table' and #path >= 64) then
       t[k] = ''
       hid = true
-    elseif type(v) == 'table' and #path < 64 and hideWalk(v, path, hide) then
+    elseif type(v) == 'table' and hideWalk(v, path, hide) then
       hid = true
     end
     path[#path] = nil
@@ -206,38 +207,6 @@ local function payloadHas(data, needle, hide)
   if not data or not string.find(data, needle, 1, true) then return false end
   return hide == nil or string.find(searchable(data, hide), needle, 1, true) ~= nil
 end
-`
-
-/**
- * Filters job ids by name and/or a plain-text match inside data, in Redis.
- * KEYS[1] queue key prefix, ARGV[1] name needle (lowercase, '' = any), ARGV[2] data needle
- * ('' = any), ARGV[3] redaction rules (JSON, '' for none; see HIDE_LUA), ARGV[4..] ids.
- * Returns the matching ids.
- */
-export const FILTER_JOBS = `${HIDE_LUA}
-local prefix = KEYS[1]
-local nameNeedle = ARGV[1]
-local dataNeedle = ARGV[2]
-local hide = ARGV[3] ~= '' and cjson.decode(ARGV[3]) or nil
-local out = {}
-for i = 4, #ARGV do
-  local id = ARGV[i]
-  local key = prefix .. id
-  local ok = true
-  if nameNeedle ~= '' or dataNeedle ~= '' then
-    local name = redis.call('HGET', key, 'name')
-    if not name then
-      ok = false
-    elseif nameNeedle ~= '' and not string.find(string.lower(name), nameNeedle, 1, true) and not string.find(string.lower(id), nameNeedle, 1, true) then
-      ok = false
-    end
-    if ok and dataNeedle ~= '' then
-      ok = payloadHas(redis.call('HGET', key, 'data'), dataNeedle, hide)
-    end
-  end
-  if ok then out[#out + 1] = id end
-end
-return out
 `
 
 /**
@@ -364,13 +333,35 @@ return table.concat(lines, '\\n')
  * (or HTTP 502 and 504) remain different errors.
  */
 const SIGNATURE_LUA = `
+-- Settings › Redaction's key names ({ name = 1 }, normalized), or nil: their values, and passwords
+-- in URLs, never reach a fingerprint. Each script sets it from its arguments before grouping.
+local SIG_KEYS = nil
+local function sigNorm(s) return (string.gsub(string.lower(s), '[^a-z0-9]', '')) end
+local function sigPair(key, sep, value)
+  if SIG_KEYS[sigNorm(key)] then return key .. sep .. '<hidden>' end
+end
+local function sigScheme(key, sep, scheme, value)
+  local word = string.lower(scheme)
+  if SIG_KEYS[sigNorm(key)] and (string.find(word, '^bearer%s') or string.find(word, '^basic%s') or string.find(word, '^token%s')) then
+    return key .. sep .. '<hidden>'
+  end
+end
+local function sigHide(line)
+  if not SIG_KEYS then return line end
+  line = string.gsub(line, '(%a[%w+.-]*://)([^/%s:@]*):([^@/%s]+)@', '%1%2:<hidden>@')
+  line = string.gsub(line, [=[([%w_%$%-]+)(["']?%s*[:=]%s*)("[^"]*"?)]=], sigPair)
+  line = string.gsub(line, [=[([%w_%$%-]+)(["']?%s*[:=]%s*)('[^']*'?)]=], sigPair)
+  line = string.gsub(line, [=[([%w_%$%-]+)(["']?%s*[:=]%s*)(%a+%s+)([^%s,;&}%]%)"']+)]=], sigScheme)
+  line = string.gsub(line, [=[([%w_%$%-]+)(["']?%s*[:=]%s*)([^%s,;&}%]%)"']+)]=], sigPair)
+  return line
+end
 local function hexid(token)
   if string.find(token, '%d') and string.find(token, '%a') then return '<id>' end
   return token
 end
 local function signature(reason)
   local line = string.match(reason or '', '[^\\n]*') or ''
-  line = string.sub(line, 1, 300)
+  line = sigHide(string.sub(line, 1, 300))
   line = string.gsub(line, '[%w%._%%+%-]+@[%w%.%-]+%.%a+', '<email>')
   line = string.gsub(line, '%x%x%x%x%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%x%x%x%x%x%x%x%x', '<id>')
   line = string.gsub(line, '%f[%w]%x%x%x%x%x%x%x%x+%f[%W]', hexid)
@@ -393,6 +384,7 @@ const MATCH_LUA = `${SIGNATURE_LUA}${HIDE_LUA}
 local function prepare(spec)
   spec.left = spec.maxBytes
   spec.maxBytes = nil
+  if spec.sk then SIG_KEYS = spec.sk end
   if spec.names then
     local set = {}
     for _, n in ipairs(spec.names) do set[n] = true end
@@ -571,10 +563,12 @@ return n
 
 /**
  * Groups the newest ARGV[1] failed jobs by error signature inside Redis.
- * KEYS[1] failed zset, KEYS[2] queue key prefix.
+ * KEYS[1] failed zset, KEYS[2] queue key prefix. ARGV[2] since (ms, '' for all), ARGV[3] the
+ * redaction key names (JSON, '' for none; see SIG_KEYS).
  * Returns the number read, then per group: signature, count, newest job id, first and last finish time (ms).
  */
 export const ERROR_GROUPS = `${SIGNATURE_LUA}
+if ARGV[3] and ARGV[3] ~= '' then SIG_KEYS = cjson.decode(ARGV[3]) end
 local ids
 if ARGV[2] and ARGV[2] ~= '' then
   -- Only jobs that failed since ARGV[2] (ms); the failed set is scored by finish time.
@@ -637,7 +631,8 @@ return out
  * The queue page's Errors tab: groups the newest ARGV[1] failed jobs by fingerprint, in Redis.
  * KEYS[1] failed zset, KEYS[2] queue key prefix. ARGV: sample, window start (ms, 0 = all), slot
  * Window: ARGV[2] count from (ms, 0 = every job), ARGV[3] first slot start, ARGV[4] slot size,
- * ARGV[5] slot count, ARGV[6] now; ARGV[7] resolve times (JSON fingerprint → ms).
+ * ARGV[5] slot count, ARGV[6] now; ARGV[7] resolve times (JSON fingerprint → ms); ARGV[8] the
+ * redaction key names (JSON, '' for none; see SIG_KEYS).
  * Each group carries its first and last failure over the whole sample, plus, for the window,
  * its count, per-slot counts, job names, and up to 200 distinct messages. At most 200 groups.
  * Returns {sampled, oldest finish time, JSON array of groups}.
@@ -645,6 +640,7 @@ return out
 export const ERROR_TAB = `${SIGNATURE_LUA}
 local sample, from, start, slot, slots, now = tonumber(ARGV[1]), tonumber(ARGV[2]), tonumber(ARGV[3]), tonumber(ARGV[4]), tonumber(ARGV[5]), tonumber(ARGV[6])
 local resolved = cjson.decode(ARGV[7])
+if ARGV[8] and ARGV[8] ~= '' then SIG_KEYS = cjson.decode(ARGV[8]) end
 local ids = redis.call('ZREVRANGE', KEYS[1], 0, sample - 1, 'WITHSCORES')
 local groups, order = {}, {}
 local oldest = 0

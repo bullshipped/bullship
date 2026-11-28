@@ -8,7 +8,6 @@ import type {
   JobDetail,
   JobListResponse,
   JobLogsResponse,
-  JobSearchResponse,
   JobSort,
   JobState,
   JobTab,
@@ -59,7 +58,6 @@ import { CronExpressionParser } from 'cron-parser'
 import {
   ERROR_GROUPS,
   ERROR_TAB,
-  FILTER_JOBS,
   FLOW_ROOTS,
   FLOW_TREE,
   FRESH_JOBS,
@@ -86,8 +84,6 @@ export const LIMITS = {
   listBatch: 50,
   maxFieldBytes: 256 * 1024,
   maxReasonChars: 500,
-  searchChunk: 500,
-  searchMaxScanPerRequest: 5_000,
   maxLogPage: 200,
   maxBulk: 1_000,
   errorSample: 500,
@@ -95,6 +91,8 @@ export const LIMITS = {
   maxSortJobs: 10_000,
   /** Event-stream entries read to time a job's earlier attempts (BullMQ trims the stream to about 10,000). */
   maxEventScan: 20_000,
+  /** Queues whose event streams one heavy script batch reads for the stalled-jobs alert metric. */
+  stalledBatch: 8,
   /** Newest waiting jobs read to estimate how fast a stalled backlog grows. */
   backlogSample: 50,
   /** Job filters BullMQ can't index read at most this many of a tab's newest jobs. */
@@ -140,8 +138,7 @@ const NEWEST_FIRST = new Set<JobState>(['completed', 'failed'])
 type ScriptClient = Redis & {
   bsSummaries(prefix: string, maxReason: number, ...ids: string[]): Promise<unknown[]>
   bsDetail(jobKey: string, logsKey: string, max: number): Promise<unknown[]>
-  bsFilter(prefix: string, name: string, data: string, hide: string, ...ids: string[]): Promise<string[]>
-  bsErrors(failedKey: string, prefix: string, sample: number, since?: number): Promise<unknown[]>
+  bsErrors(failedKey: string, prefix: string, sample: number, since: number | '', keys: string): Promise<unknown[]>
   bsBacklog(prefix: string, sample: number): Promise<number[]>
   bsList(prefix: string, ...args: Array<string | number>): Promise<string>
   bsSort(prefix: string, ...args: Array<string | number>): Promise<string[] | number[]>
@@ -164,7 +161,6 @@ function scripts(client: Redis): ScriptClient {
   if (!withScripts.has(client)) {
     client.defineCommand('bsSummaries', { numberOfKeys: 1, lua: JOB_SUMMARIES })
     client.defineCommand('bsDetail', { numberOfKeys: 2, lua: JOB_DETAIL })
-    client.defineCommand('bsFilter', { numberOfKeys: 1, lua: FILTER_JOBS })
     client.defineCommand('bsMetrics', { numberOfKeys: 4, lua: QUEUE_METRICS })
     client.defineCommand('bsErrors', { numberOfKeys: 2, lua: ERROR_GROUPS })
     client.defineCommand('bsSort', { numberOfKeys: 1, lua: SORT_JOBS })
@@ -258,6 +254,12 @@ export class QueueService {
   /** The payload search's rules for the Lua filters; undefined when nothing in job data is hidden. */
   private hideSpec(): ReturnType<typeof luaRules> {
     return luaRules(this.redaction.rules())
+  }
+
+  /** The key names error fingerprints hide (see SIG_KEYS in scripts.ts), as JSON; '' when redaction is off. */
+  private sigKeys(): string {
+    const keys = this.redaction.rules().textKeys
+    return keys.size ? JSON.stringify(Object.fromEntries([...keys].map((k) => [k, 1]))) : ''
   }
 
   /**
@@ -702,8 +704,9 @@ export class QueueService {
   async errorGroups(connectionId: string, queue: string, since?: number): Promise<QueueErrorsResponse> {
     const redis = scripts(await this.pool.get(connectionId))
     const base = this.queueKey(connectionId, queue)
-    const row = (await this.heavy(connectionId, `errors|${base}|${since ?? ''}`, () =>
-      redis.bsErrors(`${base}failed`, base, LIMITS.errorSample, ...(since ? [since] : []))
+    const keys = this.sigKeys()
+    const row = (await this.heavy(connectionId, `errors|${base}|${since ?? ''}|${keys}`, () =>
+      redis.bsErrors(`${base}failed`, base, LIMITS.errorSample, since || '', keys)
     )) as Array<string | number>
     const groups: ErrorGroup[] = []
     for (let i = 1; i < row.length; i += 5) {
@@ -835,9 +838,10 @@ export class QueueService {
       [...entries].filter(([, e]) => e.state === 'resolved').map(([fp, e]) => [fp, e.at])
     )
     const resolved = JSON.stringify(Object.keys(resolvedAt).length ? resolvedAt : { '': 0 })
+    const keys = this.sigKeys()
     const [sampled, oldest, json] = await this.heavy(
       connectionId,
-      `errtab|${base}|${window}|${slotStart}|${resolved}|${failed}|${newest}`,
+      `errtab|${base}|${window}|${slotStart}|${resolved}|${failed}|${newest}|${keys}`,
       () =>
         scripts(redis).bsErrorTab(
           `${base}failed`,
@@ -848,7 +852,8 @@ export class QueueService {
           slotMs,
           slots,
           now,
-          resolved
+          resolved,
+          keys
         )
     )
     const parsed = JSON.parse(json) as unknown
@@ -1221,68 +1226,6 @@ export class QueueService {
     return results.map(([, n]) => Number(n) || 0)
   }
 
-  /**
-   * Name/id/data search across one or more states, scanned in chunks inside Redis. Returns as
-   * soon as a page of matches is found or LIMITS.searchMaxScanPerRequest ids were checked; the
-   * caller continues from nextCursor, an offset into the states laid end to end.
-   * Durabull loads every job in every state into memory instead.
-   */
-  async searchJobs(
-    connectionId: string,
-    queue: string,
-    stateOrStates: JobState | readonly JobState[],
-    query: { name?: string; data?: string },
-    cursor: number,
-    pageSize: number
-  ): Promise<JobSearchResponse> {
-    const states: readonly JobState[] = typeof stateOrStates === 'string' ? [stateOrStates] : stateOrStates
-    const redis = await this.pool.get(connectionId)
-    const base = this.queueKey(connectionId, queue)
-    const size = clamp(pageSize, 1, LIMITS.maxPageSize)
-    const name = (query.name ?? '').toLowerCase()
-    const data = query.data ?? ''
-    const rules = data ? this.hideSpec() : undefined
-    const hide = rules ? JSON.stringify(rules) : ''
-    const totals = await this.stateTotals(redis, base, states)
-    const total = totals.reduce((a, b) => a + b, 0)
-    const matches: Array<{ id: string; state: JobState }> = []
-    let offset = Math.max(0, cursor)
-    let scanned = 0
-    while (matches.length < size && scanned < LIMITS.searchMaxScanPerRequest && offset < total) {
-      let acc = 0
-      let si = 0
-      while (si < states.length && offset >= acc + totals[si]) acc += totals[si++]
-      if (si >= states.length) break
-      const local = offset - acc
-      const n = Math.min(LIMITS.searchChunk, totals[si] - local)
-      const { ids } = await this.rangeIds(redis, base, states[si], local, local + n - 1)
-      const found = ids.length ? await scripts(redis).bsFilter(base, name, data, hide, ...ids) : []
-      let consumed = n
-      for (const id of found) {
-        matches.push({ id, state: states[si] })
-        if (matches.length >= size) {
-          // Resume right after the last match taken.
-          consumed = ids.indexOf(id) + 1
-          break
-        }
-      }
-      offset += consumed
-      scanned += consumed
-    }
-    const stateOf = new Map(matches.map((m) => [m.id, m.state]))
-    return {
-      jobs: await this.summarize(
-        redis,
-        base,
-        matches.map((m) => m.id),
-        (id) => stateOf.get(id)!
-      ),
-      nextCursor: offset >= total ? null : offset,
-      scanned,
-      total,
-    }
-  }
-
   /** One page of the states laid end to end, each in Redis order. Reads only the page. */
   private async concatenatedPage(redis: Redis, base: string, states: readonly JobState[], from: number, size: number) {
     const totals = await this.stateTotals(redis, base, states)
@@ -1331,7 +1274,7 @@ export class QueueService {
     const from = Math.max(0, Math.floor(opts.start) || 0)
     const filter = opts.filter ?? {}
     const filtering = Object.keys(filter).length > 0
-    const spec = filterSpec(filter, this.hideSpec())
+    const spec = filterSpec(filter, this.hideSpec(), this.sigKeys())
     const fresh = opts.since ? this.freshCount(connectionId, redis, base, opts.tab, opts.since, spec) : undefined
     // Awaited only after the page reads; if one of those throws first (Redis dropped), this one's
     // rejection must not go unhandled and take the server down.
@@ -1446,7 +1389,7 @@ export class QueueService {
       LIMITS.maxBulk,
       LIMITS.maxSortJobs,
       LIMITS.filterScan,
-      filterSpec(filter, this.hideSpec()),
+      filterSpec(filter, this.hideSpec(), this.sigKeys()),
     ]
     for (const state of JOB_TABS[tab]) args.push(state, STATE_KEY[state], LIST_STATES.has(state) ? 'l' : 'z')
     const row = await this.heavy(
@@ -1781,11 +1724,18 @@ export class QueueService {
         return { values }
       }
       case 'stalled': {
+        // Each queue's read scans up to maxEventScan stream entries. Sent all at once they would
+        // queue up in Redis as one long block, so they go a few queues at a time, as heavy
+        // scripts: other clients, and other heavy reads, get Redis between batches.
         const s = scripts(redis)
-        const res = await Promise.all(
-          targets.map((q) => s.bsStalled(`${keyOf(q)}events`, now - windowMs, LIMITS.maxEventScan))
-        )
-        targets.forEach((q, i) => values.set(q, res[i].length))
+        const since = now - windowMs
+        for (let i = 0; i < targets.length; i += LIMITS.stalledBatch) {
+          const batch = targets.slice(i, i + LIMITS.stalledBatch)
+          const res = await this.heavy(connectionId, `stalled|${since}|${batch.join('\u0000')}`, () =>
+            Promise.all(batch.map((q) => s.bsStalled(`${keyOf(q)}events`, since, LIMITS.maxEventScan)))
+          )
+          batch.forEach((q, j) => values.set(q, res[j].length))
+        }
         return { values }
       }
       case 'scheduler': {
@@ -2389,7 +2339,12 @@ export function summarizeFlow(nodes: FlowNode[]): FlowSummary {
   }
 }
 
-/** The filter as the Lua scripts take it; a payload search carries its byte budget and the fields it skips. */
-function filterSpec(filter: JobFilter, hide: ReturnType<typeof luaRules>): string {
-  return JSON.stringify(filter.data ? { ...filter, maxBytes: LIMITS.filterBytes, ...(hide && { hide }) } : filter)
+/** The filter as the Lua scripts take it; a payload search carries its byte budget and the fields it skips, an error filter the names fingerprints hide. */
+function filterSpec(filter: JobFilter, hide: ReturnType<typeof luaRules>, sigKeys: string): string {
+  return JSON.stringify({
+    ...filter,
+    ...(filter.data && { maxBytes: LIMITS.filterBytes, ...(hide && { hide }) }),
+    // An error filter compares fingerprints, which hide the same values the Errors tab hides.
+    ...(filter.err && sigKeys && { sk: JSON.parse(sigKeys) as unknown }),
+  })
 }

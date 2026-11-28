@@ -3,7 +3,8 @@ import { Hono } from 'hono'
 import type { Context, MiddlewareHandler } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { createHash, timingSafeEqual } from 'node:crypto'
-import { BlockList } from 'node:net'
+import { BlockList, isIP } from 'node:net'
+import type { Queue } from 'bullmq'
 import bullmqPkg from 'bullmq/package.json' with { type: 'json' }
 import bullshipPkg from '../package.json' with { type: 'json' }
 import type {
@@ -236,7 +237,8 @@ export function createApi(
     if (input.id && !conn) throw new NotFoundError(`Unknown connection: ${input.id}`)
     // A saved connection's URL never reaches the browser; its masked form means "the saved one".
     const url = conn && (!input.url || input.url === store.info(conn).masked) ? conn.url : connectionUrl(input.url)
-    return c.json(await testConnection(url, connectionPrefix(input.prefix)))
+    // An environment connection's own URL was set by whoever runs Bullship, so it isn't checked.
+    return c.json(await testConnection(url, connectionPrefix(input.prefix), !(conn?.envVar && url === conn.url)))
   })
 
   /** Saves a connection after checking that its Redis answers. */
@@ -335,20 +337,8 @@ export function createApi(
       )
     }
     const state = parseState(c.req.query('state'))
-    const name = c.req.query('name')
-    const data = c.req.query('data')
-    if (name || data) {
-      return c.json(
-        await service.searchJobs(
-          c.req.param('conn')!,
-          c.req.param('queue'),
-          state,
-          { name, data },
-          num(c, 'cursor', 0),
-          num(c, 'pageSize', 25)
-        )
-      )
-    }
+    // Filters run only with tab=, where they read a bounded number of jobs and bytes, one at a time.
+    if (Object.keys(jobFilter(c)).length) throw new BadRequest('Filter jobs with tab=, such as ?tab=failed&name=…')
     return c.json(
       await service.listJobs(
         c.req.param('conn')!,
@@ -477,9 +467,8 @@ export function createApi(
     const id = c.req.param('id')
     const action = c.req.param('action')
     await service.mutate(c.req.param('conn')!, c.req.param('queue'), async (queue) => {
-      const job = await queue.getJob(id)
-      if (!job) throw new NotFoundError(`Job not found: ${id}`)
-      if (action === 'retry') await job.retry((await job.getState()) === 'completed' ? 'completed' : 'failed')
+      const { job, state } = await jobIn(queue, id)
+      if (action === 'retry') await job.retry(state === 'completed' ? 'completed' : 'failed')
       else if (action === 'promote') await job.promote()
       else await job.remove()
     })
@@ -490,8 +479,7 @@ export function createApi(
   q.post('/:queue/jobs/:id/duplicate', async (c) => {
     const id = c.req.param('id')
     const newId = await service.mutate(c.req.param('conn')!, c.req.param('queue'), async (queue) => {
-      const job = await queue.getJob(id)
-      if (!job) throw new NotFoundError(`Job not found: ${id}`)
+      const { job } = await jobIn(queue, id)
       if (service.hidesData(job.data)) throw new BadRequest(HIDDEN_DATA)
       // A custom jobId would make BullMQ return the existing job; repeat options belong to a scheduler.
       const {
@@ -535,9 +523,7 @@ export function createApi(
     const priority = whole(body.priority, 'The priority', 0, PRIORITY_MAX)
     if (delay === undefined && priority === undefined) throw new BadRequest('Give a delay or a priority')
     await service.mutate(c.req.param('conn')!, c.req.param('queue'), async (queue) => {
-      const job = await queue.getJob(id)
-      if (!job) throw new NotFoundError(`Job not found: ${id}`)
-      const state = await job.getState()
+      const { job, state } = await jobIn(queue, id)
       if (delay !== undefined && state !== 'delayed')
         throw new BadRequest(`Only a delayed job has a delay to change; this one is ${state}`)
       if (priority !== undefined && !UNSTARTED.has(state))
@@ -554,11 +540,9 @@ export function createApi(
     const body = (await c.req.json().catch(() => undefined)) as { data?: unknown } | undefined
     if (!body || !('data' in body)) throw new BadRequest('Give the new data as { data }')
     await service.mutate(c.req.param('conn')!, c.req.param('queue'), async (queue) => {
-      const job = await queue.getJob(id)
-      if (!job) throw new NotFoundError(`Job not found: ${id}`)
+      const { job, state } = await jobIn(queue, id)
       if (service.hidesData(job.data)) throw new BadRequest(HIDDEN_DATA)
-      if ((await job.getState()) === 'active')
-        throw new BadRequest('A worker is running this job; edit its data after it finishes')
+      if (state === 'active') throw new BadRequest('A worker is running this job; edit its data after it finishes')
       await job.updateData(body.data)
     })
     return c.json({ ok: true })
@@ -589,10 +573,9 @@ export function createApi(
       for (let i = 0; i < ids.length; i += 50) {
         await Promise.all(
           ids.slice(i, i + 50).map(async (id) => {
-            const job = await queue.getJob(id)
-            const state = job && (await job.getState())
             try {
-              if (!job || state === 'active') throw new Error()
+              const { job, state } = await jobIn(queue, id)
+              if (state === 'active') throw new Error()
               if (action === 'retry') {
                 if (state !== 'failed' && state !== 'completed') throw new Error()
                 await job.retry(state)
@@ -828,6 +811,21 @@ export function createApi(
 class BadRequest extends Error {}
 
 /**
+ * The job with this id, and its state. Job hashes sit next to the queue's own keys (meta, events,
+ * wait…), and BullMQ's getJob loads whatever hash the id names, so a write must first find the id
+ * in one of the queue's states: otherwise "remove job meta" would delete the queue's settings.
+ */
+async function jobIn(queue: Queue, id: string) {
+  const job = await queue.getJob(id).catch((e: Error) => {
+    if (e.message.includes('WRONGTYPE')) return undefined
+    throw e
+  })
+  const state = job && (await job.getState())
+  if (!job || !state || state === 'unknown') throw new NotFoundError(`Job not found: ${id}`)
+  return { job, state }
+}
+
+/**
  * Refuses writes a browser sends on another site's behalf. A page elsewhere can make the browser
  * POST here (a form, or fetch without CORS), with the session cookie when the site counts as the
  * same site. Such a request names its site in Sec-Fetch-Site and Origin, and a form can only send
@@ -861,6 +859,54 @@ function sameOrigin(url?: string): MiddlewareHandler {
     if (site === 'cross-site' || site === 'same-site' || (origin !== undefined && !(host && hosts.includes(host))))
       return c.json({ error: 'Cross-site request refused: open Bullship at its own address' }, 403)
     return next()
+  }
+}
+
+/** Names under these never come from public DNS. */
+const PRIVATE_SUFFIX = /\.(localhost|local|internal|home\.arpa)$/
+
+/**
+ * Answers only requests for a host name Bullship is meant to be reached at. A page on another
+ * site can point its own name at Bullship's address (DNS rebinding); the browser then sends that
+ * name as Host, with a matching Origin, and the page can read and write as if it were Bullship's
+ * own. So the Host must be one of:
+ * - BULLSHIP_URL's host, or one listed in BULLSHIP_ALLOWED_HOSTS (`*` allows any);
+ * - an IP address, a name without a dot (`localhost`, or `bullship` on a Docker network), or one
+ *   under a suffix public DNS never answers for (.localhost, .local, .internal, .home.arpa):
+ *   none of these can be a name the attacker's DNS points at Bullship;
+ * - anything, from a BULLSHIP_TRUSTED_PROXIES address: the proxy chose to forward it.
+ */
+export function allowedHosts(opts: { url?: string; hosts: string[]; trustedProxies: string[] }): MiddlewareHandler {
+  const name = (host: string) =>
+    host
+      .trim()
+      .toLowerCase()
+      .replace(/:\d+$/, '')
+      .replace(/^\[(.*)\]$/, '$1')
+      .replace(/\.$/, '')
+  const listed = new Set(opts.hosts.map(name))
+  if (opts.url) listed.add(name(new URL(opts.url).host))
+  const any = listed.has('*')
+  const proxies = blockList(opts.trustedProxies)
+  const refused = new Set<string>()
+  return async (c, next) => {
+    const host = c.req.header('host')
+    if (any || host === undefined) return next()
+    const n = name(host)
+    if (listed.has(n) || isIP(n) || !n.includes('.') || PRIVATE_SUFFIX.test(n)) return next()
+    const ip = clientIp(c)?.replace(/^::ffff:(?=\d+\.)/, '')
+    if (ip && proxies.check(ip, ip.includes(':') ? 'ipv6' : 'ipv4')) return next()
+    // Said once per name, so the person who set Bullship up sees what to change.
+    if (refused.size < 20 && !refused.has(n)) {
+      refused.add(n)
+      console.warn(
+        `Refused a request for host "${n}": add it to BULLSHIP_ALLOWED_HOSTS, or set BULLSHIP_URL, if Bullship is meant to be reached at it`
+      )
+    }
+    return c.json(
+      { error: `Bullship isn't set up to answer at ${n}. Its admin can add it to BULLSHIP_ALLOWED_HOSTS.` },
+      421
+    )
   }
 }
 

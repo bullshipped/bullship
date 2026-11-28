@@ -1,9 +1,10 @@
 // Connection health for the Connections page: a PING and INFO every 10 s on each connection's one
 // shared client, plus what Bullship found under its prefix. Also tests a URL before it is saved,
 // on a short-lived client of its own.
-import { Redis } from 'ioredis'
+import type { Redis } from 'ioredis'
 import { connectionProblems, type ConnectionHealth, type ConnectionTest, type RedisFacts } from '@bullship/shared'
 import type { QueueService } from './queues.ts'
+import { redisClient } from './net-guard.ts'
 import { errorText, type RedisPool } from './redis-pool.ts'
 
 export const HEALTH_INTERVAL_MS = 10_000
@@ -140,7 +141,7 @@ export class ConnectionMonitor {
  * BullMQ queues under the prefix (up to TEST_SCAN keys looked at per SCAN call, stopping at 1,000
  * queues), then disconnects. Nothing stays open.
  */
-export async function testConnection(url: string, prefix: string): Promise<ConnectionTest> {
+export async function testConnection(url: string, prefix: string, guard = true): Promise<ConnectionTest> {
   const result: ConnectionTest = {
     ok: false,
     facts: {},
@@ -151,14 +152,24 @@ export async function testConnection(url: string, prefix: string): Promise<Conne
     prefix,
     testedAt: Date.now(),
   }
-  const client = new Redis(url, {
-    lazyConnect: true,
-    enableOfflineQueue: false,
-    maxRetriesPerRequest: 0,
-    connectTimeout: 5_000,
-    commandTimeout: 10_000,
-    retryStrategy: () => null,
-  })
+  let client: Redis
+  try {
+    client = await redisClient(
+      url,
+      {
+        lazyConnect: true,
+        enableOfflineQueue: false,
+        maxRetriesPerRequest: 0,
+        connectTimeout: 5_000,
+        commandTimeout: 10_000,
+        retryStrategy: () => null,
+      },
+      guard
+    )
+  } catch (error) {
+    result.error = errorText(error)
+    return result
+  }
   let cause: string | undefined
   client.on('error', (error) => (cause ??= errorText(error)))
   try {

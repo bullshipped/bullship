@@ -356,11 +356,9 @@ function bullshipServer(auth: boolean): Server {
     jobsPage() {
       return `${this.base}/c/default/queues/${BIG}/jobs?state=failed&start=0&pageSize=100`
     },
-    search(cursor) {
-      return `${this.base}/c/default/queues/${BIG}/jobs?state=failed&name=no-such-job&cursor=${cursor}`
-    },
-    nextCursor(body) {
-      return (body as { nextCursor: number | null }).nextCursor
+    // One filtered read of the tab's newest jobs; nothing to page through.
+    search() {
+      return `${this.base}/c/default/queues/${BIG}/jobs?tab=failed&name=no-such-job`
     },
   }
 }

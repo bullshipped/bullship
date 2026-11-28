@@ -132,7 +132,12 @@ test('hidden job fields never leave the server, not through the job, its logs, s
     failedReason: `Login refused for password=${secret}`,
     stacktrace: JSON.stringify([`Error: refused\n  headers: { authorization: "Bearer ${secret}" }`]),
   })
-  await redis.rpush(`${key}:logs`, `Authorization: Bearer ${secret}`, `{"msg":"login","sessionId":"${secret}"}`)
+  await redis.rpush(
+    `${key}:logs`,
+    `Authorization: Bearer ${secret}`,
+    `{"msg":"login","sessionId":"${secret}"}`,
+    `connecting to postgres://app:${secret}@db.internal/app`
+  )
   await redis.zadd(`${prefix}:q:repeat`, Date.now() + 60_000, 'nightly')
   await redis.hset(`${prefix}:q:repeat:nightly`, {
     name: 'sync',
@@ -160,18 +165,49 @@ test('hidden job fields never leave the server, not through the job, its logs, s
   assert.equal(detail.body.redacted, true)
   assert.deepEqual(JSON.parse(detail.body.returnvalue.value), { receipt: REDACTED, ok: true, Token: REDACTED })
   assert.match(detail.body.attempts[0].reason.value, /password=••• hidden$/)
-  assert.deepEqual(logs.body.logs, ['Authorization: ••• hidden', '{"msg":"login","sessionId":"••• hidden"}'])
+  assert.deepEqual(logs.body.logs, [
+    'Authorization: ••• hidden',
+    '{"msg":"login","sessionId":"••• hidden"}',
+    'connecting to postgres://app:••• hidden@db.internal/app',
+  ])
 
-  // Both payload searches look only at what a viewer sees: guessing a secret finds nothing.
-  const found = async (q: string) => [
-    (await call('GET', `/jobs?state=failed&data=${encodeURIComponent(q)}`)).body.jobs.map((j: any) => j.id),
-    (await call('GET', `/jobs?tab=failed&data=${encodeURIComponent(q)}`)).body.jobs.map((j: any) => j.id),
-  ]
-  assert.deepEqual(await found(secret), [[], []])
-  assert.deepEqual(await found('123-45'), [[], []])
-  assert.deepEqual(await found('4242'), [[], []])
-  assert.deepEqual(await found('Aarhus'), [[id], [id]])
-  assert.deepEqual(await found('"plan":"pro"'), [[id], [id]])
+  // Errors are grouped by a fingerprint of their first line, which hides the same values; retrying
+  // "every job with this error" still finds the job by it.
+  const groups = await call('GET', '/error-groups?window=24h')
+  const errors = await call('GET', '/errors')
+  for (const res of [groups, errors]) assert.ok(!JSON.stringify(res.body).includes(secret), JSON.stringify(res.body))
+  const fp = groups.body.groups[0].fp as string
+  assert.equal(fp, 'Login refused for password=<hidden>')
+  assert.equal(errors.body.groups[0].signature, fp)
+  assert.deepEqual(
+    (await call('GET', `/jobs?tab=failed&err=${encodeURIComponent(fp)}`)).body.jobs.map((j: any) => j.id),
+    [id]
+  )
+
+  // The payload search looks only at what a viewer sees: guessing a secret finds nothing.
+  const found = async (q: string) =>
+    (await call('GET', `/jobs?tab=failed&data=${encodeURIComponent(q)}`)).body.jobs.map((j: any) => j.id)
+  assert.deepEqual(await found(secret), [])
+  assert.deepEqual(await found('123-45'), [])
+  assert.deepEqual(await found('4242'), [])
+  assert.deepEqual(await found('Aarhus'), [id])
+  assert.deepEqual(await found('"plan":"pro"'), [id])
+
+  // A payload too big to show whole is cut off at its first hidden name, since a hidden list or
+  // object there can't be followed to its end; one nested past the walk's depth is hidden too.
+  const big = (await call('POST', '/jobs', { name: 'big', data: { apiKey: [secret], pad: 'p'.repeat(300_000) } })).body
+    .id as string
+  let deep: unknown = { token: secret }
+  for (let i = 0; i < 70; i++) deep = { n: deep }
+  const nested = (await call('POST', '/jobs', { name: 'deep', data: deep })).body.id as string
+  for (const job of [big, nested]) {
+    const text = JSON.stringify((await call('GET', `/jobs/${job}`)).body)
+    assert.ok(!text.includes(secret), text.slice(0, 300))
+  }
+  assert.deepEqual(
+    (await call('GET', `/jobs?tab=waiting&data=${secret}`)).body.jobs.map((j: any) => j.id),
+    []
+  )
 
   // Saving the shown copy would write the dots into Redis, so edit and duplicate are refused.
   for (const res of [
@@ -185,7 +221,44 @@ test('hidden job fields never leave the server, not through the job, its logs, s
 
   // With nothing listed, the job reads and searches as stored.
   assert.equal((await settings({ defaults: false, fields: [] })).status, 200)
-  assert.deepEqual(await found(secret), [[id], [id]])
+  assert.deepEqual(await found(secret), [id])
   assert.equal(JSON.parse((await call('GET', `/jobs/${id}`)).body.data.value).user.password, secret)
   await settings({ defaults: true, fields: [] })
+})
+
+test('job writes act only on jobs, never on the queue keys next to them', async () => {
+  await redis.hset(`${prefix}:w:meta`, { 'opts.maxLenEvents': '10000', paused: '1' })
+  await redis.xadd(`${prefix}:w:events`, '*', 'event', 'added')
+  for (const [method, path, body] of [
+    ['POST', '/jobs/meta/remove', {}],
+    ['POST', '/jobs/meta/retry', {}],
+    ['PUT', '/jobs/meta/data', { data: { x: 1 } }],
+    ['PATCH', '/jobs/meta', { priority: 1 }],
+    ['POST', '/jobs/meta/duplicate', {}],
+    ['POST', '/jobs/events/remove', {}],
+  ] as const) {
+    const res = await app.request(`${base}/api/c/t/queues/w${path}`, {
+      method,
+      headers: { origin: base, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    assert.equal(res.status, 404, `${method} ${path}`)
+  }
+  const bulk = await app.request(`${base}/api/c/t/queues/w/jobs-bulk/remove`, {
+    method: 'POST',
+    headers: { origin: base, 'content-type': 'application/json' },
+    body: JSON.stringify({ ids: ['meta', 'events'] }),
+  })
+  const result = (await bulk.json()) as { done: number; skipped: string[] }
+  assert.deepEqual([result.done, result.skipped.sort()], [0, ['events', 'meta']])
+  // Still paused, and no job data written into it (BullMQ itself notes its version there).
+  const meta = await redis.hgetall(`${prefix}:w:meta`)
+  assert.deepEqual([meta.paused, meta.data], ['1', undefined])
+  assert.equal(await redis.xlen(`${prefix}:w:events`), 1)
+})
+
+test('job filters run only on tabs, where they are bounded', async () => {
+  const res = await call('GET', '/jobs?state=failed&data=x')
+  assert.equal(res.status, 400)
+  assert.match(res.body.error, /tab=/)
 })

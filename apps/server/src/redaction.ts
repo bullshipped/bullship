@@ -54,7 +54,9 @@ export function redactValue(value: unknown, keys: Set<string>, paths: string[][]
     keys.has(path.at(-1)!) ||
     paths.some((p) => p.length === path.length && p.every((s, i) => s === '*' || s === path[i]))
   const walk = (v: unknown): unknown => {
-    if (!v || typeof v !== 'object' || path.length > 64) return v
+    if (!v || typeof v !== 'object') return v
+    // Deeper than the walk goes, nothing can be checked, so nothing is shown (HIDE_LUA does the same).
+    if (path.length > 64) return ((hidden = true), REDACTED)
     const child = (k: string, x: unknown) => {
       path.push(norm(k))
       const out = hit() ? ((hidden = true), REDACTED) : walk(x)
@@ -74,17 +76,38 @@ export function redactValue(value: unknown, keys: Set<string>, paths: string[][]
 const PAIR =
   /(?<![A-Za-z0-9_$-])(["']?)([A-Za-z0-9_$-]{1,64})\1(\s{0,8}[:=]\s{0,8})("(?:[^"\\]|\\.)*"?|'(?:[^'\\]|\\.)*'?|(?:(?:Bearer|Basic|Token)\s+)?[^\s,;&}\])"']+)/g
 
-/** Free text (a log line, an error, a cut-off payload): the value after every hidden key name. */
+// The password in scheme://user:password@host.
+const URL_PASSWORD = /\b([a-z][a-z0-9+.-]*:\/\/[^/\s:@]*):[^@/\s]+@/gi
+
+/** Free text (a log line, an error): the value after every hidden key name, and passwords in URLs. */
 export function redactText(text: string, rules: Rules): { text: string; hidden: boolean } {
   if (!rules.textKeys.size) return { text, hidden: false }
   let hidden = false
-  const out = text.replace(PAIR, (all, q: string, key: string, sep: string, value: string) => {
-    if (!rules.textKeys.has(norm(key))) return all
-    hidden = true
-    const quote = value[0] === '"' || value[0] === "'" ? value[0] : ''
-    return `${q}${key}${q}${sep}${quote}${REDACTED}${quote}`
-  })
+  const out = text
+    .replace(URL_PASSWORD, (_, head: string) => ((hidden = true), `${head}:${REDACTED}@`))
+    .replace(PAIR, (all, q: string, key: string, sep: string, value: string) => {
+      if (!rules.textKeys.has(norm(key))) return all
+      hidden = true
+      const quote = value[0] === '"' || value[0] === "'" ? value[0] : ''
+      return `${q}${key}${q}${sep}${quote}${REDACTED}${quote}`
+    })
   return { text: out, hidden }
+}
+
+/**
+ * A payload that couldn't be parsed (cut off at its size limit, or not JSON): everything from the
+ * first hidden key name on is dropped. A hidden value there may be an object or a list, which
+ * free-text matching can't follow to its end.
+ */
+function redactCut(text: string, rules: Rules): { text: string; hidden: boolean } {
+  const scrubbed = redactText(text, rules)
+  if (!scrubbed.hidden) return scrubbed
+  for (const m of scrubbed.text.matchAll(PAIR)) {
+    if (!rules.textKeys.has(norm(m[2]))) continue
+    const at = m.index + m[0].length - m[4].length
+    return { text: `${scrubbed.text.slice(0, at)}${REDACTED} (the rest is hidden)`, hidden: true }
+  }
+  return scrubbed
 }
 
 /** A JSON field as read from Redis (maybe cut off at its size limit), with hidden values replaced. */
@@ -99,8 +122,8 @@ export function redactField(
     if (field.truncated) throw new Error()
     parsed = JSON.parse(field.value)
   } catch {
-    // Not whole JSON: hide what follows the names, as in logs. Paths can't be followed here.
-    const { text, hidden } = redactText(field.value, rules)
+    // Not whole JSON: paths can't be followed, and values can't be told apart, so cut it off.
+    const { text, hidden } = redactCut(field.value, rules)
     return { field: hidden ? { ...field, value: text } : field, hidden }
   }
   const { value, hidden } = redactValue(parsed, rules.keys, paths)

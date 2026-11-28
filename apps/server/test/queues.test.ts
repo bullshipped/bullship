@@ -75,7 +75,7 @@ describe('30-minute metrics window', () => {
 })
 
 describe('job search', () => {
-  test('Load more pages through every match exactly once', async () => {
+  test('name and payload text filters match inside Redis', async () => {
     const queue = 'search'
     const total = 1_300
     const t0 = Date.now()
@@ -87,27 +87,13 @@ describe('job search', () => {
         t0 + i
       )
     }
-    const expected = Array.from({ length: total }, (_, i) => i)
-      .filter((i) => i % 7 === 0)
-      .reverse()
-      .map(String)
-
-    const seen: string[] = []
-    let cursor: number | null = 0
-    let requests = 0
-    while (cursor !== null) {
-      const res = await service.searchJobs('t', queue, 'failed', { name: 'CHARGE' }, cursor, 25)
-      seen.push(...res.jobs.map((j) => j.id))
-      cursor = res.nextCursor
-      assert.ok(++requests < 50)
-    }
-    assert.deepEqual(seen, expected)
-  })
-
-  test('data search matches text inside the payload', async () => {
-    const res = await service.searchJobs('t', 'search', 'failed', { data: '"u1000"' }, 0, 25)
+    const find = (filter: Record<string, unknown>) =>
+      service.jobs('t', queue, { tab: 'failed', dir: 'desc', start: 0, pageSize: 100, filter })
+    const byName = await find({ q: 'charge' })
+    assert.equal(byName.total, Math.ceil(total / 7))
+    assert.deepEqual(byName.jobs[0]?.id, '1295')
     assert.deepEqual(
-      res.jobs.map((j) => j.id),
+      (await find({ data: '"u1000"' })).jobs.map((j) => j.id),
       ['1000']
     )
   })
@@ -689,5 +675,23 @@ describe('Prometheus', () => {
     assert.equal(value('bullship_connection_up{connection="t"}'), 1)
     assert.equal(value('bullship_connection_up{connection="missing"}'), 0)
     assert.equal(text.match(/^# TYPE bullmq_job_count gauge$/gm)?.length, 1)
+  })
+})
+
+describe('alert readings', () => {
+  test('stalled jobs are counted per queue across batches of event streams', async () => {
+    // 11 queues over batches of 8: queue i has i stalled events in the window and one older one.
+    const now = Date.now()
+    const names = Array.from({ length: 11 }, (_, i) => `stall${i}`)
+    for (const [i, q] of names.entries()) {
+      await redis.xadd(`${prefix}:${q}:events`, `${now - 3_600_000}-0`, 'event', 'stalled', 'jobId', 'old')
+      for (let n = 0; n < i; n++) await redis.xadd(`${prefix}:${q}:events`, '*', 'event', 'stalled', 'jobId', String(n))
+      await redis.xadd(`${prefix}:${q}:events`, '*', 'event', 'completed', 'jobId', 'x')
+    }
+    const { values } = await service.alertReadings('t', 'stalled', names, 60_000)
+    assert.deepEqual(
+      names.map((q) => values.get(q)),
+      names.map((_, i) => i)
+    )
   })
 })

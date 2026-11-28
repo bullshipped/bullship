@@ -37,6 +37,10 @@ export interface Config {
   url?: string
   /** Proxies (addresses or CIDRs) whose X-Forwarded-For is believed for the sign-in rate limit. */
   trustedProxies: string[]
+  /** BULLSHIP_ALLOWED_HOSTS: host names Bullship answers at besides BULLSHIP_URL's (see allowedHosts). */
+  allowedHosts: string[]
+  /** BULLSHIP_BLOCK_PRIVATE_ADDRESSES=true: connections and alert destinations added in the app may not reach private or local addresses. */
+  blockPrivateAddresses: boolean
   /** SMTP server for email alerts and password resets: smtp://user:pass@host:587 or smtps://…:465. */
   smtpUrl?: string
   /** The From address, such as "Bullship <alerts@example.com>". */
@@ -98,10 +102,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     viewerOnly: env.BULLSHIP_AUTH === 'viewer',
     authSecret: env.BULLSHIP_AUTH_SECRET || undefined,
     url: env.BULLSHIP_URL || undefined,
-    trustedProxies: (env.BULLSHIP_TRUSTED_PROXIES ?? '')
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean),
+    trustedProxies: csv(env.BULLSHIP_TRUSTED_PROXIES),
+    allowedHosts: csv(env.BULLSHIP_ALLOWED_HOSTS),
+    blockPrivateAddresses: env.BULLSHIP_BLOCK_PRIVATE_ADDRESSES === 'true',
     logRequests: (env.BULLSHIP_LOG ?? '').split(',').includes('requests'),
     smtpUrl: env.BULLSHIP_SMTP_URL || undefined,
     smtpFrom: env.BULLSHIP_SMTP_FROM || undefined,
@@ -109,6 +112,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     historyDays: historyDays(env.BULLSHIP_HISTORY_DAYS),
   }
 }
+
+const csv = (value: string | undefined) =>
+  (value ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
 
 function historyDays(value: string | undefined): number {
   if (value === undefined || value === '') return 30

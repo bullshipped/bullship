@@ -318,14 +318,6 @@ export interface JobListResponse {
   now: number
 }
 
-export interface JobSearchResponse {
-  jobs: JobSummary[]
-  /** Offset to continue scanning from, or null when the state has been fully scanned. */
-  nextCursor: number | null
-  scanned: number
-  total: number
-}
-
 export interface TextField {
   value: string
   /** Full size in bytes; larger than value.length when the field was truncated. */

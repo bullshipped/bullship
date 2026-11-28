@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { after, test } from 'node:test'
 import { Hono } from 'hono'
 import { AlertService } from '../src/alerts.ts'
-import { createApi } from '../src/app.ts'
+import { allowedHosts, createApi } from '../src/app.ts'
 import { ConnectionMonitor } from '../src/connection-health.ts'
 import { createAuth } from '../src/auth.ts'
 import { loadConfig } from '../src/config.ts'
@@ -399,4 +399,30 @@ test('with BULLSHIP_AUTH=viewer nobody signs in, everyone reads, and every write
   assert.ok(tools.includes('list_queues') && !tools.includes('pause_queue'))
   const paused = await mcp('tools/call', { name: 'pause_queue', arguments: { connection: 'default', queue: 'q' } })
   assert.equal(paused.body.result.isError, true)
+})
+
+test('answers only at its own host names, so a page whose DNS name points at Bullship gets nothing', async () => {
+  const site = new Hono()
+  site.use('*', allowedHosts({ url: 'https://bullship.example.com', hosts: ['ops.corp.example'], trustedProxies: [] }))
+  site.all('*', (c) => c.text('ok'))
+  const status = async (host: string) => (await site.request('http://x/api/me', { headers: { host } })).status
+  for (const host of [
+    'bullship.example.com',
+    'Bullship.Example.com:443',
+    'ops.corp.example',
+    'localhost:3200',
+    '127.0.0.1:3200',
+    '192.168.1.20',
+    '[::1]:3200',
+    'bullship:3200',
+    'nas.local',
+  ])
+    assert.equal(await status(host), 200, host)
+  for (const host of ['rebind.attacker.example:3200', 'evil.example.', 'bullship.example.com.evil.example'])
+    assert.equal(await status(host), 421, host)
+
+  const open = new Hono()
+  open.use('*', allowedHosts({ hosts: ['*'], trustedProxies: [] }))
+  open.all('*', (c) => c.text('ok'))
+  assert.equal((await open.request('http://x/', { headers: { host: 'anything.example' } })).status, 200)
 })

@@ -1,7 +1,7 @@
 import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { Redis } from 'ioredis'
+import { redisClient } from './net-guard.ts'
 import {
   DEFAULT_GROUPING,
   parseGrouping,
@@ -317,12 +317,14 @@ export function maskUrl(url: string) {
 }
 
 async function ping(url: string) {
-  const client = new Redis(url, {
+  const client = await redisClient(url, {
     lazyConnect: true,
     enableOfflineQueue: false,
     maxRetriesPerRequest: 0,
     connectTimeout: 5_000,
     retryStrategy: () => null,
+  }).catch((error: Error) => {
+    throw new ConnectionInputError(`Could not reach Redis: ${errorText(error)}`)
   })
   // The error event carries the cause (wrong password, refused, DNS); the rejection often
   // only says the connection closed.

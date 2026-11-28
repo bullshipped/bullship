@@ -1,4 +1,5 @@
-import { Redis } from 'ioredis'
+import type { Redis } from 'ioredis'
+import { redisClient } from './net-guard.ts'
 import type { ConnectionConfig } from './config.ts'
 
 export class RedisUnavailableError extends Error {
@@ -98,37 +99,44 @@ export class RedisPool {
   }
 
   private async open(config: ConnectionConfig, slot: Slot): Promise<Redis> {
-    const client = new Redis(config.url, {
-      lazyConnect: true,
-      connectionName: 'bullship',
-      enableOfflineQueue: false,
-      // The ready check needs INFO, which ACL-limited users may lack; ioredis then logs on every connect.
-      enableReadyCheck: false,
-      maxRetriesPerRequest: 1,
-      connectTimeout: 5_000,
-      commandTimeout: 30_000,
-      // After a successful connect, reconnect on a single socket with capped backoff.
-      retryStrategy: (times) => Math.min(500 * 2 ** times, 30_000),
-    })
-    client.on('error', (error) => {
-      slot.lastError = errorText(error)
-    })
-    // Also after a reconnect, so the app stops calling the connection down once Redis is back.
-    client.on('ready', () => {
-      slot.lastError = undefined
-    })
+    let client: Redis | undefined
     try {
-      await client.connect()
-      slot.client = client
+      // Connections added in the app are checked against BULLSHIP_BLOCK_PRIVATE_ADDRESSES.
+      const opened = await redisClient(
+        config.url,
+        {
+          lazyConnect: true,
+          connectionName: 'bullship',
+          enableOfflineQueue: false,
+          // The ready check needs INFO, which ACL-limited users may lack; ioredis then logs on every connect.
+          enableReadyCheck: false,
+          maxRetriesPerRequest: 1,
+          connectTimeout: 5_000,
+          commandTimeout: 30_000,
+          // After a successful connect, reconnect on a single socket with capped backoff.
+          retryStrategy: (times) => Math.min(500 * 2 ** times, 30_000),
+        },
+        !config.envVar
+      )
+      client = opened
+      opened.on('error', (error) => {
+        slot.lastError = errorText(error)
+      })
+      // Also after a reconnect, so the app stops calling the connection down once Redis is back.
+      opened.on('ready', () => {
+        slot.lastError = undefined
+      })
+      await opened.connect()
+      slot.client = opened
       slot.failures = 0
       slot.retryAt = 0
       slot.lastError = undefined
-      client.once('end', () => {
-        if (slot.client === client) slot.client = undefined
+      opened.once('end', () => {
+        if (slot.client === opened) slot.client = undefined
       })
-      return client
+      return opened
     } catch (error) {
-      client.disconnect(false)
+      client?.disconnect(false)
       slot.failures += 1
       slot.lastError = slot.lastError ?? errorText(error)
       slot.retryAt = Date.now() + Math.min(FAILURE_BACKOFF_BASE_MS * 2 ** (slot.failures - 1), FAILURE_BACKOFF_MAX_MS)

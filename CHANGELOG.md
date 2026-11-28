@@ -4,6 +4,26 @@ Bullship's releases, newest first. Upgrading is described in the README under **
 
 ## Unreleased
 
+### Security
+- Bullship answers only at the host names it is meant to be reached at, so another site can no
+  longer point its own name at Bullship's address and read or write through a visitor's browser
+  (DNS rebinding), including claiming the admin account of a new instance. `BULLSHIP_URL`'s host,
+  IP addresses, `localhost`, names without a dot and `.local`/`.internal` names work as before;
+  add any other name to the new `BULLSHIP_ALLOWED_HOSTS`, or set `BULLSHIP_URL`. Alert links no
+  longer follow a made-up Host header when sign-in is off.
+- Job filters run only on the Jobs tab's bounded path: `?state=…&name=…&data=…` answers 400 (use
+  `?tab=…`), so no request can make Redis read every payload of a state.
+- The stalled-jobs alert metric reads event streams 8 queues at a time, one heavy read at a time
+  per connection, instead of all at once; a connection has at most 100 alert rules.
+- Redaction now covers error fingerprints (the Errors tab, `/errors`, MCP `list_errors` and
+  retry by error), passwords in URLs in errors and logs, payloads too big to show whole (cut off
+  at the first hidden name) and values nested more than 64 levels deep.
+- Job writes (retry, promote, remove, duplicate, edit, change delay or priority, bulk) act only
+  on ids found in one of the queue's states, so an id such as `meta` can't change the queue itself.
+- `BULLSHIP_BLOCK_PRIVATE_ADDRESSES=true` stops connections and alert destinations added in the app
+  from reaching loopback, private, link-local and other non-public addresses, checked at connect
+  time.
+
 ### Redaction
 - Settings › Redaction hides job fields from everyone, admins included: common secret names
   (`password`, `token`, `apiKey`, `authorization`, `ssn` and more) out of the box, plus names

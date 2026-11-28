@@ -6,13 +6,14 @@ import { serveStatic } from '@hono/node-server/serve-static'
 import { Hono, type Context } from 'hono'
 import { secureHeaders } from 'hono/secure-headers'
 import { AlertService } from './alerts.ts'
-import { createApi } from './app.ts'
+import { allowedHosts, createApi } from './app.ts'
 import { HistoryService } from './history.ts'
 import { AuditLog } from './audit.ts'
 import { ConnectionMonitor } from './connection-health.ts'
 import { createAuth } from './auth.ts'
 import { loadConfig } from './config.ts'
 import { createMailer } from './mail.ts'
+import { blockPrivateAddresses } from './net-guard.ts'
 import { ConnectionStore } from './connections.ts'
 import { QueueService } from './queues.ts'
 import { RedactionStore } from './redaction.ts'
@@ -20,6 +21,7 @@ import { RedisPool } from './redis-pool.ts'
 
 const config = await startup('reading the settings', () => loadConfig())
 await startup(`opening the data directory ${config.dataDir}`, () => checkDataDir(config.dataDir))
+blockPrivateAddresses(config.blockPrivateAddresses)
 const mail = createMailer(config.smtpUrl, config.smtpFrom)
 const pool = new RedisPool(config.connections)
 const redaction = await startup(
@@ -93,6 +95,7 @@ if (config.logRequests)
       `${new Date().toISOString()} ${c.req.method} ${c.req.path} ${c.res.status} ${Math.round(performance.now() - t0)}ms`
     )
   })
+app.use('*', allowedHosts({ url: config.url, hosts: config.allowedHosts, trustedProxies: config.trustedProxies }))
 app.use(
   '*',
   secureHeaders({
@@ -139,6 +142,8 @@ const server = serve({ fetch: app.fetch, port: config.port, hostname: config.hos
   console.log(`Bullship listening on http://localhost:${info.port}`)
   for (const c of store.list()) console.log(`  connection ${c.id} (prefix "${c.prefix}")`)
   if (store.list().length === 0) console.log('  no connections yet: add one in the app')
+  if (config.blockPrivateAddresses)
+    console.log('  connections and alert destinations added in the app may not reach private or local addresses')
   if (config.viewerOnly)
     console.log(
       '  sign-in is off (BULLSHIP_AUTH=viewer): everyone who can open Bullship is a viewer and changes nothing'

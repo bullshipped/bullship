@@ -357,7 +357,7 @@ export function SchedulerList(props: {
                     title={denied || 'Add one job from the template now, without changing the schedule'}
                     onClick={() => void runNow(s)}
                   >
-                    <Play size={13} aria-hidden="true" />
+                    <Play size={14} aria-hidden="true" />
                     Run now
                   </button>
                   <SchedulerMenu denied={denied} onRemove={() => void remove(s)} />
@@ -580,7 +580,7 @@ function Sheet({
               className="sm ghost"
               onClick={() => void navigator.clipboard?.writeText(JSON.stringify(s.data, null, 2))}
             >
-              <Copy size={13} aria-hidden="true" />
+              <Copy size={14} aria-hidden="true" />
               Copy
             </button>
           </div>
@@ -623,7 +623,7 @@ function Sheet({
           </span>
           <a className="btn sm sc-all" href={queueHref(conn, queue, { q: `repeat:${s.id}:` })}>
             All runs
-            <ChevronRight size={13} aria-hidden="true" />
+            <ChevronRight size={14} aria-hidden="true" />
           </a>
         </div>
         {s.runs.length ? (

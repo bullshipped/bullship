@@ -142,7 +142,7 @@ export function RedactionSection() {
             <span className="danger-text">{error}</span>
           ) : admin ? (
             <>
-              <EyeOff size={13} aria-hidden="true" className="rd-bar-icon" /> For every connection. Jobs with hidden
+              <EyeOff size={14} aria-hidden="true" className="rd-bar-icon" /> For every connection. Jobs with hidden
               data can't be edited or duplicated here, since saving would write the dots into Redis.
             </>
           ) : (

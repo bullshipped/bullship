@@ -214,7 +214,7 @@ export function DestinationDialog({ onClose, onAdded }: { onClose: () => void; o
               onChange={(e) => (setTarget(e.target.value), reset())}
             />
             {SLACK_URL.test(target.trim()) && (
-              <Check size={15} className="dl-tick" aria-label="Looks like a Slack webhook" />
+              <Check size={14} className="dl-tick" aria-label="Looks like a Slack webhook" />
             )}
           </InputBox>
         </Field>
@@ -241,7 +241,7 @@ export function DestinationDialog({ onClose, onAdded }: { onClose: () => void; o
                 aria-label={showKey ? 'Hide key' : 'Show key'}
                 onClick={() => setShowKey(!showKey)}
               >
-                {showKey ? <EyeOff size={15} aria-hidden="true" /> : <Eye size={15} aria-hidden="true" />}
+                {showKey ? <EyeOff size={14} aria-hidden="true" /> : <Eye size={14} aria-hidden="true" />}
               </button>
             </InputBox>
           </Field>

@@ -157,7 +157,7 @@ export function PasswordInput(props: {
         aria-pressed={show}
         onClick={() => setShow((s) => !s)}
       >
-        {show ? <EyeOff size={15} aria-hidden="true" /> : <Eye size={15} aria-hidden="true" />}
+        {show ? <EyeOff size={14} aria-hidden="true" /> : <Eye size={14} aria-hidden="true" />}
       </button>
     </span>
   )

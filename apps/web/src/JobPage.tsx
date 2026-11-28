@@ -426,7 +426,7 @@ function ErrorView({
       )}
       {same && (
         <p className="ji-note">
-          <Check size={13} aria-hidden="true" /> All {failed.length} failed attempts threw the same error.
+          <Check size={14} aria-hidden="true" /> All {failed.length} failed attempts threw the same error.
         </p>
       )}
     </div>
@@ -974,7 +974,7 @@ export function JobPage({
                         title={editDenied || undefined}
                         onClick={() => window.dispatchEvent(new Event('bullship:edit-data'))}
                       >
-                        <Pencil size={13} aria-hidden="true" />
+                        <Pencil size={14} aria-hidden="true" />
                         Edit
                       </button>
                     )}

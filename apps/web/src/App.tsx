@@ -268,36 +268,36 @@ function Sidebar({
           data-tip="Search ⌘K"
           onClick={openPalette}
         >
-          <Search size={15} aria-hidden="true" />
+          <Search size={14} aria-hidden="true" />
         </button>
       </div>
       <div className="nav">
         <a href={conn ? homeHref(conn) : '#/'} aria-current={route.view === 'home' ? 'page' : undefined}>
-          <Layers size={15} aria-hidden="true" />
+          <Layers size={14} aria-hidden="true" />
           Queues
           <span className="count">{data ? formatCount(data.total) : ''}</span>
         </a>
         {conn && (
           <a href={metricsHref(conn)} aria-current={route.view === 'metrics' ? 'page' : undefined}>
-            <Activity size={15} aria-hidden="true" />
+            <Activity size={14} aria-hidden="true" />
             Metrics
           </a>
         )}
         {conn && (
           <a href={schedulersHref(conn)} aria-current={route.view === 'schedulers' ? 'page' : undefined}>
-            <Clock size={15} aria-hidden="true" />
+            <Clock size={14} aria-hidden="true" />
             Schedulers
           </a>
         )}
         {conn && (
           <a href={flowsHref(conn)} aria-current={route.view === 'flows' ? 'page' : undefined}>
-            <Workflow size={15} aria-hidden="true" />
+            <Workflow size={14} aria-hidden="true" />
             Flows
           </a>
         )}
         {conn && (
           <a href={alertsHref(conn)} aria-current={route.view === 'alerts' ? 'page' : undefined}>
-            <Bell size={15} aria-hidden="true" />
+            <Bell size={14} aria-hidden="true" />
             Alerts
             {!!alerts?.firing && <span className="count danger-text">{formatCount(alerts.firing)}</span>}
           </a>
@@ -350,7 +350,7 @@ function Sidebar({
             data-tip="Settings"
             aria-current={route.view === 'settings' ? 'page' : undefined}
           >
-            <Settings size={15} aria-hidden="true" />
+            <Settings size={14} aria-hidden="true" />
           </a>
         )}
         <ThemeToggle />
@@ -501,7 +501,7 @@ function ThemeToggle() {
       title={`Switch to ${next} theme`}
       onClick={() => setTheme(next)}
     >
-      {theme === 'dark' ? <Sun size={15} aria-hidden="true" /> : <Moon size={15} aria-hidden="true" />}
+      {theme === 'dark' ? <Sun size={14} aria-hidden="true" /> : <Moon size={14} aria-hidden="true" />}
     </button>
   )
 }

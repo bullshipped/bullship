@@ -149,7 +149,7 @@ export function FilterPopover(props: {
         >
           <header className="fp-head">
             <button type="button" className="icon-btn" aria-label="Back to fields" onClick={() => setField(null)}>
-              <ChevronLeft size={15} aria-hidden="true" />
+              <ChevronLeft size={14} aria-hidden="true" />
             </button>
             <span>{EDITOR_TITLE[field]}</span>
           </header>
@@ -399,7 +399,7 @@ export function FilterChips(props: {
               aria-label={`Remove the ${c.field.toLowerCase()} filter`}
               onClick={() => props.onApply(filterParams(f, { ...props.filters, ...EMPTY[f] }))}
             >
-              <X size={13} aria-hidden="true" />
+              <X size={14} aria-hidden="true" />
             </button>
             {f === 'error' && group && fields.length === 1 && props.matched !== undefined && (
               <span className="caption fchip-note">

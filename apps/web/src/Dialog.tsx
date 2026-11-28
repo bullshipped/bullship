@@ -80,7 +80,7 @@ export function Dialog({
             {sub && <p className="dl-sub">{sub}</p>}
           </div>
           <button type="button" className="icon-btn dl-x" aria-label="Close" onClick={onClose}>
-            <X size={15} aria-hidden="true" />
+            <X size={14} aria-hidden="true" />
           </button>
         </header>
         <div className="dl-body">{children}</div>

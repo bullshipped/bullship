@@ -580,7 +580,7 @@ export function SettingsTab(props: {
               aria-label="Copy the Redis key pattern"
               onClick={() => void navigator.clipboard?.writeText(`${data.keyPrefix}:*`)}
             >
-              <Copy size={13} aria-hidden="true" />
+              <Copy size={14} aria-hidden="true" />
             </button>
           </span>
         </div>

@@ -271,7 +271,7 @@ export function ChangePasswordDialog({ onClose, onChanged }: { onClose: () => vo
             aria-label={show ? 'Hide password' : 'Show password'}
             onClick={() => setShow(!show)}
           >
-            {show ? <EyeOff size={15} aria-hidden="true" /> : <Eye size={15} aria-hidden="true" />}
+            {show ? <EyeOff size={14} aria-hidden="true" /> : <Eye size={14} aria-hidden="true" />}
           </button>
         </InputBox>
         <div className="dl-strength" data-tone={s.tone} aria-label={s.label ? `Strength: ${s.label}` : undefined}>
@@ -289,7 +289,7 @@ export function ChangePasswordDialog({ onClose, onChanged }: { onClose: () => vo
             value={repeat}
             onChange={(e) => setRepeat(e.target.value)}
           />
-          {matches && <Check size={15} className="dl-tick" aria-label="Matches" />}
+          {matches && <Check size={14} className="dl-tick" aria-label="Matches" />}
         </InputBox>
       </Field>
       <label className="dl-check">

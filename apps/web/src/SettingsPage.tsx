@@ -69,38 +69,38 @@ export function SettingsPage({
       {
         label: 'Bullship',
         items: [
-          { id: 'general', label: 'General', icon: <Settings size={15} aria-hidden="true" /> },
+          { id: 'general', label: 'General', icon: <Settings size={14} aria-hidden="true" /> },
           ...(admin
             ? [
                 {
                   id: 'members',
                   label: 'Members',
-                  icon: <Users size={15} aria-hidden="true" />,
+                  icon: <Users size={14} aria-hidden="true" />,
                   count: people?.users.length,
                 },
-                { id: 'activity', label: 'Activity', icon: <History size={15} aria-hidden="true" /> },
+                { id: 'activity', label: 'Activity', icon: <History size={14} aria-hidden="true" /> },
               ]
             : []),
-          { id: 'redaction', label: 'Redaction', icon: <EyeOff size={15} aria-hidden="true" /> },
+          { id: 'redaction', label: 'Redaction', icon: <EyeOff size={14} aria-hidden="true" /> },
           {
             id: 'destinations',
             label: 'Alert destinations',
-            icon: <Bell size={15} aria-hidden="true" />,
+            icon: <Bell size={14} aria-hidden="true" />,
             count: dests?.length,
           },
         ],
       },
       {
         label: `Connection · ${connName}`,
-        items: [{ id: 'grouping', label: 'Queue grouping', icon: <Layers size={15} aria-hidden="true" /> }],
+        items: [{ id: 'grouping', label: 'Queue grouping', icon: <Layers size={14} aria-hidden="true" /> }],
       },
       ...(auth
         ? [
             {
               label: 'You',
               items: [
-                { id: 'account', label: 'Your account', icon: <User size={15} aria-hidden="true" /> },
-                { id: 'tokens', label: 'API tokens', icon: <KeyRound size={15} aria-hidden="true" /> },
+                { id: 'account', label: 'Your account', icon: <User size={14} aria-hidden="true" /> },
+                { id: 'tokens', label: 'API tokens', icon: <KeyRound size={14} aria-hidden="true" /> },
               ],
             },
           ]
@@ -206,7 +206,7 @@ export function Row({
 function EnvTag({ name }: { name: string }) {
   return (
     <span className="st-env" title="Set in the environment; change it there and restart">
-      <Server size={11} aria-hidden="true" />
+      <Server size={12} aria-hidden="true" />
       {name}
     </span>
   )

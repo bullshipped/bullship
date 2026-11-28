@@ -619,7 +619,7 @@ export function JobsTab(props: {
               }}
             >
               <button type="button" className="nj-main" onClick={insert}>
-                <ArrowUp size={13} aria-hidden="true" />
+                <ArrowUp size={14} aria-hidden="true" />
                 {freshLabel}
               </button>
               <span className="nj-auto">
@@ -649,7 +649,7 @@ export function JobsTab(props: {
             setAbove(0)
           }}
         >
-          <ArrowUp size={13} aria-hidden="true" />
+          <ArrowUp size={14} aria-hidden="true" />
           {formatCount(above)} new job{above === 1 ? '' : 's'} above
         </button>
       )}

@@ -106,7 +106,7 @@ export function TokensSection() {
                 <div className="st-tr st-tok" role="row" key={t.id}>
                   <span role="cell" className="st-tok-name">
                     <span className="st-tile" aria-hidden="true">
-                      <KeyRound size={15} />
+                      <KeyRound size={14} />
                     </span>
                     <span className="who-text">
                       <span className="st-label truncate">{t.name}</span>

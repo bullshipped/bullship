@@ -526,7 +526,7 @@ export function AlertsPage({ conn, connName, params }: { conn: string; connName:
                                 title={denied || 'Mute for 1 hour'}
                                 onClick={() => void mute(r, Date.now() + HOUR)}
                               >
-                                <BellOff size={13} aria-hidden="true" />
+                                <BellOff size={14} aria-hidden="true" />
                                 Mute
                               </button>
                             )}
@@ -781,7 +781,7 @@ function RuleSheet({
             title={denied || undefined}
             onClick={() => void actions.mute(r, r.status === 'muted' ? null : Date.now() + HOUR)}
           >
-            {r.status === 'muted' ? <Bell size={13} aria-hidden="true" /> : <BellOff size={13} aria-hidden="true" />}
+            {r.status === 'muted' ? <Bell size={14} aria-hidden="true" /> : <BellOff size={14} aria-hidden="true" />}
             {r.status === 'muted' ? 'Unmute' : 'Mute'}
           </button>
           <button

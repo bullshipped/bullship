@@ -414,7 +414,7 @@ function ErrorRow(props: {
         title={denied || undefined}
         onClick={() => props.onBulk('retry')}
       >
-        <RotateCcw size={13} aria-hidden="true" />
+        <RotateCcw size={14} aria-hidden="true" />
         Retry {n}
       </button>
       <ErrorMenu g={g} conn={conn} queue={queue} onState={props.onState} onDelete={() => props.onBulk('remove')} />
@@ -688,7 +688,7 @@ function ErrorPanel({ g, base, conn, queue }: { g: ErrorTabGroup; base: string; 
                 </span>
                 <button type="button" className="sm" onClick={() => setAll(false)}>
                   Show fewer
-                  <ChevronUp size={13} aria-hidden="true" />
+                  <ChevronUp size={14} aria-hidden="true" />
                 </button>
               </div>
             </>
@@ -700,7 +700,7 @@ function ErrorPanel({ g, base, conn, queue }: { g: ErrorTabGroup; base: string; 
               {g.messages.length > 3 && (
                 <button type="button" className="sm more-msgs" onClick={() => setAll(true)}>
                   and {formatCount(g.messages.length - 3)} more · Show all
-                  <ChevronDown size={13} aria-hidden="true" />
+                  <ChevronDown size={14} aria-hidden="true" />
                 </button>
               )}
             </div>

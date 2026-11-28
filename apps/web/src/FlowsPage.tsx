@@ -343,7 +343,7 @@ export function FlowsPage({ conn, connName, params }: { conn: string; connName: 
                               title={denied || `Retry ${f.culprit.name} #${f.culprit.id}`}
                               onClick={() => void retry(f.culprit!.queue, f.culprit!.id)}
                             >
-                              <RotateCcw size={13} aria-hidden="true" />
+                              <RotateCcw size={14} aria-hidden="true" />
                               Retry child
                             </button>
                           )}

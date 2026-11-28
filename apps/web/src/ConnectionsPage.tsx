@@ -940,7 +940,7 @@ function RemoveConnectionDialog({
       }
       icon={
         <span className="dl-danger">
-          <Trash2 size={17} aria-hidden="true" />
+          <Trash2 size={16} aria-hidden="true" />
         </span>
       }
       onClose={onClose}
@@ -960,12 +960,12 @@ function RemoveConnectionDialog({
     >
       <ul className="dl-list">
         <li>
-          <Check size={15} className="dl-yes" aria-hidden="true" />
+          <Check size={14} className="dl-yes" aria-hidden="true" />
           <span>Queues, jobs and schedulers stay in Redis. Your apps and workers keep running.</span>
         </li>
         {rules.length > 0 && (
           <li>
-            <X size={15} className="dl-no" aria-hidden="true" />
+            <X size={14} className="dl-no" aria-hidden="true" />
             <span>
               <b>
                 {rules.length} alert rule{rules.length === 1 ? '' : 's'}
@@ -983,7 +983,7 @@ function RemoveConnectionDialog({
           </li>
         )}
         <li>
-          <X size={15} className="dl-no" aria-hidden="true" />
+          <X size={14} className="dl-no" aria-hidden="true" />
           <span>
             Its grouping settings and saved URL are deleted. Links to {c.name} stop working. You can add it again later
             with the same URL.

@@ -2,6 +2,7 @@ import { getConnInfo } from '@hono/node-server/conninfo'
 import { Hono } from 'hono'
 import type { Context, MiddlewareHandler } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
+import { createHash, timingSafeEqual } from 'node:crypto'
 import { BlockList } from 'node:net'
 import bullmqPkg from 'bullmq/package.json' with { type: 'json' }
 import bullshipPkg from '../package.json' with { type: 'json' }
@@ -28,6 +29,7 @@ import { describeWrite, type AuditLog } from './audit.ts'
 import { testConnection, type ConnectionMonitor } from './connection-health.ts'
 import { me, requireRole, type Auth, type AuthEnv } from './auth.ts'
 import { ConnectionInputError, connectionPrefix, connectionUrl, type ConnectionStore } from './connections.ts'
+import { prometheusText } from './prometheus.ts'
 import { LIMITS, NotFoundError, type JobFilter, type QueueService } from './queues.ts'
 import { mcp, ToolError, type ApiCall } from './mcp.ts'
 import { TokenInputError } from './tokens.ts'
@@ -56,6 +58,8 @@ export function createApi(
     email?: boolean
     /** BULLSHIP_TRUSTED_PROXIES: only these may set the origin alerts link to with X-Forwarded-*. */
     trustedProxies?: string[]
+    /** BULLSHIP_METRICS_TOKEN: the bearer token a Prometheus scraper sends to /api/metrics. */
+    metricsToken?: string
   } = { dataDir: '' }
 ) {
   const api = new Hono<AuthEnv>()
@@ -127,6 +131,28 @@ export function createApi(
   })
 
   api.get('/me', async (c) => c.json(await me(auth, c)))
+
+  /**
+   * Prometheus: every queue on every connection. A scraper sends BULLSHIP_METRICS_TOKEN as a bearer
+   * token; a signed-in person's session works too. With sign-in off it is open, like every other
+   * route, unless a token is set.
+   */
+  const metricsToken = general.metricsToken ? createHash('sha256').update(general.metricsToken).digest() : undefined
+  api.get('/metrics', async (c) => {
+    const bearer = /^Bearer\s+(.+)$/i.exec(c.req.header('authorization') ?? '')?.[1]
+    const tokenOk =
+      !!metricsToken && !!bearer && timingSafeEqual(createHash('sha256').update(bearer).digest(), metricsToken)
+    const allowed = tokenOk || (auth.enabled ? !!(await auth.user(c.req.raw.headers)) : !metricsToken)
+    if (!allowed) {
+      c.header('WWW-Authenticate', 'Bearer realm="bullship"')
+      return c.json({ error: 'Send BULLSHIP_METRICS_TOKEN as a bearer token' }, 401)
+    }
+    const text = await prometheusText(
+      service,
+      store.list().map((conn) => conn.id)
+    )
+    return c.body(text, 200, { 'content-type': 'text/plain; version=0.0.4; charset=utf-8' })
+  })
 
   // Every other route needs a signed-in user with the role it calls for (see minimumRole).
   api.use('*', requireRole(auth))

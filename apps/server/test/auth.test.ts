@@ -294,3 +294,36 @@ test('API tokens act as their owner, never above the owner’s role, and stop wh
   await call('/auth/admin/remove-user', { cookie: admin, body: { userId: id } })
   assert.equal((await bearer(again, '/connections')).status, 401)
 })
+
+test('a scraper reads /metrics with BULLSHIP_METRICS_TOKEN; without it or a session it gets 401', async () => {
+  const scraped = new Hono()
+  scraped.route(
+    '/api',
+    createApi(
+      pool,
+      service,
+      new ConnectionStore([], pool, { dataDir, editable: true }),
+      auth,
+      alerts,
+      new ConnectionMonitor(pool, service),
+      { dataDir, metricsToken: 's3cret-token' }
+    )
+  )
+  const get = (headers: Record<string, string>) => scraped.request(`${base}/api/metrics`, { headers })
+  assert.equal((await get({})).status, 401)
+  assert.equal((await get({})).headers.get('www-authenticate'), 'Bearer realm="bullship"')
+  assert.equal((await get({ authorization: 'Bearer wrong' })).status, 401)
+  assert.equal((await get({ authorization: 'Bearer s3cret-token-and-more' })).status, 401)
+  const ok = await get({ authorization: 'Bearer s3cret-token' })
+  assert.equal(ok.status, 200)
+  assert.match(ok.headers.get('content-type') ?? '', /^text\/plain; version=0\.0\.4/)
+  // A signed-in person can open it in the browser too, without the token.
+  assert.equal((await get({ cookie: await signIn('ada@example.com') })).status, 200)
+  // An API token works as well; it can already read the same counts from the queue list.
+  const viewerToken = (
+    await call('/tokens', { cookie: await signIn('ada@example.com'), body: { name: 'prom', role: 'viewer', days: 30 } })
+  ).body.token as string
+  assert.equal((await get({ authorization: `Bearer ${viewerToken}` })).status, 200)
+  // Without a token configured, only sessions and API tokens work.
+  assert.equal((await app.request(`${base}/api/metrics`, { headers: { authorization: 'Bearer ' } })).status, 401)
+})

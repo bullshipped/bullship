@@ -108,6 +108,7 @@ app.route(
     audit,
     email: !!mail,
     trustedProxies: config.trustedProxies,
+    metricsToken: config.metricsToken,
   })
 )
 

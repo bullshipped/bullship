@@ -12,6 +12,11 @@ Bullship's releases, newest first. Upgrading is described in the README under **
   grouped errors, workers and alerts, and for operator tokens retry, promote, pause and resume.
   Nothing over MCP deletes jobs or queues.
 
+### Prometheus
+- `/api/metrics` exports every queue on every connection in one scrape: job counts per state under
+  BullMQ's own metric names, completed and failed totals, oldest waiting age, workers and paused,
+  and whether each connection answered. Prometheus authenticates with `BULLSHIP_METRICS_TOKEN`.
+
 ### Security
 - Requests over 1 MB are refused before they are read (16 MB for editing a job's data). One
   anonymous 150 MB request could previously exhaust a small container's memory.

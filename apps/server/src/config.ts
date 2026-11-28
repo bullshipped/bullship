@@ -41,6 +41,8 @@ export interface Config {
   smtpFrom?: string
   /** BULLSHIP_LOG=requests: one line per request on stdout. */
   logRequests: boolean
+  /** The bearer token a Prometheus scraper sends to /api/metrics. */
+  metricsToken?: string
 }
 
 const URL_VAR = /^BULLSHIP_REDIS_URL_([A-Z0-9_]+)$/
@@ -97,6 +99,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     logRequests: (env.BULLSHIP_LOG ?? '').split(',').includes('requests'),
     smtpUrl: env.BULLSHIP_SMTP_URL || undefined,
     smtpFrom: env.BULLSHIP_SMTP_FROM || undefined,
+    metricsToken: env.BULLSHIP_METRICS_TOKEN || undefined,
   }
 }
 

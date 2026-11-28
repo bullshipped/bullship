@@ -97,6 +97,7 @@ All settings are environment variables:
 | `BULLSHIP_SMTP_URL` | | An SMTP server, `smtp://user:pass@host:587` or `smtps://user:pass@host:465`: email alert destinations, and with `BULLSHIP_URL` password reset by email |
 | `BULLSHIP_SMTP_FROM` | `Bullship <bullship@<smtp host>>` | The From address of Bullship's email |
 | `BULLSHIP_LOG` | | `requests` prints one line per request |
+| `BULLSHIP_METRICS_TOKEN` | | The bearer token Prometheus sends to `/api/metrics` (see [Prometheus](#prometheus)) |
 | `PORT` | `3200` | |
 | `HOST` | `0.0.0.0` | |
 
@@ -154,6 +155,52 @@ location / {
   proxy_set_header X-Forwarded-Proto $scheme;
 }
 ```
+
+### Prometheus
+
+`/api/metrics` returns every queue on every connection in one scrape, in Prometheus's text format.
+BullMQ's own `exportPrometheusMetrics()` covers one queue at a time. Bullship uses the same metric
+names and adds a `connection` label, so dashboards built on BullMQ's export keep working:
+
+| Metric | |
+| --- | --- |
+| `bullmq_job_count{connection,queue,state}` | Jobs per state: waiting, active, delayed, prioritized, waiting-children, paused, completed, failed |
+| `bullmq_job_completed_total`, `bullmq_job_failed_total` | BullMQ's running totals; only for queues whose workers have `metrics` on |
+| `bullship_queue_oldest_waiting_seconds` | Age of the oldest job in the wait list, 0 when it is empty |
+| `bullship_queue_workers` | Connected workers (absent when Redis refuses `CLIENT LIST`) |
+| `bullship_queue_paused` | 1 when the queue is paused |
+| `bullship_connection_up`, `bullship_connection_queues`, `bullship_connection_scrape_seconds` | Per connection. A Redis that is down or takes over 5 s reads as `up 0`, and the rest of the scrape still answers |
+
+Set `BULLSHIP_METRICS_TOKEN` to a long random string (`openssl rand -hex 24`) and give it to
+Prometheus. A signed-in session or any API token (`Bearer bsk_…`, a viewer is enough) can read
+it too; anything else gets 401. With
+`BULLSHIP_AUTH=false` the endpoint is open, like every other route, until you set a token.
+
+```yaml
+scrape_configs:
+  - job_name: bullship
+    metrics_path: /api/metrics
+    authorization: { credentials_file: /etc/prometheus/bullship-token }
+    static_configs: [{ targets: ['bullship:3200'] }]
+```
+
+A scrape reads what the queue list reads, plus three O(1) reads per queue. Results are shared for
+5 s, so several scrapers, or Prometheus replicas, cost the same as one. Queue names are
+rediscovered once a minute, so a new queue appears within 60 s.
+
+Measured with Prometheus 3.16 scraping every 5 s, against Redis 8.0 holding 341 queues (300 seeded
+with 2,000 jobs each plus the live `pnpm workload`, about 963,000 keys and 2.2 GB):
+
+| Measure | |
+| --- | ---: |
+| Response | 3,787 samples, 282 KB |
+| Scrape time (Prometheus `scrape_duration_seconds`) | 15 ms |
+| Redis time per scrape | 19 ms over 5,449 O(1) commands |
+| 50 concurrent scrapes | same as one: 5,450 commands, 20 ms of Redis time |
+| Once a minute, rediscovering queues | +0.67 s of Redis time over 966 `SCAN`s, 0.9 s scrape |
+| Slowest Redis command while scraping | under 5 ms (empty slowlog at 5 ms) |
+| Another client's worst `PING`, 2 minutes of scraping | 30 ms, against 16 ms with the workload alone; median and p99 unchanged |
+| Bullship heap / RSS after 50 concurrent scrapes (MB) | 27 / 155 |
 
 ### What Bullship needs from Redis
 

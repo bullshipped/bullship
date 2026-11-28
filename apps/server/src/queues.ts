@@ -176,6 +176,21 @@ function scripts(client: Redis): ScriptClient {
 
 export class NotFoundError extends Error {}
 
+/** One connection's queues as /api/metrics reports them. Totals are null without BullMQ worker metrics. */
+export interface ScrapedConnection {
+  queues: Array<{
+    name: string
+    counts: JobCounts
+    isPaused: boolean
+    workers: number | null
+    completedTotal: number | null
+    failedTotal: number | null
+    /** When the oldest job in the wait list was added (ms), or null when the list is empty. */
+    oldestWaitingAddedAt: number | null
+  }>
+  truncated: boolean
+}
+
 /**
  * The connection dropped mid-command, as opposed to an error Redis answered with (a ReplyError
  * such as NOPERM). A dropped connection must fail the request, never read as zero or "not allowed".
@@ -200,6 +215,10 @@ export class QueueService {
   private readonly queueNames = new SharedResults<{ names: string[]; truncated: boolean }>({ max: 64, ttlMs: 10_000 })
   private readonly counts = new SharedResults<QueueSummary[]>({ max: 64, ttlMs: 2_000 })
   private readonly clients = new SharedResults<string | null>({ max: 64, ttlMs: 5_000 })
+  private readonly scrapes = new SharedResults<ScrapedConnection>({ max: 64, ttlMs: 5_000 })
+  // Scrapes run around the clock, so they rediscover queues once a minute: on a Redis with a
+  // million keys, each discovery SCANs for about half a second of Redis time.
+  private readonly scrapeNames = new SharedResults<{ names: string[]; truncated: boolean }>({ max: 64, ttlMs: 60_000 })
   // Scripts that read many jobs: identical calls within 2 s share one run, and see heavy().
   private readonly heavyResults = new SharedResults<unknown>({ max: 128, ttlMs: 2_000 })
   private readonly heavyQueue = new Map<string, Promise<unknown>>()
@@ -271,9 +290,9 @@ export class QueueService {
   }
 
   /** SCANs for "<prefix>:*:meta" keys, stopping at LIMITS.maxQueues. */
-  private discover(connectionId: string) {
+  private discover(connectionId: string, cache = this.queueNames) {
     const prefix = this.prefix(connectionId)
-    return this.queueNames.run(connectionId, async () => {
+    return cache.run(connectionId, async () => {
       const redis = await this.pool.get(connectionId)
       const names = new Set<string>()
       const match = `${prefix.replace(/[\\*?[\]]/g, '\\$&')}:*:meta`
@@ -504,6 +523,54 @@ export class QueueService {
       }
     }
     return { queues: names.length, attention: overallOf(all).attention, workers }
+  }
+
+  /**
+   * For /api/metrics: the queue list's cached overview (the same reads a page load makes, with queue
+   * names rediscovered once a minute), plus one
+   * pipeline of O(1) reads per queue: BullMQ's running completed and failed totals, and the oldest
+   * waiting job's id, then a second pipeline for those jobs' timestamps. Shared for 5 s, so several
+   * scrapers cost one.
+   */
+  scrape(connectionId: string): Promise<ScrapedConnection> {
+    return this.scrapes.run(connectionId, async () => {
+      const { names, truncated } = await this.discover(connectionId, this.scrapeNames)
+      const all = await this.counts.run(connectionId, () => this.overview(connectionId, names))
+      const redis = await this.pool.get(connectionId)
+      const prefix = this.prefix(connectionId)
+      const pipeline = redis.pipeline()
+      for (const q of all) {
+        const base = `${prefix}:${q.name}:`
+        pipeline.hget(`${base}metrics:completed`, 'count')
+        pipeline.hget(`${base}metrics:failed`, 'count')
+        // BullMQ pushes new jobs on the left, so the oldest waiting job is at the right end.
+        pipeline.lindex(`${base}wait`, -1)
+      }
+      const results = (await pipeline.exec()) ?? []
+      throwIfLost(results)
+      const value = (i: number) => (results[i]?.[0] ? null : (results[i]?.[1] as string | null))
+      const oldest = all.map((_, i) => value(i * 3 + 2))
+      const stamps = redis.pipeline()
+      all.forEach((q, i) => oldest[i] && stamps.hget(`${prefix}:${q.name}:${oldest[i]}`, 'timestamp'))
+      const times = stamps.length ? ((await stamps.exec()) ?? []) : []
+      throwIfLost(times)
+      let t = 0
+      const queues = all.map((q, i) => {
+        const completed = value(i * 3)
+        const failed = value(i * 3 + 1)
+        const added = oldest[i] ? Number(times[t++]?.[1]) || null : null
+        return {
+          name: q.name,
+          counts: q.counts,
+          isPaused: q.isPaused,
+          workers: q.workers,
+          completedTotal: completed === null ? null : Number(completed),
+          failedTotal: failed === null ? null : Number(failed),
+          oldestWaitingAddedAt: added,
+        }
+      })
+      return { queues, truncated }
+    })
   }
 
   /**
@@ -1799,6 +1866,8 @@ export class QueueService {
 
   forgetQueues(connectionId: string) {
     this.queueNames.invalidate(connectionId)
+    this.scrapeNames.invalidate(connectionId)
+    this.scrapes.invalidate(connectionId)
     this.counts.invalidate(connectionId)
     this.heavyResults.invalidate(`${connectionId}\u0000`)
   }

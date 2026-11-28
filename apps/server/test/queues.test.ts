@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { after, before, describe, test } from 'node:test'
 import { Queue, Worker } from 'bullmq'
 import { Redis } from 'ioredis'
+import { prometheusText } from '../src/prometheus.ts'
 import { LIMITS, QueueService, healthOf, summarizeFlow, upcomingRuns } from '../src/queues.ts'
 import { RedisPool } from '../src/redis-pool.ts'
 import { DEFAULT_GROUPING, detectSep, groupQueues, verdictOf, type FlowNode } from '@bullship/shared'
@@ -651,5 +652,42 @@ describe('flows', () => {
     const failedRoot = { ...root, state: 'failed' as const }
     const out = summarizeFlow([failedRoot, { ...failed, failParent: true }])
     assert.deepEqual([out.status, out.culprit?.id, out.children.failed], ['failed', 'c', 1])
+  })
+})
+
+describe('Prometheus', () => {
+  test('reports every queue with counts, totals only when metrics exist, and the oldest waiting age', async () => {
+    const now = Date.now()
+    const a = `${prefix}:prom-a:`
+    const b = `${prefix}:prom"b:`
+    await redis.hset(`${a}meta`, 'paused', '1')
+    // New jobs are pushed on the left: "old" (added 90 s ago) is the oldest, at the right end.
+    await redis.rpush(`${a}wait`, 'new', 'old')
+    await redis.hset(`${a}old`, 'timestamp', String(now - 90_000))
+    await redis.hset(`${a}new`, 'timestamp', String(now - 1_000))
+    await redis.zadd(`${a}failed`, now, 'f1', now, 'f2')
+    await redis.hset(`${a}metrics:completed`, 'count', '1234')
+    await redis.hset(`${a}metrics:failed`, 'count', '7')
+    await redis.hset(`${b}meta`, 'opts.maxLenEvents', '10000')
+
+    const text = await prometheusText(new QueueService(pool), ['t', 'missing'])
+    const line = (start: string) => text.split('\n').find((l) => l.startsWith(start))
+    const value = (start: string) => Number(line(start)?.split(' ').pop())
+
+    assert.equal(value('bullmq_job_count{connection="t",queue="prom-a",state="waiting"}'), 2)
+    assert.equal(value('bullmq_job_count{connection="t",queue="prom-a",state="failed"}'), 2)
+    assert.equal(value('bullmq_job_completed_total{connection="t",queue="prom-a"}'), 1234)
+    assert.equal(value('bullmq_job_failed_total{connection="t",queue="prom-a"}'), 7)
+    assert.equal(value('bullship_queue_paused{connection="t",queue="prom-a"}'), 1)
+    const age = value('bullship_queue_oldest_waiting_seconds{connection="t",queue="prom-a"}')
+    assert.ok(age >= 90 && age < 100, `oldest waiting age ${age}`)
+    // A quote in a queue name is escaped; a queue without worker metrics has no totals.
+    assert.equal(value('bullmq_job_count{connection="t",queue="prom\\"b",state="waiting"}'), 0)
+    assert.equal(line('bullmq_job_completed_total{connection="t",queue="prom\\"b"}'), undefined)
+    assert.equal(value('bullship_queue_oldest_waiting_seconds{connection="t",queue="prom\\"b"}'), 0)
+    // An unknown or unreachable connection reads as down instead of failing the scrape.
+    assert.equal(value('bullship_connection_up{connection="t"}'), 1)
+    assert.equal(value('bullship_connection_up{connection="missing"}'), 0)
+    assert.equal(text.match(/^# TYPE bullmq_job_count gauge$/gm)?.length, 1)
   })
 })

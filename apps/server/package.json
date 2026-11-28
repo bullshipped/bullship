@@ -25,7 +25,8 @@
     "build": "rolldown -c && node build-ui.ts",
     "start": "node --max-semi-space-size=1 --enable-source-maps dist/server.js",
     "typecheck": "tsc --noEmit",
-    "test": "node --test test/*.test.ts"
+    "test": "node --test test/*.test.ts",
+    "prepublishOnly": "test -f dist/server.js || { echo \"dist/server.js is missing: run pnpm build first\" >&2; exit 1; }"
   },
   "devDependencies": {
     "@bullship/shared": "workspace:*",

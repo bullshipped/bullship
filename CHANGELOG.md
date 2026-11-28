@@ -2,7 +2,9 @@
 
 Bullship's releases, newest first. Upgrading is described in the README under **Upgrading**.
 
-## Unreleased
+## 0.1.0 (2026-11-28)
+
+The first version: queues, jobs, errors, workers, schedulers, flows, alerts, sign-in with roles.
 
 ### Security
 - Bullship answers only at the host names it is meant to be reached at, so another site can no
@@ -23,6 +25,15 @@ Bullship's releases, newest first. Upgrading is described in the README under **
 - `BULLSHIP_BLOCK_PRIVATE_ADDRESSES=true` stops connections and alert destinations added in the app
   from reaching loopback, private, link-local and other non-public addresses, checked at connect
   time.
+- Requests over 1 MB are refused before they are read (16 MB for editing a job's data). One
+  anonymous 150 MB request could previously exhaust a small container's memory.
+- The sign-in rate limit counts each client's address. A made-up `X-Forwarded-For` no longer
+  dodges it, and one client can no longer lock everyone else out. Behind a proxy, set
+  `BULLSHIP_TRUSTED_PROXIES`.
+- Writes must come from Bullship's own page: requests a browser sends from another site, and form
+  or text bodies, are refused. This mattered most with `BULLSHIP_AUTH=false`.
+- Pages carry a Content-Security-Policy, `X-Frame-Options: DENY`, `nosniff` and
+  `Referrer-Policy: no-referrer`, and HSTS when `BULLSHIP_URL` is https.
 
 ### Redaction
 - Settings › Redaction hides job fields from everyone, admins included: common secret names
@@ -59,17 +70,6 @@ Bullship's releases, newest first. Upgrading is described in the README under **
   run p95, run p95 against the range before, and a run time trend. The queue that got slowest comes
   first; each row opens its History tab.
 
-### Security
-- Requests over 1 MB are refused before they are read (16 MB for editing a job's data). One
-  anonymous 150 MB request could previously exhaust a small container's memory.
-- The sign-in rate limit counts each client's address. A made-up `X-Forwarded-For` no longer
-  dodges it, and one client can no longer lock everyone else out. Behind a proxy, set
-  `BULLSHIP_TRUSTED_PROXIES`.
-- Writes must come from Bullship's own page: requests a browser sends from another site, and form
-  or text bodies, are refused. This mattered most with `BULLSHIP_AUTH=false`.
-- Pages carry a Content-Security-Policy, `X-Frame-Options: DENY`, `nosniff` and
-  `Referrer-Policy: no-referrer`, and HSTS when `BULLSHIP_URL` is https.
-
 ### Jobs
 - Add a job to a queue from its page (Add job): name, JSON data, and optionally a delay, priority
   and attempts. Change a waiting job's priority, or a delayed job's delay and priority, from the
@@ -105,7 +105,3 @@ Bullship's releases, newest first. Upgrading is described in the README under **
   reach Bullship" over the last numbers, dimmed, and the page recovers on its own, instead of a
   "Failed to fetch" on every part of the page. A tab you come back to refreshes at once. Behind
   a sign-in proxy whose session expired, the page reloads once to sign in again.
-
-## 0.1.0
-
-The first version: queues, jobs, errors, workers, schedulers, flows, alerts, sign-in with roles.

@@ -190,3 +190,23 @@ test('a quiet queue is read again only after an event, keeps its backlog meanwhi
     await ownPool.close()
   }
 })
+
+test('with readings 60 s apart every minute still counts all its jobs and has no gap', async () => {
+  const minute = 60_000
+  const sampler = await HistoryService.open(new QueueService(pool), {
+    dataDir: join(dataDir, 'slow'),
+    intervalMs: minute,
+  })
+  const m0 = Math.floor(Date.now() / minute) * minute - 40 * minute
+  // 6, 0 and 9 jobs in three minutes, spread over each minute.
+  for (const [m, n] of [6, 0, 9].entries())
+    for (let i = 0; i < n; i++) await done('slow', m0 + m * minute + 2_000 + i * 6_000, 300, 20)
+  for (let t = m0 + 20_000; t <= m0 + 4 * minute + 20_000; t += minute) await sampler.tick(t, ['t'])
+  const h = sampler.queue('t', 'slow', '1h', m0 + 5 * minute)
+  const at = (t: number) => Math.floor((t - h.start) / h.stepMs)
+  assert.deepEqual(
+    [0, 1, 2].map((m) => h.completedPerMin[at(m0 + m * minute)]),
+    [6, 0, 9]
+  )
+  assert.equal(h.summary.completed, 15)
+})

@@ -26,6 +26,7 @@ import {
 } from '@bullship/shared'
 import { refreshDue, type HistoryRow, type QueueService } from './queues.ts'
 
+/** How often each queue is read unless BULLSHIP_HISTORY_INTERVAL says otherwise. */
 export const READ_INTERVAL_MS = 15_000
 /** Finished jobs sampled per state and reading: up to 32 a minute each for wait and run times. */
 const SAMPLE = 8
@@ -155,6 +156,7 @@ export class HistoryService {
   private readonly db: DatabaseSync
   private readonly service: QueueService
   private readonly keepMs: number
+  private readonly intervalMs: number
   private readonly states = new Map<string, Map<string, QueueState>>()
   /** Per connection, the coverage run being extended (its rowid) and where it ends. */
   private readonly runs = new Map<string, { id: number; end: number }>()
@@ -166,10 +168,11 @@ export class HistoryService {
   /** How long the last round took per connection, its queues and how many it read in full, for /api/health. */
   readonly lastRound = new Map<string, { ms: number; queues: number; read: number; at: number }>()
 
-  private constructor(db: DatabaseSync, service: QueueService, keepDays: number) {
+  private constructor(db: DatabaseSync, service: QueueService, keepDays: number, intervalMs: number) {
     this.db = db
     this.service = service
     this.keepMs = keepDays * DAY
+    this.intervalMs = intervalMs
     this.existing = db.prepare(
       'SELECT at, completed, failed, waiting, oldest, wait, run, exact FROM points WHERE conn = ? AND queue = ? AND res = ? AND at = ?'
     )
@@ -181,7 +184,10 @@ export class HistoryService {
     )
   }
 
-  static async open(service: QueueService, opts: { dataDir: string; keepDays?: number }): Promise<HistoryService> {
+  static async open(
+    service: QueueService,
+    opts: { dataDir: string; keepDays?: number; intervalMs?: number }
+  ): Promise<HistoryService> {
     const { DatabaseSync } = await import('node:sqlite')
     mkdirSync(opts.dataDir, { recursive: true, mode: 0o700 })
     const db = new DatabaseSync(join(opts.dataDir, 'history.db'))
@@ -196,19 +202,19 @@ export class HistoryService {
       CREATE TABLE IF NOT EXISTS coverage (id INTEGER PRIMARY KEY AUTOINCREMENT, conn TEXT NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS rolled (conn TEXT PRIMARY KEY, upto INTEGER NOT NULL);
     `)
-    return new HistoryService(db, service, opts.keepDays ?? 30)
+    return new HistoryService(db, service, opts.keepDays ?? 30, opts.intervalMs ?? READ_INTERVAL_MS)
   }
 
   start(connections: () => string[]) {
     this.connections = connections
-    this.timer = setInterval(() => void this.tick(), READ_INTERVAL_MS)
+    this.timer = setInterval(() => void this.tick(), this.intervalMs)
     this.timer.unref()
     void this.tick()
   }
 
   stop() {
     clearInterval(this.timer)
-    // Keep the minute in progress, so a restart loses at most the 15 s since the last reading.
+    // Keep the minute in progress, so a restart loses at most the time since the last reading.
     for (const [conn, queues] of this.states) for (const [queue, s] of queues) this.flush(conn, queue, s, Infinity)
   }
 
@@ -243,7 +249,7 @@ export class HistoryService {
     let states = this.states.get(conn)
     if (!states) this.states.set(conn, (states = new Map()))
     const edge = Math.floor(to / MINUTE) * MINUTE
-    const contiguous = (s: QueueState) => to - s.to <= 2 * READ_INTERVAL_MS + 5_000
+    const contiguous = (s: QueueState) => to - s.to <= 2 * this.intervalMs + 5_000
     const quiet = names.flatMap((name) => {
       const s = states.get(name)
       return s?.quiet && contiguous(s) && !refreshDue(name, s.fullAt, to)
@@ -273,7 +279,7 @@ export class HistoryService {
       const batch = toRead.slice(i, i + BATCH).map((name) => {
         const prev = states.get(name)
         // After a gap (Redis down, Bullship paused) start over instead of smearing it into one minute.
-        const from = prev && to - prev.to <= 2 * READ_INTERVAL_MS + 5_000 ? prev.to : to - READ_INTERVAL_MS
+        const from = prev && contiguous(prev) ? prev.to : to - this.intervalMs
         return { name, from, edge: edge > from ? edge : 0 }
       })
       const rows = await this.service.historyReadings(conn, batch, to, SAMPLE)
@@ -428,13 +434,13 @@ export class HistoryService {
         .get(conn) as { id: number; end: number } | undefined
       if (last) run = { id: Number(last.id), end: Number(last.end) }
     }
-    if (run && to - run.end <= 2 * READ_INTERVAL_MS + 5_000) {
+    if (run && to - run.end <= 2 * this.intervalMs + 5_000) {
       this.db.prepare('UPDATE coverage SET end = ? WHERE id = ?').run(to, run.id)
       run.end = to
     } else {
       const r = this.db
         .prepare('INSERT INTO coverage (conn, start, end) VALUES (?, ?, ?)')
-        .run(conn, to - READ_INTERVAL_MS, to)
+        .run(conn, to - this.intervalMs, to)
       run = { id: Number(r.lastInsertRowid), end: to }
     }
     this.runs.set(conn, run)

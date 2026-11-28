@@ -67,7 +67,11 @@ const audit = await startup(`opening ${join(config.dataDir, 'audit.db')}`, () =>
 alerts.start()
 const history = config.historyDays
   ? await startup(`opening ${join(config.dataDir, 'history.db')}`, () =>
-      HistoryService.open(service, { dataDir: config.dataDir, keepDays: config.historyDays })
+      HistoryService.open(service, {
+        dataDir: config.dataDir,
+        keepDays: config.historyDays,
+        intervalMs: config.historyIntervalSec * 1000,
+      })
     )
   : undefined
 history?.start(() => store.list().map((c) => c.id))

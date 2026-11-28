@@ -104,6 +104,7 @@ All settings are environment variables:
 | `BULLSHIP_SMTP_URL` | | An SMTP server, `smtp://user:pass@host:587` or `smtps://user:pass@host:465`: email alert destinations, and with `BULLSHIP_URL` password reset by email |
 | `BULLSHIP_SMTP_FROM` | `Bullship <bullship@<smtp host>>` | The From address of Bullship's email |
 | `BULLSHIP_HISTORY_DAYS` | `30` | Days of metrics history to keep, 1 to 90 (90 adds a 90-day range); `0` turns it off |
+| `BULLSHIP_HISTORY_INTERVAL` | `15` | Seconds between history readings of each busy queue, 15 to 60. Longer sends Redis fewer commands, for Redis billed per command such as Upstash pay-as-you-go; wait and run times then come from fewer sampled jobs |
 | `BULLSHIP_LOG` | | `requests` prints one line per request |
 | `BULLSHIP_METRICS_TOKEN` | | The bearer token Prometheus sends to `/api/metrics` (see [Prometheus](#prometheus)) |
 | `PORT` | `3200` | |

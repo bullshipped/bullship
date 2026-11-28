@@ -51,6 +51,8 @@ export interface Config {
   metricsToken?: string
   /** BULLSHIP_HISTORY_DAYS: how long metrics history is kept, 1 to 90 days; 0 turns it off. */
   historyDays: number
+  /** BULLSHIP_HISTORY_INTERVAL: seconds between history readings, 15 to 60 (default 15). */
+  historyIntervalSec: number
 }
 
 const URL_VAR = /^BULLSHIP_REDIS_URL_([A-Z0-9_]+)$/
@@ -110,6 +112,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     smtpFrom: env.BULLSHIP_SMTP_FROM || undefined,
     metricsToken: env.BULLSHIP_METRICS_TOKEN || undefined,
     historyDays: historyDays(env.BULLSHIP_HISTORY_DAYS),
+    historyIntervalSec: historyInterval(env.BULLSHIP_HISTORY_INTERVAL),
   }
 }
 
@@ -124,6 +127,18 @@ function historyDays(value: string | undefined): number {
   const n = Number(value)
   if (!Number.isInteger(n) || n < 0 || n > 90)
     throw new Error('BULLSHIP_HISTORY_DAYS must be a whole number from 0 to 90')
+  return n
+}
+
+/**
+ * Seconds between history readings. Fewer readings send Redis fewer commands, which matters on
+ * Redis billed per command; above 60 a minute could get no reading at all, so its row would be missing.
+ */
+function historyInterval(value: string | undefined): number {
+  if (value === undefined || value === '') return 15
+  const n = Number(value)
+  if (!Number.isInteger(n) || n < 15 || n > 60)
+    throw new Error('BULLSHIP_HISTORY_INTERVAL must be a whole number of seconds from 15 to 60')
   return n
 }
 

@@ -2,6 +2,13 @@
 
 Bullship's releases, newest first. Upgrading is described in the README under **Upgrading**.
 
+## Unreleased
+
+### Settings
+- `BULLSHIP_HISTORY_INTERVAL` sets how often history reads each queue, from 15 s (the default) to
+  60 s. Longer sends Redis fewer commands, for Redis billed per command such as Upstash
+  pay-as-you-go; wait and run times then come from fewer sampled jobs.
+
 ## 0.1.2 (2026-11-28)
 
 ### Security

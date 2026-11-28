@@ -11,18 +11,22 @@
     <link rel="canonical" href="https://bullship.app/" />
     <meta property="og:url" content="https://bullship.app/" />
     <link rel="icon" href="favicon.svg" />
+    <!-- Fetched with the page, and never swapped in late (optional): a visit that gets the font
+         within ~100 ms uses it, a slower first visit keeps the fallback, so the hero never reflows. -->
+    <link rel="preload" href="fonts/Geist-Variable.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="fonts/GeistMono-Variable.woff2" as="font" type="font/woff2" crossorigin />
     <style>
       @font-face {
         font-family: 'Geist';
         src: url('fonts/Geist-Variable.woff2') format('woff2');
         font-weight: 100 900;
-        font-display: swap;
+        font-display: optional;
       }
       @font-face {
         font-family: 'Geist Mono';
         src: url('fonts/GeistMono-Variable.woff2') format('woff2');
         font-weight: 100 900;
-        font-display: swap;
+        font-display: optional;
       }
 
       /* The app's Geist tokens (apps/web/src/looks/geist.css). Color means status only. */

@@ -461,21 +461,29 @@ async function run(server: Server, redis: Redis) {
 
     // The back-to-back rounds above mostly hit short-lived caches. The app polls every few
     // seconds, so time the requests its home page polls at once the way it does: 2.5 s apart,
-    // past any 2 s cache. A server that keeps the list warm while it is polled answers these from memory.
+    // past any 2 s cache, for a minute. A server that keeps the list warm while it is polled
+    // answers these from memory, so the minute's commands say what that costs Redis, along with
+    // any background work (rescans, monitors) a server does meanwhile. Commands, not Redis CPU:
+    // over a minute Redis's own housekeeping, about 110 ms, would drown the difference.
     const poll = server.poll?.() ?? server.queues(1)
     const refresh: number[] = []
     let bytes = 0
-    for (let i = 0; i < 10; i++) {
-      await sleep(2500)
+    await sleep(2500)
+    const minuteStart = await redisCost(redis)
+    for (let i = 0; i < 24; i++) {
       const t = performance.now()
       const responses = await Promise.all(poll.map(get))
       refresh.push(performance.now() - t)
       bytes = responses.reduce((n, r) => n + r.bytes, 0)
+      await sleep(2500)
     }
+    const minuteEnd = await redisCost(redis)
     out['Queue list: refresh polled every 2.5 s, median (ms)'] = median(refresh).toFixed(0)
     out['Queue list: polled response size (KB)'] = (bytes / 1024).toFixed(0)
+    out['Redis commands per minute, polled'] = minuteEnd.billed - minuteStart.billed
     // After 6 s without polls nothing is warm, so the refresh reads Redis itself. Redis CPU is the
-    // main thread's, which also counts the time spent reading and writing the sockets.
+    // main thread's, which also counts the time spent reading and writing the sockets. Its mean,
+    // not median, so work a server does only every few refreshes still counts.
     const cold: number[] = []
     const cpu: number[] = []
     const commands: number[] = []
@@ -490,7 +498,7 @@ async function run(server: Server, redis: Redis) {
       commands.push(end.commands - start.commands)
     }
     out['Queue list: cold refresh, median (ms)'] = median(cold).toFixed(0)
-    out['Queue list: Redis CPU per cold refresh (ms)'] = median(cpu).toFixed(1)
+    out['Queue list: Redis CPU per cold refresh, mean (ms)'] = (cpu.reduce((a, b) => a + b, 0) / cpu.length).toFixed(1)
     out['Queue list: Redis commands per cold refresh'] = median(commands)
 
     // 2. The failed-jobs page of a queue whose jobs carry large payloads.

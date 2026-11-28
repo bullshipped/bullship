@@ -236,53 +236,81 @@ async function untilListed(server: Server, url: string) {
   }
 }
 
-const durabullData = mkdtempSync(join(tmpdir(), 'durabull-bench-'))
-const durabull: Server = {
-  name: 'Durabull',
-  base: 'http://127.0.0.1:3301/api',
-  async start() {
-    const t = performance.now()
-    const child = spawn('bun', ['src/index.ts'], {
-      cwd: join(DURABULL_DIR!, 'apps/api'),
-      stdio: ['ignore', 'ignore', 'inherit'],
-      env: {
-        ...process.env,
-        PORT: '3301',
-        NODE_ENV: 'production',
-        DURABULL_AUTHLESS: 'true',
-        DURABULL_ENV_CONNECTIONS: 'true',
-        DURABULL_REDIS_URL_MAIN: REDIS_URL,
-        DURABULL_REDIS_URL_DEFAULT: 'MAIN',
-        DURABULL_REDIS_URL_MAIN_ENVIRONMENT: 'development',
-        BETTER_AUTH_SECRET: 'bench-secret-bench-secret-bench-secret',
-        DURABULL_REDIS_URL_ENCRYPTION_KEY: 'a'.repeat(64),
-        DURABULL_SECRET_ENCRYPTION_KEY: 'b'.repeat(64),
-        MCP_AUTHLESS_BEARER_TOKEN: 'bench-token-0123456789abcdef',
-        DURABULL_PGLITE_DIR: durabullData,
-        DATABASE_URL: '',
-        DISABLE_RATE_LIMIT: 'true',
-        APP_BASE_URL: 'http://localhost:5173',
-      },
-    })
-    await waitFor(`${this.base}/connections`)
-    const { body } = await get(`${this.base}/connections`)
-    this.connectionId = (body as { connections: { id: string }[] }).connections[0].id
-    // Index queues the way the UI's first load does, and wait for it to finish.
-    await fetch(`${this.base}/c/${this.connectionId}/queues/discovery?wait=1`, { method: 'POST' })
-    await untilListed(this, this.queues(1)[0])
-    this.readyMs = performance.now() - t
-    return child
-  },
-  queues(page) {
-    const c = `${this.base}/c/${this.connectionId}`
-    return [`${c}/queues?page=${page}&pageSize=50`, `${c}/workers?page=${page}&pageSize=50`]
-  },
-  jobsPage() {
-    return `${this.base}/c/${this.connectionId}/queues/${BIG}/jobs?status=failed&page=1&pageSize=100`
-  },
-  search() {
-    return `${this.base}/c/${this.connectionId}/queues/${BIG}/jobs?status=failed&name=no-such-job`
-  },
+/** Durabull data directories, removed at the end. */
+const durabullData: string[] = []
+
+/** Durabull as the bench runs it: no alert rules, so its background work never reads a queue. With
+ * alertRule, one failure alert on every queue (queueName null) makes it read every queue on each
+ * alert poll, as Bullship's history and alerts do. Each variant keeps its own database so the rule
+ * can't reach the plain run. */
+function durabullServer(alertRule: boolean): Server {
+  const dataDir = mkdtempSync(join(tmpdir(), 'durabull-bench-'))
+  durabullData.push(dataDir)
+  return {
+    name: alertRule ? 'Durabull, alert rule on every queue' : 'Durabull',
+    base: 'http://127.0.0.1:3301/api',
+    async start() {
+      const t = performance.now()
+      const child = spawn('bun', ['src/index.ts'], {
+        cwd: join(DURABULL_DIR!, 'apps/api'),
+        stdio: ['ignore', 'ignore', 'inherit'],
+        env: {
+          ...process.env,
+          PORT: '3301',
+          NODE_ENV: 'production',
+          DURABULL_AUTHLESS: 'true',
+          DURABULL_ENV_CONNECTIONS: 'true',
+          DURABULL_REDIS_URL_MAIN: REDIS_URL,
+          DURABULL_REDIS_URL_DEFAULT: 'MAIN',
+          DURABULL_REDIS_URL_MAIN_ENVIRONMENT: 'development',
+          BETTER_AUTH_SECRET: 'bench-secret-bench-secret-bench-secret',
+          DURABULL_REDIS_URL_ENCRYPTION_KEY: 'a'.repeat(64),
+          DURABULL_SECRET_ENCRYPTION_KEY: 'b'.repeat(64),
+          MCP_AUTHLESS_BEARER_TOKEN: 'bench-token-0123456789abcdef',
+          DURABULL_PGLITE_DIR: dataDir,
+          DATABASE_URL: '',
+          DISABLE_RATE_LIMIT: 'true',
+          APP_BASE_URL: 'http://localhost:5173',
+        },
+      })
+      await waitFor(`${this.base}/connections`)
+      const { body } = await get(`${this.base}/connections`)
+      this.connectionId = (body as { connections: { id: string }[] }).connections[0].id
+      // Index queues the way the UI's first load does, and wait for it to finish.
+      await fetch(`${this.base}/c/${this.connectionId}/queues/discovery?wait=1`, { method: 'POST' })
+      await untilListed(this, this.queues(1)[0])
+      this.readyMs = performance.now() - t
+      // Setting up the rule is a one-time step, after start; it persists across runs in dataDir.
+      if (alertRule) {
+        const rules = await get(`${this.base}/c/${this.connectionId}/alerts/rules`)
+        const existing = (rules.body as { rules?: unknown[] } | null)?.rules?.length ?? 0
+        if (existing === 0) {
+          const res = await fetch(`${this.base}/c/${this.connectionId}/alerts/rules`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              name: 'Failures on any queue',
+              type: 'failure_threshold',
+              queueName: null,
+              config: { count: 10, windowMinutes: 5 },
+            }),
+          })
+          if (!res.ok) throw new Error(`Durabull alert rule failed: HTTP ${res.status} ${await res.text()}`)
+        }
+      }
+      return child
+    },
+    queues(page) {
+      const c = `${this.base}/c/${this.connectionId}`
+      return [`${c}/queues?page=${page}&pageSize=50`, `${c}/workers?page=${page}&pageSize=50`]
+    },
+    jobsPage() {
+      return `${this.base}/c/${this.connectionId}/queues/${BIG}/jobs?status=failed&page=1&pageSize=100`
+    },
+    search() {
+      return `${this.base}/c/${this.connectionId}/queues/${BIG}/jobs?status=failed&name=no-such-job`
+    },
+  }
 }
 
 /** Bull Board's standalone CLI, as `npx @bull-board/cli -r <redis>` runs it: it discovers the
@@ -561,7 +589,7 @@ try {
   console.log(`Redis holds ${used}.`)
 
   const servers = [
-    ...(DURABULL_DIR ? [durabull] : []),
+    ...(DURABULL_DIR ? [durabullServer(false), durabullServer(true)] : []),
     ...(BULL_BOARD_BIN ? [bullBoard] : []),
     bullshipServer(false),
     bullshipServer(true),
@@ -607,5 +635,5 @@ try {
   await Promise.all(workers.map((w) => w.quit()))
 } finally {
   redisServer.kill()
-  rmSync(durabullData, { recursive: true, force: true })
+  for (const dir of durabullData) rmSync(dir, { recursive: true, force: true })
 }

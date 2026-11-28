@@ -11,6 +11,12 @@
 // when BULL_BOARD_DIR is a directory where `npm i @bull-board/cli` was run; its CLI has no job
 // search, so its search rows stay empty.
 // It starts its own Redis on BENCH_REDIS_PORT (default 6390) and wipes it.
+//
+// The small queues look like a working fleet: BullMQ worker metrics for the last 24 hours (some
+// failing hard, some a little, some not at all), waiting jobs on some, and connected workers on
+// others, so health sorting, verdicts and sparklines have real work to do. Each server runs
+// BENCH_RUNS times (default 3), interleaved with the others so drift on the machine hits all of
+// them alike; each cell is the median run, with the range of the timings in brackets.
 import { spawn, type ChildProcess } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -35,6 +41,7 @@ if (BULL_BOARD_BIN && !existsSync(BULL_BOARD_BIN)) {
 if (!BULL_BOARD_BIN) console.log('BULL_BOARD_DIR is not set; skipping Bull Board.')
 const REDIS_PORT = Number(process.env.BENCH_REDIS_PORT) || 6390
 const REDIS_URL = `redis://127.0.0.1:${REDIS_PORT}`
+const RUNS = Number(process.env.BENCH_RUNS) || 3
 const BIG = 'big-queue'
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -63,6 +70,8 @@ async function withPeak<T>(pid: number, fn: () => Promise<T>): Promise<{ result:
     await sampler
   }
 }
+
+let redis: Redis | undefined
 
 async function seed(redis: Redis) {
   await redis.flushall()
@@ -96,10 +105,63 @@ async function seed(redis: Redis) {
     }
     await redis.set(`${base}id`, String(count))
   }
-  for (let q = 0; q < QUEUES; q++) await write(`queue-${String(q).padStart(4, '0')}`, 20, 512)
+  for (let q = 0; q < QUEUES; q++) {
+    const name = `queue-${String(q).padStart(4, '0')}`
+    await write(name, 20, 512)
+    await fleet(name, q, now)
+  }
   await write(BIG, BIG_JOBS, PAYLOAD_KB * 1024)
   const info = await redis.info('memory')
   return /used_memory_human:(\S+)/.exec(info)?.[1]
+}
+
+/** Connections named the way BullMQ names a worker's, held open for the whole run. */
+const workers: Redis[] = []
+
+/**
+ * What a working queue holds besides its failed jobs: per-minute completed and failed counts as
+ * BullMQ's worker metrics store them (count, prevTS and prevCount, and a data list, newest
+ * first, with one value a minute for 24 hours), and, depending on the queue, waiting jobs and
+ * a connected worker. Every 10th queue fails hard, every 4th a little.
+ */
+async function fleet(name: string, q: number, now: number) {
+  const base = `bull:${name}:`
+  const p = redis!.pipeline()
+  for (const kind of ['completed', 'failed'] as const) {
+    const perMinute = kind === 'completed' ? 20 + (q % 30) : q % 10 === 0 ? 15 : q % 4 === 0 ? 1 : 0
+    const values = Array.from({ length: 1440 }, (_, i) => String(Math.max(0, perMinute + ((i + q) % 5) - 2)))
+    const count = 1_000_000 + q * 1000
+    p.hset(
+      `${base}metrics:${kind}`,
+      'count',
+      String(count),
+      'prevTS',
+      String(now - 20_000),
+      'prevCount',
+      String(count - perMinute)
+    )
+    p.lpush(`${base}metrics:${kind}:data`, ...values)
+  }
+  if (q % 3 === 0) {
+    const ids = Array.from({ length: 5 + (q % 20) }, (_, i) => `w${i}`)
+    for (const id of ids)
+      p.hset(`${base}${id}`, {
+        name: 'send-email',
+        data: '{}',
+        opts: '{}',
+        timestamp: String(now - 60_000),
+        delay: '0',
+        priority: '0',
+      })
+    p.lpush(`${base}wait`, ...ids)
+  }
+  await p.exec()
+  // Workers on most queues with waiting jobs; the rest read as stalled.
+  if (q % 3 === 0 && q % 9 !== 0) {
+    const worker = new Redis(REDIS_URL, { connectionName: `bull:${Buffer.from(name).toString('base64')}:w:bench` })
+    await worker.ping()
+    workers.push(worker)
+  }
 }
 
 interface Server {
@@ -112,6 +174,8 @@ interface Server {
   queues(page: number): string[] // paths for one dashboard refresh of the queue list
   /** Pages in the queue list; default 50 queues a page. */
   queuePages?: number
+  /** The queue-list requests its UI polls at once on the home page; default `queues(1)`. */
+  poll?(): string[]
   /** How many queues the first queue-list response says there are; default `body.total`. */
   queueTotal?(body: unknown): number | undefined
   jobsPage(): string
@@ -275,6 +339,20 @@ function bullshipServer(auth: boolean): Server {
       // Bullship's queue list already includes worker counts.
       return [`${this.base}/c/default/queues?page=${page}&pageSize=50`]
     },
+    poll() {
+      // The home page's list and attention bar, and the sidebar's list, plus its attention list
+      // when the fleet has more than its 20 rows (apps/web/src/HomePage.tsx and App.tsx).
+      const c = `${this.base}/c/default/queues`
+      const many = QUEUES + 1 > 50
+      return [
+        many
+          ? `${c}?page=1&pageSize=50&sort=health&dir=asc&filter=all&search=&list=auto&flip=`
+          : `${c}?pageSize=50&list=flat`,
+        `${c}?filter=attention&sort=health&dir=asc&pageSize=10`,
+        `${c}?list=flat&sort=health&dir=asc&pageSize=20`,
+        ...(QUEUES + 1 > 20 ? [`${c}?list=flat&sort=health&dir=asc&filter=attention&pageSize=6`] : []),
+      ]
+    },
     jobsPage() {
       return `${this.base}/c/default/queues/${BIG}/jobs?state=failed&start=0&pageSize=100`
     },
@@ -321,15 +399,38 @@ async function run(server: Server, redis: Redis) {
     out['Redis connections held'] = (await clientCount(redis)) - before
 
     // The back-to-back rounds above mostly hit short-lived caches. The app polls every few
-    // seconds, so time the first page the way it does: 2.5 s apart, past any 2 s cache.
+    // seconds, so time the requests its home page polls at once the way it does: 2.5 s apart,
+    // past any 2 s cache. A server that keeps the list warm while it is polled answers these from memory.
+    const poll = server.poll?.() ?? server.queues(1)
     const refresh: number[] = []
-    for (let i = 0; i < 6; i++) {
+    let bytes = 0
+    for (let i = 0; i < 10; i++) {
       await sleep(2500)
       const t = performance.now()
-      await Promise.all(server.queues(1).map(get))
+      const responses = await Promise.all(poll.map(get))
       refresh.push(performance.now() - t)
+      bytes = responses.reduce((n, r) => n + r.bytes, 0)
     }
     out['Queue list: refresh polled every 2.5 s, median (ms)'] = median(refresh).toFixed(0)
+    out['Queue list: polled response size (KB)'] = (bytes / 1024).toFixed(0)
+    // After 6 s without polls nothing is warm, so the refresh reads Redis itself. Redis CPU is the
+    // main thread's, which also counts the time spent reading and writing the sockets.
+    const cold: number[] = []
+    const cpu: number[] = []
+    const commands: number[] = []
+    for (let i = 0; i < 3; i++) {
+      await sleep(6000)
+      const start = await redisCost(redis)
+      const t = performance.now()
+      await Promise.all(poll.map(get))
+      cold.push(performance.now() - t)
+      const end = await redisCost(redis)
+      cpu.push(end.cpuMs - start.cpuMs)
+      commands.push(end.commands - start.commands)
+    }
+    out['Queue list: cold refresh, median (ms)'] = median(cold).toFixed(0)
+    out['Queue list: Redis CPU per cold refresh (ms)'] = median(cpu).toFixed(1)
+    out['Queue list: Redis commands per cold refresh'] = median(commands)
 
     // 2. The failed-jobs page of a queue whose jobs carry large payloads.
     const jobs = await withPeak(pid, async () => {
@@ -391,6 +492,16 @@ async function run(server: Server, redis: Redis) {
   return out
 }
 
+/** Redis main-thread CPU (ms) and commands run so far, scripts' own commands included, INFO left out. */
+async function redisCost(redis: Redis): Promise<{ cpuMs: number; commands: number }> {
+  const info = await redis.info('everything')
+  const field = (name: string) => Number(new RegExp(`^${name}:([\\d.]+)`, 'm').exec(info)?.[1] ?? 0)
+  let commands = 0
+  for (const [, name, calls] of info.matchAll(/^cmdstat_([^:]+):calls=(\d+)/gm))
+    if (name !== 'info') commands += Number(calls)
+  return { cpuMs: (field('used_cpu_user_main_thread') + field('used_cpu_sys_main_thread')) * 1000, commands }
+}
+
 function median(xs: number[]) {
   const s = [...xs].sort((a, b) => a - b)
   return s[Math.floor(s.length / 2)]
@@ -401,21 +512,37 @@ const redisServer = spawn('redis-server', ['--port', String(REDIS_PORT), '--save
 })
 try {
   await sleep(500)
-  const redis = new Redis(REDIS_URL)
+  redis = new Redis(REDIS_URL)
   console.log(`Seeding ${QUEUES} queues + ${BIG} with ${BIG_JOBS.toLocaleString()} failed jobs of ${PAYLOAD_KB} KB…`)
   const used = await seed(redis)
   console.log(`Redis holds ${used}.`)
 
-  const results: Record<string, Record<string, string | number>> = {}
   const servers = [
     ...(DURABULL_DIR ? [durabull] : []),
     ...(BULL_BOARD_BIN ? [bullBoard] : []),
     bullshipServer(false),
     bullshipServer(true),
   ]
-  for (const server of servers) {
-    console.log(`Running ${server.name}…`)
-    results[server.name] = await run(server, redis)
+  const runs: Record<string, Array<Record<string, string | number>>> = {}
+  for (let i = 0; i < RUNS; i++)
+    for (const server of servers) {
+      console.log(`Run ${i + 1}/${RUNS}: ${server.name}…`)
+      ;(runs[server.name] ??= []).push(await run(server, redis))
+    }
+  const results: Record<string, Record<string, string | number>> = {}
+  for (const [name, list] of Object.entries(runs)) {
+    results[name] = {}
+    for (const row of Object.keys(list[0])) {
+      const values = list.map((r) => Number(r[row])).filter((v) => Number.isFinite(v))
+      if (!values.length) continue
+      const mid = median(values)
+      const digits = String(list[0][row]).split('.')[1]?.length ?? 0
+      const fmt = (v: number) => v.toFixed(digits)
+      const lo = Math.min(...values)
+      const hi = Math.max(...values)
+      results[name][row] =
+        row.includes('(ms)') && RUNS > 1 && lo !== hi ? `${fmt(mid)} (${fmt(lo)}–${fmt(hi)})` : fmt(mid)
+    }
   }
   const names = Object.keys(results)
   const rows = Object.keys(results.Bullship)
@@ -425,15 +552,16 @@ try {
     ...rows.map((r) => `| ${r} | ${names.map((n) => results[n][r] ?? '').join(' | ')} |`),
   ].join('\n')
   console.log(
-    `\n${QUEUES + 1} queues, ${BIG_JOBS.toLocaleString()} failed jobs × ${PAYLOAD_KB} KB in ${BIG}, Redis ${used}\n`
+    `\n${QUEUES + 1} queues, ${BIG_JOBS.toLocaleString()} failed jobs × ${PAYLOAD_KB} KB in ${BIG}, Redis ${used}, median of ${RUNS} runs\n`
   )
   console.log(table)
   if (process.env.BENCH_OUT)
     writeFileSync(
       process.env.BENCH_OUT,
-      JSON.stringify({ queues: QUEUES, bigJobs: BIG_JOBS, payloadKB: PAYLOAD_KB, redis: used, results }, null, 2)
+      JSON.stringify({ queues: QUEUES, bigJobs: BIG_JOBS, payloadKB: PAYLOAD_KB, redis: used, runs, results }, null, 2)
     )
   await redis.quit()
+  await Promise.all(workers.map((w) => w.quit()))
 } finally {
   redisServer.kill()
   rmSync(durabullData, { recursive: true, force: true })

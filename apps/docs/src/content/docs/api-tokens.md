@@ -23,9 +23,9 @@ settings and people stay with people who are signed in, and a token can't make o
 - Admins see everyone's tokens and can make **service tokens**, which belong to the instance
   rather than to a person.
 - An operator token deletes only with **Can delete** on, which is off for new tokens. Without
-  it, removing jobs or schedulers and cleaning, draining or obliterating queues answer `403`, and
-  MCP doesn't offer `remove_jobs`. Tokens made before the option existed keep deleting, as they
-  always could.
+  it, removing jobs or schedulers and cleaning, draining or obliterating queues answer `403`
+  (`{"error":"This token can’t delete. …"}`), and MCP doesn't offer `remove_jobs`. Tokens made
+  before the option existed keep deleting, as they always could.
 - Tokens expire after 30, 90 or 365 days, or never.
 
 Every change a token makes is in **Settings › Activity**, as "Ada via token “ci”".
@@ -55,8 +55,8 @@ curl -X POST -H "Authorization: Bearer $BULLSHIP_TOKEN" \
   "https://bullship.example.com/api/c/production/queues/email/bulk/retry?state=failed"
 ```
 
-Draining a queue or obliterating it also needs the queue's name in the body, so a mistyped URL
-can't delete the wrong queue:
+Draining a queue or obliterating it needs an operator token with **Can delete** on, and the
+queue's name in the body, so a mistyped URL can't delete the wrong queue:
 
 ```sh
 curl -X POST -H "Authorization: Bearer $BULLSHIP_TOKEN" -H "Content-Type: application/json" \

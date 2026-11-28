@@ -73,7 +73,10 @@ bearer_token_env_var = "BULLSHIP_TOKEN"
 | `pause_queue`, `resume_queue` | operator                  | Stop or restart workers taking new jobs from a queue                                                                                                                                 |
 | `remove_jobs`                 | operator, with Can delete | Delete failed jobs with one exact name or error, up to 1,000 a call, once a second call confirms the count the first one gave                                                        |
 
-A viewer token sees only the read tools, and only an operator token with [Can delete](/docs/api-tokens/) on sees `remove_jobs`. It is the only tool that deletes: it removes failed jobs only, never queues or jobs in other states, and the first call only counts what matches.
+A viewer token sees only the read tools, and only an operator token with
+[**Can delete**](/docs/api-tokens/#what-a-token-can-do) on sees `remove_jobs`. It's the only tool
+that deletes: it removes failed jobs only, never queues or jobs in other states, and its first
+call only counts what matches.
 
 Each tool calls the same routes the app does, with the same role checks, limits and bounded Redis
 scripts, and at most 4 tool calls per caller run at once. Job data comes back with

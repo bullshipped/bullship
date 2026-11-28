@@ -598,17 +598,11 @@ describe('queue grouping', () => {
   const fleet = rows.map((r) => r.name)
   const shape = (gs: ReturnType<typeof groupQueues>) => gs.map((g) => [g.key, g.open, g.rows.map((r) => r.name)])
 
-  test('groups of one and names without the separator stay ungrouped, last and always open; problem groups open', () => {
+  test('groups of one and names without the separator go to Other, last; problem groups open with every queue', () => {
     assert.deepEqual(shape(groupQueues(fleet, rows, DEFAULT_GROUPING)), [
       ['b', true, ['b.ok1', 'b.bad', 'b.ok2']],
       ['a', false, []],
-      [null, true, ['c.solo', 'plain']],
-    ])
-    // A flip cannot close them, since they have no header to click.
-    assert.deepEqual(shape(groupQueues(fleet, rows, DEFAULT_GROUPING, new Set(['~other']))).at(-1), [
-      null,
-      true,
-      ['c.solo', 'plain'],
+      [null, false, []],
     ])
   })
 

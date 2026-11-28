@@ -284,16 +284,9 @@ export function HomePage({
                 const token = g.key ?? OTHER_GROUP
                 return (
                   <Fragment key={token}>
-                    {g.key !== null && <GroupRow group={g} onToggle={() => toggleGroup(token)} />}
+                    <GroupRow group={g} onToggle={() => toggleGroup(token)} />
                     {g.rows.map((q) => (
-                      <QueueRow
-                        key={q.name}
-                        q={q}
-                        conn={conn}
-                        sel={sel}
-                        onSelect={(n) => set({ sel: n })}
-                        child={g.key !== null}
-                      />
+                      <QueueRow key={q.name} q={q} conn={conn} sel={sel} onSelect={(n) => set({ sel: n })} child />
                     ))}
                   </Fragment>
                 )
@@ -394,7 +387,7 @@ function GroupRow({ group: g, onToggle }: { group: QueueGroup; onToggle: () => v
       <span className="grp-name">
         {g.open ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
         <Dot tone={tone} />
-        <span className="mono truncate">{g.key}</span>
+        {g.key === null ? <span>Other</span> : <span className="mono truncate">{g.key}</span>}
         <span className="faint">{formatCount(g.count)}</span>
         {g.attention > 0 && (
           <span className={`grp-att ${tone === 'danger' ? 'danger-text' : 'warn-text'}`}>

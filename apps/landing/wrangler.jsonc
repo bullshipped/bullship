@@ -1,0 +1,12 @@
+// The bullship.app landing page: static files only, served by Cloudflare Workers static assets.
+// There is no Worker script on purpose: requests to static assets are free and unlimited, while
+// requests that run code count against the Workers request quota.
+{
+  "name": "bullship-landing",
+  "compatibility_date": "2026-11-28",
+  "assets": {
+    "directory": "./public",
+  },
+  "workers_dev": true,
+  "preview_urls": false,
+}

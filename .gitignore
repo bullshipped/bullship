@@ -3,3 +3,4 @@ dist/
 .amp/in/
 .env
 .box/
+.wrangler/

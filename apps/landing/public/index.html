@@ -1,0 +1,1690 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Bullship — the BullMQ dashboard that stays small</title>
+    <meta
+      name="description"
+      content="An open-source BullMQ dashboard whose memory stays flat. One container, no database to run, no telemetry."
+    />
+    <link rel="canonical" href="https://bullship.app/" />
+    <meta property="og:url" content="https://bullship.app/" />
+    <link rel="icon" href="favicon.svg" />
+    <style>
+      @font-face {
+        font-family: 'Geist';
+        src: url('fonts/Geist-Variable.woff2') format('woff2');
+        font-weight: 100 900;
+        font-display: swap;
+      }
+      @font-face {
+        font-family: 'Geist Mono';
+        src: url('fonts/GeistMono-Variable.woff2') format('woff2');
+        font-weight: 100 900;
+        font-display: swap;
+      }
+
+      /* The app's Geist tokens (apps/web/src/looks/geist.css). Color means status only. */
+      :root {
+        color-scheme: light dark;
+        --sans: 'Geist', system-ui, sans-serif;
+        --mono: 'Geist Mono', ui-monospace, monospace;
+        --bg: light-dark(#ffffff, #0a0a0a);
+        --sidebar: light-dark(#fafafa, #000000);
+        --fg: light-dark(#171717, #ededed);
+        --muted: light-dark(#666666, #a1a1a1);
+        --faint: light-dark(#8f8f8f, #707070);
+        --border: light-dark(#ebebeb, #242424);
+        --hover: light-dark(#f5f5f5, #1a1a1a);
+        --sel: light-dark(#f2f2f2, #1f1f1f);
+        --code: light-dark(#fafafa, #111111);
+        --red: #e5484d;
+        --amber: #f5a623;
+        --green: #29a383;
+        --blue: #0070f3;
+        --bar: light-dark(#d9e8fd, #12305a);
+        --line: #3b8cf5;
+        --shadow: 0 0 0 1px light-dark(rgb(0 0 0 / 0.08), #242424), 0 16px 40px -12px rgb(0 0 0 / 0.18);
+      }
+      :root[data-theme='light'] {
+        color-scheme: light;
+      }
+      :root[data-theme='dark'] {
+        color-scheme: dark;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+      html {
+        -webkit-text-size-adjust: 100%;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--fg);
+        font: 16px/1.6 var(--sans);
+        -webkit-font-smoothing: antialiased;
+      }
+      a {
+        color: inherit;
+      }
+      code,
+      kbd,
+      pre {
+        font-family: var(--mono);
+      }
+      img {
+        display: block;
+        max-width: 100%;
+      }
+      .wrap {
+        max-width: 1120px;
+        margin: 0 auto;
+        padding: 0 24px;
+      }
+      .narrow {
+        max-width: 720px;
+        margin: 0 auto;
+      }
+
+      /* Nav */
+      nav.top {
+        position: sticky;
+        top: 0;
+        z-index: 10;
+        background: color-mix(in oklab, var(--bg) 85%, transparent);
+        backdrop-filter: blur(8px);
+        border-bottom: 1px solid var(--border);
+      }
+      nav.top .wrap {
+        display: flex;
+        align-items: center;
+        height: 60px;
+        gap: 28px;
+      }
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        font-weight: 600;
+        font-size: 17px;
+        letter-spacing: -0.02em;
+        text-decoration: none;
+      }
+      /* The mark is centred on its slabs, not on the horn: slab top meets cap height, slab bottom meets the baseline. */
+      .brand svg {
+        width: 22px;
+        height: 22px;
+        transform: translateY(-3px);
+      }
+      nav.top .links {
+        display: flex;
+        gap: 22px;
+        font-size: 14px;
+        color: var(--muted);
+      }
+      nav.top .links a {
+        text-decoration: none;
+      }
+      nav.top .links a:hover {
+        color: var(--fg);
+      }
+      nav.top .right {
+        margin-left: auto;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      .icon-btn {
+        width: 32px;
+        height: 32px;
+        display: grid;
+        place-items: center;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        background: none;
+        color: var(--muted);
+        cursor: pointer;
+      }
+      .icon-btn:hover {
+        background: var(--hover);
+        color: var(--fg);
+      }
+
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        height: 40px;
+        padding: 0 16px;
+        border-radius: 8px;
+        font: 500 14px var(--sans);
+        text-decoration: none;
+        border: 1px solid var(--border);
+        background: var(--bg);
+        color: var(--fg);
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      .btn:hover {
+        background: var(--hover);
+      }
+      .btn.primary {
+        background: var(--fg);
+        color: var(--bg);
+        border-color: var(--fg);
+      }
+      .btn.primary:hover {
+        opacity: 0.88;
+      }
+      .btn.small {
+        height: 32px;
+        padding: 0 12px;
+        font-size: 13px;
+      }
+      .btn .count {
+        color: var(--muted);
+        font-family: var(--mono);
+        font-size: 12px;
+        padding-left: 8px;
+        border-left: 1px solid var(--border);
+      }
+      .dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: var(--green);
+        display: inline-block;
+      }
+
+      /* Hero */
+      .hero {
+        text-align: center;
+        padding: 88px 0 48px;
+      }
+      .eyebrow {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        height: 30px;
+        padding: 0 12px;
+        border: 1px solid var(--border);
+        border-radius: 999px;
+        font-size: 13px;
+        color: var(--muted);
+        text-decoration: none;
+      }
+      .eyebrow b {
+        color: var(--fg);
+        font-weight: 500;
+      }
+      .eyebrow:hover {
+        background: var(--hover);
+      }
+      h1 {
+        font-size: clamp(40px, 6.4vw, 72px);
+        line-height: 1.02;
+        letter-spacing: -0.045em;
+        font-weight: 600;
+        margin: 24px auto 20px;
+        max-width: 14ch;
+        text-wrap: balance;
+      }
+      .lede {
+        font-size: 19px;
+        color: var(--muted);
+        max-width: 600px;
+        margin: 0 auto;
+        text-wrap: pretty;
+      }
+      .lede strong {
+        color: var(--fg);
+        font-weight: 500;
+      }
+
+      .cmd {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        max-width: 900px;
+        margin: 36px auto 0;
+        padding: 0 6px 0 16px;
+        height: 52px;
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        background: var(--code);
+        font: 12.5px var(--mono);
+        text-align: left;
+      }
+      .cmd .prompt {
+        color: var(--faint);
+        user-select: none;
+      }
+      .cmd code {
+        flex: 1;
+        overflow-x: auto;
+        white-space: nowrap;
+        scrollbar-width: none;
+      }
+      .cmd code::-webkit-scrollbar {
+        display: none;
+      }
+      .cmd .k {
+        color: var(--muted);
+      }
+      .copy {
+        height: 38px;
+        padding: 0 12px;
+        border: 1px solid var(--border);
+        border-radius: 7px;
+        background: var(--bg);
+        color: var(--fg);
+        font: 500 13px var(--sans);
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .copy:hover {
+        background: var(--hover);
+      }
+      .copy.done {
+        color: var(--green);
+      }
+      .cmd-note {
+        font-size: 12px;
+        color: var(--muted);
+        margin-top: 10px;
+      }
+      .cmd-note code {
+        font-size: 11.5px;
+        color: var(--fg);
+      }
+      .ctas {
+        display: flex;
+        justify-content: center;
+        gap: 10px;
+        margin-top: 24px;
+      }
+      .trust {
+        display: flex;
+        justify-content: center;
+        flex-wrap: wrap;
+        gap: 6px 22px;
+        margin-top: 28px;
+        font-size: 13px;
+        color: var(--muted);
+      }
+      .trust span {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+      }
+      .trust svg {
+        width: 14px;
+        height: 14px;
+        color: var(--faint);
+      }
+
+      /* Product shot */
+      .shot {
+        position: relative;
+        margin: 8px auto 0;
+        border-radius: 12px;
+        overflow: hidden;
+        box-shadow: var(--shadow);
+        background: var(--sidebar);
+      }
+      .shot .chrome {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        height: 38px;
+        padding: 0 14px;
+        border-bottom: 1px solid var(--border);
+        background: var(--sidebar);
+        font: 12px var(--mono);
+        color: var(--faint);
+      }
+      .shot .chrome i {
+        width: 10px;
+        height: 10px;
+        border-radius: 50%;
+        background: var(--border);
+      }
+      .shot .chrome span {
+        margin: 0 auto;
+      }
+      .shot img {
+        width: 100%;
+        height: auto;
+      }
+      .theme-img-dark {
+        display: none;
+      }
+      :root[data-theme='dark'] .theme-img-light {
+        display: none;
+      }
+      :root[data-theme='dark'] .theme-img-dark {
+        display: block;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root:not([data-theme='light']) .theme-img-light {
+          display: none;
+        }
+        :root:not([data-theme='light']) .theme-img-dark {
+          display: block;
+        }
+      }
+      .shot-caption {
+        text-align: center;
+        font-size: 13px;
+        color: var(--muted);
+        margin-top: 14px;
+      }
+
+      /* Sections */
+      section {
+        padding: 104px 0;
+      }
+      section + section {
+        border-top: 1px solid var(--border);
+      }
+      .label {
+        font: 500 12px var(--mono);
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: var(--muted);
+      }
+      h2 {
+        font-size: clamp(30px, 4vw, 44px);
+        line-height: 1.08;
+        letter-spacing: -0.035em;
+        font-weight: 600;
+        margin: 12px 0 16px;
+        text-wrap: balance;
+      }
+      h2 .dim {
+        color: var(--faint);
+      }
+      .section-lede {
+        font-size: 17px;
+        color: var(--muted);
+        max-width: 620px;
+        margin: 0;
+        text-wrap: pretty;
+      }
+      .center {
+        text-align: center;
+      }
+      .center .section-lede {
+        margin: 0 auto;
+      }
+
+      /* Benchmark */
+      .bench {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 16px;
+        margin-top: 48px;
+      }
+      .bench.four {
+        grid-template-columns: repeat(4, 1fr);
+        margin-top: 16px;
+      }
+      .bench.four .row {
+        grid-template-columns: 72px 1fr 74px;
+        gap: 10px;
+      }
+      .metric {
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 22px 22px 18px;
+      }
+      .metric h3 {
+        font-size: 14px;
+        font-weight: 500;
+        margin: 0 0 18px;
+        color: var(--muted);
+      }
+      .row {
+        display: grid;
+        grid-template-columns: 84px 1fr 78px;
+        align-items: center;
+        gap: 12px;
+        font-size: 13px;
+        margin-top: 10px;
+      }
+      .row.na .val {
+        font: 12px var(--sans);
+        color: var(--faint);
+      }
+      .scale {
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 22px 22px 14px;
+        margin-top: 48px;
+      }
+      .scale-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: baseline;
+        gap: 16px;
+        margin-bottom: 8px;
+      }
+      .scale h3 {
+        font-size: 14px;
+        font-weight: 500;
+        margin: 0;
+        color: var(--muted);
+      }
+      .legend {
+        display: flex;
+        gap: 16px;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .legend span {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .legend i {
+        width: 10px;
+        height: 10px;
+        border-radius: 3px;
+        background: var(--faint);
+        opacity: 0.55;
+      }
+      .legend i.few {
+        opacity: 0.25;
+      }
+      .srow {
+        display: grid;
+        grid-template-columns: 84px 1fr 120px 170px;
+        align-items: center;
+        gap: 14px;
+        font-size: 13px;
+        padding: 10px 0;
+      }
+      .srow + .srow {
+        border-top: 1px solid var(--border);
+      }
+      .srow .who {
+        color: var(--muted);
+      }
+      .srow.us .who {
+        color: var(--fg);
+        font-weight: 500;
+      }
+      .pair {
+        display: grid;
+        gap: 4px;
+      }
+      .pair .track {
+        height: 12px;
+      }
+      .fill.few {
+        opacity: 0.25;
+      }
+      .row.us .fill.few,
+      .srow.us .fill.few {
+        opacity: 0.4;
+      }
+      .srow.us .fill {
+        background: var(--line);
+        opacity: 1;
+        min-width: 4px;
+      }
+      .srow .val {
+        text-align: right;
+        font: 500 13px var(--mono);
+        font-variant-numeric: tabular-nums;
+        color: var(--muted);
+      }
+      .srow.us .val {
+        color: var(--fg);
+      }
+      .srow .conn {
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .row .who {
+        color: var(--muted);
+      }
+      .row.us .who {
+        color: var(--fg);
+        font-weight: 500;
+      }
+      .track {
+        height: 22px;
+        background: var(--hover);
+        border-radius: 5px;
+        overflow: hidden;
+      }
+      .fill {
+        height: 100%;
+        background: var(--faint);
+        opacity: 0.55;
+        border-radius: 5px;
+        width: 0;
+        transition: width 1.1s cubic-bezier(0.2, 0.7, 0.2, 1);
+      }
+      .row.us .fill {
+        background: var(--line);
+        opacity: 1;
+        min-width: 4px;
+      }
+      .row .val {
+        text-align: right;
+        font: 500 14px var(--mono);
+        font-variant-numeric: tabular-nums;
+      }
+      .row.us .val {
+        color: var(--fg);
+      }
+      .row:not(.us) .val {
+        color: var(--muted);
+      }
+      .metric .x {
+        margin-top: 16px;
+        font-size: 13px;
+        color: var(--muted);
+      }
+      .metric .x b {
+        color: var(--fg);
+        font-weight: 600;
+      }
+      .method {
+        margin-top: 20px;
+        display: flex;
+        justify-content: space-between;
+        gap: 24px;
+        align-items: flex-start;
+        font-size: 13px;
+        color: var(--muted);
+      }
+      .method p {
+        margin: 0;
+        max-width: 760px;
+      }
+      .method code {
+        font-size: 12.5px;
+        color: var(--fg);
+        background: var(--code);
+        border: 1px solid var(--border);
+        padding: 1px 6px;
+        border-radius: 5px;
+      }
+
+      /* Features */
+      .feature {
+        display: grid;
+        grid-template-columns: 5fr 7fr;
+        gap: 56px;
+        align-items: center;
+        margin-top: 88px;
+      }
+      .feature.flip {
+        grid-template-columns: 7fr 5fr;
+      }
+      .feature.flip .copytext {
+        order: 2;
+      }
+      .feature h3 {
+        font-size: 26px;
+        line-height: 1.15;
+        letter-spacing: -0.025em;
+        font-weight: 600;
+        margin: 10px 0 14px;
+        text-wrap: balance;
+      }
+      .feature p {
+        color: var(--muted);
+        margin: 0 0 14px;
+      }
+      .feature ul {
+        list-style: none;
+        padding: 0;
+        margin: 0;
+        font-size: 14px;
+      }
+      .feature li {
+        display: flex;
+        gap: 10px;
+        padding: 7px 0;
+        border-top: 1px solid var(--border);
+      }
+      /* A check the height of one line, so it centres on the first line of the item. */
+      .feature li::before {
+        content: '';
+        flex: none;
+        width: 14px;
+        height: 1.6em;
+        background: var(--green);
+        -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 8.5l3 3 6-7' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
+          center / 14px no-repeat;
+        mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 8.5l3 3 6-7' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
+          center / 14px no-repeat;
+      }
+      .feature .pic {
+        border-radius: 10px;
+        overflow: hidden;
+        box-shadow: var(--shadow);
+      }
+      .feature .pic img {
+        width: 100%;
+      }
+      kbd {
+        font-size: 12px;
+        border: 1px solid var(--border);
+        border-bottom-width: 2px;
+        border-radius: 4px;
+        padding: 0 5px;
+        background: var(--code);
+        color: var(--fg);
+      }
+      .more {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        gap: 16px;
+        margin-top: 88px;
+      }
+      .more div {
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 20px;
+      }
+      .more h4 {
+        margin: 0 0 6px;
+        font-size: 15px;
+        font-weight: 600;
+        letter-spacing: -0.01em;
+      }
+      .more p {
+        margin: 0;
+        font-size: 14px;
+        color: var(--muted);
+      }
+      .soon {
+        font: 500 11px var(--mono);
+        color: var(--muted);
+        border: 1px solid var(--border);
+        border-radius: 999px;
+        padding: 1px 7px;
+        margin-left: 6px;
+        vertical-align: 2px;
+      }
+
+      /* Compare */
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        margin-top: 44px;
+        font-size: 14px;
+      }
+      th,
+      td {
+        text-align: left;
+        padding: 13px 16px;
+        border-bottom: 1px solid var(--border);
+        vertical-align: top;
+      }
+      thead th {
+        font-weight: 500;
+        color: var(--muted);
+        font-size: 13px;
+        background: var(--sidebar);
+      }
+      thead th:first-child {
+        border-top-left-radius: 10px;
+      }
+      thead th:last-child {
+        border-top-right-radius: 10px;
+      }
+      th.us,
+      td.us {
+        background: color-mix(in oklab, var(--line) 6%, transparent);
+      }
+      thead th.us {
+        color: var(--fg);
+      }
+      tbody th {
+        font-weight: 500;
+        width: 22%;
+      }
+      td {
+        color: var(--muted);
+      }
+      td.us {
+        color: var(--fg);
+      }
+      .yes {
+        color: var(--green);
+        font-weight: 500;
+      }
+      .sources {
+        max-width: 720px;
+        margin: 20px auto 0;
+        padding-left: 18px;
+        font-size: 12.5px;
+        color: var(--muted);
+        scroll-margin-top: 80px;
+      }
+      .sources li {
+        padding: 2px 0;
+      }
+      .sources a {
+        color: var(--fg);
+      }
+      .fair {
+        margin-top: 18px;
+        font-size: 13px;
+        color: var(--muted);
+      }
+
+      /* Steps */
+      .steps {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 16px;
+        margin-top: 44px;
+        counter-reset: s;
+      }
+      .step {
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 22px;
+      }
+      .step::before {
+        counter-increment: s;
+        content: counter(s);
+        display: grid;
+        place-items: center;
+        width: 26px;
+        height: 26px;
+        border-radius: 50%;
+        border: 1px solid var(--border);
+        font: 500 13px var(--mono);
+        margin-bottom: 14px;
+      }
+      .step h4 {
+        margin: 0 0 6px;
+        font-size: 16px;
+        font-weight: 600;
+      }
+      .step p {
+        margin: 0 0 14px;
+        font-size: 14px;
+        color: var(--muted);
+      }
+      pre.snip {
+        margin: 0;
+        padding: 12px 14px;
+        background: var(--code);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        font-size: 12.5px;
+        line-height: 1.6;
+        overflow-x: auto;
+      }
+      pre.snip .c {
+        color: var(--faint);
+      }
+
+      /* Built */
+      .built {
+        display: grid;
+        grid-template-columns: repeat(2, 1fr);
+        gap: 0;
+        margin-top: 44px;
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        overflow: hidden;
+      }
+      .built div {
+        padding: 24px;
+      }
+      .built div:nth-child(odd) {
+        border-right: 1px solid var(--border);
+      }
+      .built div:nth-child(n + 3) {
+        border-top: 1px solid var(--border);
+      }
+      .built h4 {
+        margin: 0 0 6px;
+        font-size: 15px;
+        font-weight: 600;
+      }
+      .built p {
+        margin: 0;
+        font-size: 14px;
+        color: var(--muted);
+      }
+      .stack {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        justify-content: center;
+        margin-top: 28px;
+      }
+      .stack span {
+        font: 13px var(--mono);
+        border: 1px solid var(--border);
+        border-radius: 999px;
+        padding: 4px 12px;
+        color: var(--muted);
+      }
+
+      /* Final CTA */
+      .final {
+        text-align: center;
+      }
+      .final h2 {
+        margin-bottom: 8px;
+      }
+      .final .section-lede {
+        margin: 0 auto;
+      }
+
+      footer {
+        border-top: 1px solid var(--border);
+        padding: 40px 0 56px;
+        font-size: 13px;
+        color: var(--muted);
+      }
+      footer .wrap {
+        display: flex;
+        gap: 32px;
+        align-items: flex-start;
+      }
+      footer .cols {
+        margin-left: auto;
+        display: flex;
+        gap: 48px;
+      }
+      footer .cols div {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      footer .cols b {
+        color: var(--fg);
+        font-weight: 500;
+      }
+      footer a {
+        text-decoration: none;
+      }
+      footer a:hover {
+        color: var(--fg);
+      }
+
+      @media (max-width: 860px) {
+        .srow {
+          grid-template-columns: 76px 1fr;
+        }
+        .srow .val,
+        .srow .conn {
+          grid-column: 2;
+          text-align: left;
+        }
+        .scale-head {
+          flex-direction: column;
+        }
+        nav.top .links {
+          display: none;
+        }
+        .bench,
+        .bench.four,
+        .steps,
+        .more {
+          grid-template-columns: 1fr;
+        }
+        .feature,
+        .feature.flip {
+          grid-template-columns: 1fr;
+          gap: 24px;
+          margin-top: 64px;
+        }
+        .feature.flip .copytext {
+          order: 0;
+        }
+        .built {
+          grid-template-columns: 1fr;
+        }
+        .built div:nth-child(odd) {
+          border-right: 0;
+        }
+        .built div + div {
+          border-top: 1px solid var(--border);
+        }
+        .method,
+        footer .wrap {
+          flex-direction: column;
+        }
+        footer .cols {
+          margin-left: 0;
+        }
+        table {
+          font-size: 13px;
+          display: block;
+          overflow-x: auto;
+        }
+        .hero {
+          padding-top: 56px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <svg width="0" height="0" style="position: absolute" aria-hidden="true">
+      <symbol id="mark" viewBox="0 0 64 64">
+        <path
+          fill="currentColor"
+          d="M5.79 52.42L8.19 47.62L27.02 47.62L45.86 47.62L45.80 48.02C45.72 48.65 45.11 50.36 44.56 51.50C43.38 53.98 41.95 55.55 40.02 56.49C38.50 57.23 40.45 57.16 20.82 57.19L3.39 57.21L5.790 52.42ZM5.69 44.65C5.69 44.60 6.72 42.50 7.98 39.980L10.27 35.40L31.11 35.40C49.18 35.40 51.95 35.41 51.95 35.52C51.95 36.05 51.26 38.14 50.74 39.17C49.53 41.58 48.13 43.12 46.30 44.01C44.79 44.75 46.88 44.68 25.06 44.71C11.93 44.73 5.69 44.71 5.69 44.65ZM7.83 32.36C7.85 32.33 9 30.01 10.38 27.23L12.89 22.15L27.56 22.15C42.25 22.15 43.21 22.14 44.94 21.85C53.11 20.50 58.43 13.83 56.44 7.44C56.36 7.16 56.30 6.91 56.32 6.89C56.37 6.84 57.20 7.60 57.63 8.09C59.72 10.53 60.94 14.59 60.61 18.05C59.99 24.52 55.93 30.59 51.14 32.18L50.55 32.38L29.17 32.40C17.42 32.42 7.81 32.40 7.83 32.36Z"
+        />
+      </symbol>
+      <symbol id="gh" viewBox="0 0 16 16">
+        <path
+          fill="currentColor"
+          d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"
+        />
+      </symbol>
+      <symbol id="check" viewBox="0 0 16 16">
+        <path
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.6"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          d="M3.5 8.5l3 3 6-7"
+        />
+      </symbol>
+    </svg>
+
+    <nav class="top">
+      <div class="wrap">
+        <a class="brand" href="#"
+          ><svg><use href="#mark" /></svg>Bullship</a
+        >
+        <div class="links">
+          <a href="#features">Features</a>
+          <a href="#benchmark">Benchmark</a>
+          <a href="#compare">Compare</a>
+          <a href="#self-host">Docs</a>
+          <a href="https://github.com/bullshipped/bullship/blob/main/CHANGELOG.md">Changelog</a>
+        </div>
+        <div class="right">
+          <button class="icon-btn" id="theme" aria-label="Switch theme" title="Switch theme">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+              <circle cx="8" cy="8" r="3.2" />
+              <path
+                d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M3.4 12.6l1.1-1.1M11.5 4.5l1.1-1.1"
+              />
+            </svg>
+          </button>
+          <a class="btn small" href="https://github.com/bullshipped/bullship"
+            ><svg width="15" height="15"><use href="#gh" /></svg>GitHub<span class="count">★ —</span></a
+          >
+        </div>
+      </div>
+    </nav>
+
+    <header class="hero">
+      <div class="wrap">
+        <a class="eyebrow" href="https://github.com/bullshipped/bullship/blob/main/CHANGELOG.md"
+          ><span class="dot"></span><b>v0.1</b> Open source, Apache-2.0 →</a
+        >
+        <h1>The BullMQ dashboard that stays small.</h1>
+        <p class="lede">
+          Bullship shows every queue, job and failure in your Redis, and <strong>uses about 100 MB doing it</strong>,
+          whether you have 3 queues or 300.
+        </p>
+
+        <div class="cmd" role="group" aria-label="Install command">
+          <span class="prompt">$</span>
+          <code id="cmd-text"
+            >docker run -p 3200:3200 -v bullship:/data
+            <span class="k">-e REDIS_URL=redis://host:6379</span> ghcr.io/bullshipped/bullship</code
+          >
+          <button
+            class="copy"
+            data-copy="docker run -p 3200:3200 -v bullship:/data -e REDIS_URL=redis://host:6379 ghcr.io/bullshipped/bullship"
+          >
+            Copy
+          </button>
+        </div>
+        <p class="cmd-note">
+          Then open <code>http://localhost:3200</code> and create the admin account. Prefer Compose or Node?
+          <a href="#self-host">See self-hosting</a>.
+        </p>
+
+        <div class="ctas">
+          <a class="btn primary" href="https://demo.bullship.app">Try the live demo →</a>
+          <a class="btn" href="https://github.com/bullshipped/bullship"
+            ><svg width="16" height="16"><use href="#gh" /></svg>View on GitHub</a
+          >
+        </div>
+
+        <div class="trust">
+          <span
+            ><svg><use href="#check" /></svg>One container, no database to run</span
+          >
+          <span
+            ><svg><use href="#check" /></svg>Your job data stays in your Redis</span
+          >
+          <span
+            ><svg><use href="#check" /></svg>No telemetry</span
+          >
+          <span
+            ><svg><use href="#check" /></svg>Sign-in and roles built in</span
+          >
+        </div>
+      </div>
+    </header>
+
+    <div class="wrap">
+      <div class="shot">
+        <div class="chrome"><i></i><i></i><i></i><span>localhost:3200</span></div>
+        <img
+          class="theme-img-light"
+          src="shots/home-light.webp"
+          alt="Bullship's queues home: 4 queues need attention, a fleet stat strip with a throughput chart, and 41 queues grouped by name, worst first."
+          width="2880"
+          height="1800"
+        />
+        <img
+          class="theme-img-dark"
+          src="shots/home-dark.webp"
+          alt="The same queues home in the dark theme."
+          width="2880"
+          height="1800"
+          loading="lazy"
+        />
+      </div>
+      <p class="shot-caption">
+        The real app on the demo workload: 41 queues, one failing, one with no workers. Light and dark follow your
+        system.
+      </p>
+    </div>
+
+    <section id="benchmark">
+      <div class="wrap">
+        <div class="label">Benchmark</div>
+        <h2>Flat memory, <span class="dim">however big your Redis gets.</span></h2>
+        <p class="section-lede">
+          Most BullMQ dashboards load whole job lists, payloads included. Some keep a Redis connection per queue.
+          Bullship does the work inside Redis and returns one page. Same Redis, same traffic, one after the other:
+        </p>
+
+        <div class="scale">
+          <div class="scale-head">
+            <h3>Peak memory while the queue list refreshes, at 4 queues and at 301</h3>
+            <div class="legend">
+              <span><i class="few"></i>4 queues</span><span><i class="many"></i>301 queues</span>
+            </div>
+          </div>
+          <div class="srow us">
+            <span class="who">Bullship</span>
+            <div class="pair">
+              <div class="track"><div class="fill few" data-w="87" data-max="953"></div></div>
+              <div class="track"><div class="fill" data-w="96" data-max="953"></div></div>
+            </div>
+            <span class="val">87 → 96 MB</span><span class="conn">1 → 1 Redis connection</span>
+          </div>
+          <div class="srow">
+            <span class="who">Bull Board</span>
+            <div class="pair">
+              <div class="track"><div class="fill few" data-w="117" data-max="953"></div></div>
+              <div class="track"><div class="fill" data-w="163" data-max="953"></div></div>
+            </div>
+            <span class="val">117 → 163 MB</span><span class="conn">1 → 1 Redis connection</span>
+          </div>
+          <div class="srow">
+            <span class="who">Durabull</span>
+            <div class="pair">
+              <div class="track"><div class="fill few" data-w="381" data-max="953"></div></div>
+              <div class="track"><div class="fill" data-w="953" data-max="953"></div></div>
+            </div>
+            <span class="val">381 → 953 MB</span><span class="conn">5 → 302 Redis connections</span>
+          </div>
+        </div>
+
+        <div class="bench">
+          <div class="metric">
+            <h3>Memory at idle</h3>
+            <div class="row us">
+              <span class="who">Bullship</span>
+              <div class="track"><div class="fill" data-w="81"></div></div>
+              <span class="val">81 MB</span>
+            </div>
+            <div class="row">
+              <span class="who">Bull Board</span>
+              <div class="track"><div class="fill" data-w="129"></div></div>
+              <span class="val">129 MB</span>
+            </div>
+            <div class="row">
+              <span class="who">Durabull</span>
+              <div class="track"><div class="fill" data-w="377"></div></div>
+              <span class="val">377 MB</span>
+            </div>
+            <p class="x">Accounts and sign-in included</p>
+          </div>
+          <div class="metric">
+            <h3>A page of 100 failed jobs</h3>
+            <div class="row us">
+              <span class="who">Bullship</span>
+              <div class="track"><div class="fill" data-w="27"></div></div>
+              <span class="val">27 KB</span>
+            </div>
+            <div class="row">
+              <span class="who">Bull Board</span>
+              <div class="track"><div class="fill" data-w="1200"></div></div>
+              <span class="val">1,200 KB</span>
+            </div>
+            <div class="row">
+              <span class="who">Durabull</span>
+              <div class="track"><div class="fill" data-w="1032"></div></div>
+              <span class="val">1,032 KB</span>
+            </div>
+            <p class="x"><b>Payloads stay in Redis</b> until you open a job</p>
+          </div>
+          <div class="metric">
+            <h3>Memory, 5 people searching at once</h3>
+            <div class="row us">
+              <span class="who">Bullship</span>
+              <div class="track"><div class="fill" data-w="104"></div></div>
+              <span class="val">104 MB</span>
+            </div>
+            <div class="row na">
+              <span class="who">Bull Board</span>
+              <div class="track"></div>
+              <span class="val">no search</span>
+            </div>
+            <div class="row">
+              <span class="who">Durabull</span>
+              <div class="track"><div class="fill" data-w="1759"></div></div>
+              <span class="val">1,759 MB</span>
+            </div>
+            <p class="x"><b>17×</b> less across 20,000 jobs</p>
+          </div>
+        </div>
+
+        <div class="bench four">
+          <div class="metric">
+            <h3>Search 20,000 jobs by name</h3>
+            <div class="row us">
+              <span class="who">Bullship</span>
+              <div class="track"><div class="fill" data-w="93"></div></div>
+              <span class="val">93 ms</span>
+            </div>
+            <div class="row na">
+              <span class="who">Bull Board</span>
+              <div class="track"></div>
+              <span class="val">no search</span>
+            </div>
+            <div class="row">
+              <span class="who">Durabull</span>
+              <div class="track"><div class="fill" data-w="873"></div></div>
+              <span class="val">873 ms</span>
+            </div>
+            <p class="x"><b>9×</b> faster, inside Redis</p>
+          </div>
+          <div class="metric">
+            <h3>Open a page of failed jobs</h3>
+            <div class="row us">
+              <span class="who">Bullship</span>
+              <div class="track"><div class="fill" data-w="6"></div></div>
+              <span class="val">6 ms</span>
+            </div>
+            <div class="row">
+              <span class="who">Bull Board</span>
+              <div class="track"><div class="fill" data-w="38"></div></div>
+              <span class="val">38 ms</span>
+            </div>
+            <div class="row">
+              <span class="who">Durabull</span>
+              <div class="track"><div class="fill" data-w="18"></div></div>
+              <span class="val">18 ms</span>
+            </div>
+            <p class="x">Median of 10 loads</p>
+          </div>
+          <div class="metric">
+            <h3>Start until ready</h3>
+            <div class="row us">
+              <span class="who">Bullship</span>
+              <div class="track"><div class="fill" data-w="260"></div></div>
+              <span class="val">260 ms</span>
+            </div>
+            <div class="row">
+              <span class="who">Bull Board</span>
+              <div class="track"><div class="fill" data-w="506"></div></div>
+              <span class="val">506 ms</span>
+            </div>
+            <div class="row na">
+              <span class="who">Durabull</span>
+              <div class="track"></div>
+              <span class="val">n/a</span>
+            </div>
+            <p class="x">One bundled server file. Durabull not measured</p>
+          </div>
+          <div class="metric">
+            <h3>Memory after load, idle</h3>
+            <div class="row us">
+              <span class="who">Bullship</span>
+              <div class="track"><div class="fill" data-w="104"></div></div>
+              <span class="val">104 MB</span>
+            </div>
+            <div class="row">
+              <span class="who">Bull Board</span>
+              <div class="track"><div class="fill" data-w="182"></div></div>
+              <span class="val">182 MB</span>
+            </div>
+            <div class="row">
+              <span class="who">Durabull</span>
+              <div class="track"><div class="fill" data-w="416"></div></div>
+              <span class="val">416 MB</span>
+            </div>
+            <p class="x">5 s after the last request</p>
+          </div>
+        </div>
+
+        <div class="method">
+          <p>
+            301 queues, one holding 20,000 failed jobs with 10 KB payloads (264 MB in Redis), the small queues with 24
+            hours of worker metrics and connected workers; the small run keeps that queue and 3 others. Bullship 0.1
+            with sign-in on, Bull Board CLI 9.14.0, Durabull v1.49.0. Linux x64, 4 vCPU, Node 26.13, Bun 1.4.4, Valkey
+            8.1. Medians of three interleaved runs, 28 Nov 2026. Durabull's idle figure includes its embedded PGlite
+            database.
+          </p>
+          <a class="btn small" href="https://github.com/bullshipped/bullship/blob/main/bench/compare.ts"
+            >Reproduce: <code>pnpm bench</code> →</a
+          >
+        </div>
+      </div>
+    </section>
+
+    <section id="features">
+      <div class="wrap">
+        <div class="center">
+          <div class="label">What it does</div>
+          <h2>Built for the moment something breaks.</h2>
+          <p class="section-lede">
+            Dense tables, every view in the URL, <kbd>⌘K</kbd> to jump anywhere and <kbd>j</kbd> <kbd>k</kbd> to move
+            through rows.
+          </p>
+        </div>
+
+        <div class="feature">
+          <div class="copytext">
+            <div class="label">Queues</div>
+            <h3>Something is failing. Which queue, and why?</h3>
+            <p>
+              The home screen opens with the queues that need attention and the reason, then every queue worst first,
+              grouped by name so 300 queues still fit on a screen.
+            </p>
+            <ul>
+              <li>Health verdicts: Failing, Stalled, Degraded, Healthy, Idle</li>
+              <li>A 30-minute sparkline and counts per queue, every column sorts</li>
+              <li>Pin the queues you care about to the sidebar</li>
+            </ul>
+          </div>
+          <div class="pic">
+            <img
+              src="shots/queue.webp"
+              alt="The email.send queue page: a Failing verdict, a sentence on why, four stats and a jobs-per-minute chart."
+            />
+          </div>
+        </div>
+
+        <div class="feature flip">
+          <div class="copytext">
+            <div class="label">Errors</div>
+            <h3>Failures grouped by cause, not by job.</h3>
+            <p>
+              Thousands of failed jobs become a handful of errors, grouped inside Redis so emails and ids don't split
+              them. Retry a whole group, or resolve it and hear about it if it comes back.
+            </p>
+            <ul>
+              <li>Count, first and last seen, and a failures chart per error</li>
+              <li>Stack traces with your own frames highlighted</li>
+              <li>Resolve, or mute for an hour, a day, or until it gets worse</li>
+            </ul>
+          </div>
+          <div class="pic">
+            <img
+              src="shots/errors.webp"
+              alt="The Errors tab: failed jobs grouped by error message with counts, sparklines, and Retry buttons."
+            />
+          </div>
+        </div>
+
+        <div class="feature">
+          <div class="copytext">
+            <div class="label">Jobs</div>
+            <h3>Everything about one job, on one page.</h3>
+            <p>
+              When it was added, when a worker picked it up, every attempt and backoff on one time bar, each attempt's
+              stack trace and logs, and the data that caused it. Edit the data, or duplicate it into a new job.
+            </p>
+            <ul>
+              <li>Filter by name, time, attempts, duration, error or payload text</li>
+              <li>Bulk retry, promote and clean, with the count before you confirm</li>
+              <li>New jobs never jump under your cursor</li>
+            </ul>
+          </div>
+          <div class="pic">
+            <img
+              src="shots/job.webp"
+              alt="A failed job's page: Added, Started and Failed times on a lifecycle bar, then the error with its stack trace."
+            />
+          </div>
+        </div>
+
+        <div class="feature flip">
+          <div class="copytext">
+            <div class="label">Schedulers and flows</div>
+            <h3>See what runs next, and what's stuck.</h3>
+            <p>
+              Every job scheduler on the connection with its next 24 hours drawn as a timeline. Flows show parents and
+              children as a waterfall, and say when a parent is stuck behind a child that ran out of attempts.
+            </p>
+            <ul>
+              <li>Schedules in words, with the raw cron and time zone</li>
+              <li>The last 10 runs at a glance, and Run now</li>
+              <li>Blocked flows called out before anyone notices</li>
+            </ul>
+          </div>
+          <div class="pic">
+            <img
+              src="shots/schedulers.webp"
+              alt="The Schedulers page: each scheduler with its schedule, next run, and last runs."
+            />
+          </div>
+        </div>
+
+        <div class="more">
+          <div>
+            <h4>Alerts</h4>
+            <p>
+              Failed jobs, backlog, oldest waiting job, missing workers or Redis memory, to Slack, PagerDuty, email or a
+              webhook.
+            </p>
+          </div>
+          <div>
+            <h4>Roles and activity</h4>
+            <p>Viewer, operator and admin, checked on every request. Every change is logged with who made it.</p>
+          </div>
+          <div>
+            <h4>Many Redis</h4>
+            <p>One env var per Redis, each with its own key prefix and grouping. Switch from the sidebar.</p>
+          </div>
+          <div>
+            <h4>Agents <span class="soon">soon</span></h4>
+            <p>An MCP server and API tokens, so your coding agent can read queues with the same roles.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="compare">
+      <div class="wrap narrow" style="max-width: 960px">
+        <div class="center">
+          <div class="label">Compare</div>
+          <h2>Why another BullMQ dashboard?</h2>
+          <p class="section-lede">There are good ones already. Here is where Bullship differs.</p>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th></th>
+              <th class="us">Bullship</th>
+              <th>Bull Board</th>
+              <th>Durabull</th>
+              <th>Taskforce.sh</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th>How it runs</th>
+              <td class="us">Its own container</td>
+              <td>Mounted in your app, or a CLI</td>
+              <td>Cloud first, or self-hosted</td>
+              <td>Hosted, or on-premises</td>
+            </tr>
+            <tr>
+              <th>Memory under load</th>
+              <td class="us"><span class="yes">Flat</span>, about 105 MB</td>
+              <td>About 180 MB as a CLI</td>
+              <td>Grows with Redis and users, to 1.8 GB</td>
+              <td>Runs on their servers</td>
+            </tr>
+            <tr>
+              <th>Database to run</th>
+              <td class="us"><span class="yes">None</span></td>
+              <td>None</td>
+              <td>PGlite or Postgres</td>
+              <td>Theirs</td>
+            </tr>
+            <tr>
+              <th>Health, errors, alerts</th>
+              <td class="us"><span class="yes">Yes</span></td>
+              <td>Viewer only</td>
+              <td>Yes</td>
+              <td>Yes</td>
+            </tr>
+            <tr>
+              <th>Accounts and roles</th>
+              <td class="us"><span class="yes">Built in</span></td>
+              <td>Bring your own</td>
+              <td>Yes</td>
+              <td>Yes</td>
+            </tr>
+            <tr>
+              <th>Price</th>
+              <td class="us"><span class="yes">Free</span>, Apache-2.0</td>
+              <td>Free, MIT</td>
+              <td>Free to self-host, cloud from $9/mo</td>
+              <td>Paid, 15-day trial</td>
+            </tr>
+          </tbody>
+        </table>
+        <p class="fair center">
+          Bull Board is great when you want a viewer inside your own server. Checked 28 Nov 2026 against each project's
+          own docs. <a href="#sources">Sources ↓</a>
+        </p>
+        <ol class="sources" id="sources">
+          <li>
+            Bull Board: mounting and the standalone CLI,
+            <a href="https://felixmosh.github.io/bull-board/">felixmosh.github.io/bull-board</a>; MIT license,
+            <a href="https://github.com/felixmosh/bull-board">github.com/felixmosh/bull-board</a>
+          </li>
+          <li>
+            Durabull: cloud, desktop and self-hosted with PGlite or PostgreSQL, pricing from $9/mo,
+            <a href="https://durabull.io">durabull.io</a>
+          </li>
+          <li>Taskforce.sh: hosted or on-premises, 15-day trial, <a href="https://taskforce.sh">taskforce.sh</a></li>
+          <li>
+            Memory figures: the benchmark above,
+            <a href="https://github.com/bullshipped/bullship/blob/main/bench/compare.ts">bench/compare.ts</a>
+          </li>
+        </ol>
+      </div>
+    </section>
+
+    <section id="self-host">
+      <div class="wrap">
+        <div class="center">
+          <div class="label">Self-host</div>
+          <h2>Running in a minute. <span class="dim">Yours for good.</span></h2>
+          <p class="section-lede">
+            Everything is an environment variable. Accounts and settings go in one data directory, so there's nothing
+            else to run or back up.
+          </p>
+        </div>
+        <div class="steps">
+          <div class="step">
+            <h4>Start it</h4>
+            <p>One container. Keep the volume: accounts and alerts live there.</p>
+            <pre class="snip">
+docker run -p 3200:3200 \
+  -v bullship:/data \
+  ghcr.io/bullshipped/bullship</pre>
+          </div>
+          <div class="step">
+            <h4>Point it at your Redis</h4>
+            <p>One line per Redis. Each becomes a connection in the sidebar.</p>
+            <pre class="snip">
+BULLSHIP_REDIS_URL_PROD=rediss://…
+BULLSHIP_REDIS_URL_STAGING=redis://…</pre>
+          </div>
+          <div class="step">
+            <h4>Put it behind your proxy</h4>
+            <p>Plain HTTP polling, so no WebSocket settings. Caddy needs one line.</p>
+            <pre class="snip">BULLSHIP_URL=https://bull.example.com
+<span class="c"># Caddyfile</span>
+reverse_proxy localhost:3200</pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="built">
+      <div class="wrap narrow" style="max-width: 960px">
+        <div class="center">
+          <div class="label">How it's built</div>
+          <h2>Small on purpose.</h2>
+          <p class="section-lede">Memory stays flat because of four choices, not tuning.</p>
+        </div>
+        <div class="built">
+          <div>
+            <h4>One connection per Redis</h4>
+            <p>Shared by every request and every queue. 300 queues still means one connection.</p>
+          </div>
+          <div>
+            <h4>The work happens in Redis</h4>
+            <p>
+              Sorting, filters and error grouping run as Lua scripts. The server gets ids and summaries, never a whole
+              job list.
+            </p>
+          </div>
+          <div>
+            <h4>Payloads stay in Redis</h4>
+            <p>Lists show a payload's size. The job page reads the payload itself, capped at 256 KB per field.</p>
+          </div>
+          <div>
+            <h4>Every limit is fixed</h4>
+            <p>100 rows a page, 5,000 jobs per filter, 1,000 per bulk action. Every cache has a size cap.</p>
+          </div>
+        </div>
+        <div class="stack">
+          <span>TypeScript</span><span>Node 26</span><span>Hono</span><span>React 19</span><span>Vite</span
+          ><span>Lua in Redis</span><span>SQLite built into Node</span><span>one 320 KB server file</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="final">
+      <div class="wrap">
+        <h2>Look at your queues in a minute.</h2>
+        <p class="section-lede">One command, no database, no account to create anywhere but your own.</p>
+        <div class="cmd">
+          <span class="prompt">$</span>
+          <code
+            >docker run -p 3200:3200 -v bullship:/data
+            <span class="k">-e REDIS_URL=redis://host:6379</span> ghcr.io/bullshipped/bullship</code
+          >
+          <button
+            class="copy"
+            data-copy="docker run -p 3200:3200 -v bullship:/data -e REDIS_URL=redis://host:6379 ghcr.io/bullshipped/bullship"
+          >
+            Copy
+          </button>
+        </div>
+        <div class="ctas">
+          <a class="btn primary" href="https://demo.bullship.app">Try the live demo →</a>
+          <a class="btn" href="https://github.com/bullshipped/bullship"
+            ><svg width="16" height="16"><use href="#gh" /></svg>View on GitHub</a
+          >
+        </div>
+      </div>
+    </section>
+
+    <footer>
+      <div class="wrap">
+        <div>
+          <a class="brand" href="#"
+            ><svg><use href="#mark" /></svg>Bullship</a
+          >
+          <p style="margin: 10px 0 0">Open source under the Apache License 2.0.</p>
+        </div>
+        <div class="cols">
+          <div>
+            <b>Product</b><a href="#features">Features</a><a href="#benchmark">Benchmark</a
+            ><a href="#compare">Compare</a><a href="https://demo.bullship.app">Live demo</a>
+          </div>
+          <div>
+            <b>Docs</b><a href="#self-host">Self-hosting</a
+            ><a href="https://github.com/bullshipped/bullship#settings">Settings</a
+            ><a href="https://github.com/bullshipped/bullship/blob/main/CHANGELOG.md">Changelog</a>
+          </div>
+          <div>
+            <b>Project</b><a href="https://github.com/bullshipped/bullship">GitHub</a
+            ><a href="https://github.com/bullshipped/bullship/blob/main/SECURITY.md">Security</a
+            ><a href="mailto:security@bullship.app">security@bullship.app</a>
+          </div>
+        </div>
+      </div>
+    </footer>
+
+    <script>
+      // Theme: system by default, the button flips it for this visit.
+      const root = document.documentElement
+      document.getElementById('theme').onclick = () => {
+        const dark = root.dataset.theme
+          ? root.dataset.theme === 'dark'
+          : matchMedia('(prefers-color-scheme: dark)').matches
+        root.dataset.theme = dark ? 'light' : 'dark'
+      }
+
+      // Copy buttons
+      document.querySelectorAll('.copy').forEach(
+        (b) =>
+          (b.onclick = async () => {
+            await navigator.clipboard?.writeText(b.dataset.copy).catch(() => {})
+            b.textContent = 'Copied'
+            b.classList.add('done')
+            setTimeout(() => {
+              b.textContent = 'Copy'
+              b.classList.remove('done')
+            }, 1600)
+          })
+      )
+
+      // Benchmark bars grow when they scroll into view. Each card is on its own scale.
+      const fills = document.querySelectorAll('.fill')
+      const grow = (el) => {
+        const card = el.closest('.metric, .scale')
+        const max = +el.dataset.max || Math.max(...[...card.querySelectorAll('.fill')].map((f) => +f.dataset.w))
+        el.style.width = (100 * +el.dataset.w) / max + '%'
+      }
+      if (!('IntersectionObserver' in window) || matchMedia('(prefers-reduced-motion: reduce)').matches)
+        fills.forEach(grow)
+      else {
+        const io = new IntersectionObserver(
+          (es) =>
+            es.forEach((e) => {
+              if (e.isIntersecting) {
+                grow(e.target)
+                io.unobserve(e.target)
+              }
+            }),
+          { threshold: 0.4 }
+        )
+        fills.forEach((f) => io.observe(f))
+      }
+    </script>
+  </body>
+</html>

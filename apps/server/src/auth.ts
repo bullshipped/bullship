@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import type { BetterAuthOptions } from 'better-auth'
 import type { Context, MiddlewareHandler } from 'hono'
 import { atLeast, ROLES, type MeResponse, type Role } from '@bullship/shared'
+import { BoundedCache } from './cache.ts'
 import type { Mailer } from './mail.ts'
 import { TokenStore } from './tokens.ts'
 
@@ -191,9 +192,73 @@ export async function createAuth(opts: {
   }
 
   let signingUp = false
+  // A page polls several lists at once, and each request checks its session: a signed cookie and
+  // a SQLite read, about 1 ms. A verified session is reused for a few seconds, never past its
+  // expiry, and forgotten on every write to /api/auth (see handler).
+  const verified = new BoundedCache<string, { user: User; until: number }>({ max: 1_000, ttlMs: SESSION_CACHE_MS })
+  let generation = 0
+  const changed = () => {
+    generation++
+    verified.clear()
+  }
   // Better Auth's SQLite columns hold dates as ISO text or epoch ms, depending on the column.
   const ms = (v: unknown) =>
     typeof v === 'number' ? v : typeof v === 'string' ? Date.parse(v) : v instanceof Date ? v.getTime() : undefined
+  const handle = async (original: Request, clientIp?: string): Promise<Response> => {
+    const request = withClientIp(original, clientIp, trusted.length > 0)
+    const path = new URL(request.url).pathname
+    if (path.startsWith('/api/auth/sign-up/')) {
+      // Only the first account signs itself up; one at a time, so two people opening a new
+      // instance at once cannot both become admin.
+      if (userCount() > 0 || signingUp) return Response.json({ error: 'Ask an admin to add you.' }, { status: 403 })
+      signingUp = true
+      try {
+        return await auth.handler(request)
+      } finally {
+        signingUp = false
+      }
+    }
+    // Keep at least one admin: refuse to demote, ban or delete the last one.
+    if (/^\/api\/auth\/admin\/(set-role|ban-user|remove-user)$/.test(path) && request.method === 'POST') {
+      const body = (await request
+        .clone()
+        .json()
+        .catch(() => ({}))) as { userId?: string; role?: string }
+      const admins = db
+        .prepare("SELECT id FROM user WHERE role = 'admin' AND (banned IS NULL OR banned = 0)")
+        .all() as { id: string }[]
+      const demotes = !path.endsWith('set-role') || body.role !== 'admin'
+      if (demotes && admins.length === 1 && admins[0].id === body.userId) {
+        return Response.json(
+          { error: 'Bullship needs at least one admin. Make someone else admin first.' },
+          { status: 400 }
+        )
+      }
+    }
+    // A reset password ends that person's sessions, so a session from before the reset
+    // (on a lost laptop, say) stops working. Better Auth's endpoint only sets the password.
+    if (path === '/api/auth/admin/set-user-password' && request.method === 'POST') {
+      const { userId } = (await request
+        .clone()
+        .json()
+        .catch(() => ({}))) as { userId?: string }
+      const res = await auth.handler(request)
+      if (res.ok && userId) db.prepare('DELETE FROM session WHERE userId = ?').run(userId)
+      return res
+    }
+    // A removed person's tokens go with them (verify refuses them anyway; this tidies up).
+    if (path === '/api/auth/admin/remove-user' && request.method === 'POST') {
+      const { userId } = (await request
+        .clone()
+        .json()
+        .catch(() => ({}))) as { userId?: string }
+      const res = await auth.handler(request)
+      if (res.ok && userId) tokens.revokeUser(userId)
+      return res
+    }
+    return auth.handler(request)
+  }
+
   return {
     enabled: true,
     tokens,
@@ -225,70 +290,48 @@ export async function createAuth(opts: {
       // replaced by a session cookie that happens to come along.
       const bearer = /^Bearer(?:\s+(.*))?$/i.exec(headers.get('authorization')?.trim() ?? '')
       if (bearer) return tokens.verify(bearer[1]?.trim() ?? '')
+      const cookie = headers.get('cookie')
+      const cached = cookie ? verified.get(cookie) : undefined
+      if (cached && Date.now() < cached.until) {
+        noteSeen(cached.user.id)
+        return { ...cached.user }
+      }
+      const seen = generation
       const session = await auth.api.getSession({ headers })
       if (!session) return null
       const { id, name, email, role } = session.user as typeof session.user & { role?: string }
       noteSeen(id)
-      return { id, name, email, role: (ROLES as readonly string[]).includes(role ?? '') ? (role as Role) : 'viewer' }
+      const user: User = {
+        id,
+        name,
+        email,
+        role: (ROLES as readonly string[]).includes(role ?? '') ? (role as Role) : 'viewer',
+      }
+      // Only when no write happened meanwhile, so a lookup that read the old row can't cache it.
+      if (cookie && seen === generation)
+        verified.set(cookie, {
+          user,
+          until: Math.min(Date.now() + SESSION_CACHE_MS, ms(session.session.expiresAt) ?? Infinity),
+        })
+      return { ...user }
     },
     async handler(original, clientIp) {
-      const request = withClientIp(original, clientIp, trusted.length > 0)
-      const path = new URL(request.url).pathname
-      if (path.startsWith('/api/auth/sign-up/')) {
-        // Only the first account signs itself up; one at a time, so two people opening a new
-        // instance at once cannot both become admin.
-        if (userCount() > 0 || signingUp) return Response.json({ error: 'Ask an admin to add you.' }, { status: 403 })
-        signingUp = true
-        try {
-          return await auth.handler(request)
-        } finally {
-          signingUp = false
-        }
+      // Any write may sign someone out, ban them or change their role: forget verified sessions
+      // before and after it, so a cached one never outlives the change.
+      const writes = original.method !== 'GET' && original.method !== 'HEAD'
+      if (writes) changed()
+      try {
+        return await handle(original, clientIp)
+      } finally {
+        if (writes) changed()
       }
-      // Keep at least one admin: refuse to demote, ban or delete the last one.
-      if (/^\/api\/auth\/admin\/(set-role|ban-user|remove-user)$/.test(path) && request.method === 'POST') {
-        const body = (await request
-          .clone()
-          .json()
-          .catch(() => ({}))) as { userId?: string; role?: string }
-        const admins = db
-          .prepare("SELECT id FROM user WHERE role = 'admin' AND (banned IS NULL OR banned = 0)")
-          .all() as { id: string }[]
-        const demotes = !path.endsWith('set-role') || body.role !== 'admin'
-        if (demotes && admins.length === 1 && admins[0].id === body.userId) {
-          return Response.json(
-            { error: 'Bullship needs at least one admin. Make someone else admin first.' },
-            { status: 400 }
-          )
-        }
-      }
-      // A reset password ends that person's sessions, so a session from before the reset
-      // (on a lost laptop, say) stops working. Better Auth's endpoint only sets the password.
-      if (path === '/api/auth/admin/set-user-password' && request.method === 'POST') {
-        const { userId } = (await request
-          .clone()
-          .json()
-          .catch(() => ({}))) as { userId?: string }
-        const res = await auth.handler(request)
-        if (res.ok && userId) db.prepare('DELETE FROM session WHERE userId = ?').run(userId)
-        return res
-      }
-      // A removed person's tokens go with them (verify refuses them anyway; this tidies up).
-      if (path === '/api/auth/admin/remove-user' && request.method === 'POST') {
-        const { userId } = (await request
-          .clone()
-          .json()
-          .catch(() => ({}))) as { userId?: string }
-        const res = await auth.handler(request)
-        if (res.ok && userId) tokens.revokeUser(userId)
-        return res
-      }
-      return auth.handler(request)
     },
   }
 }
 
 const CLIENT_IP = 'x-bullship-client-ip'
+/** How long a verified session is reused without asking Better Auth again. */
+const SESSION_CACHE_MS = 5_000
 
 /** The request as Better Auth should see it: a client-supplied CLIENT_IP is dropped, and the
  * socket's address is added, as CLIENT_IP or, behind trusted proxies, as the last X-Forwarded-For hop. */

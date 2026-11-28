@@ -125,6 +125,13 @@ test('viewers read, operators also act on queues, only admins change connections
   )
   assert.equal((await call('/c/none/settings/grouping', { cookie: operator, method: 'PUT', body: {} })).status, 403)
   assert.equal((await call('/auth/admin/list-users', { cookie: operator })).status, 403)
+
+  // A role change counts from the very next request, though the session was just checked.
+  const { id } = (await call('/me', { cookie: viewer })).body.user
+  await call('/auth/admin/set-role', { cookie: admin, body: { userId: id, role: 'operator' } })
+  assert.notEqual((await call(pause, { cookie: viewer, method: 'POST' })).status, 403)
+  await call('/auth/admin/set-role', { cookie: admin, body: { userId: id, role: 'viewer' } })
+  assert.equal((await call(pause, { cookie: viewer, method: 'POST' })).status, 403)
 })
 
 test('the health check tells anyone it is up, and only someone signed in how it is doing', async () => {

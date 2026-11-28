@@ -379,7 +379,7 @@ function Detail({
                 <div className="emenu-wrap">
                   <button
                     type="button"
-                    className="icon-only cn-more"
+                    className="row-more"
                     aria-label="More actions"
                     aria-haspopup="menu"
                     aria-expanded={menu}

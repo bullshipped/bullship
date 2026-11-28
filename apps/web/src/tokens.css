@@ -19,8 +19,11 @@
   --space-6: 24px;
 
   --radius: 6px;     /* controls */
-  --radius-md: 8px;  /* tables, code boxes */
-  --radius-lg: 12px; /* cards */
+  --radius-md: 8px;  /* menus, popovers, and boxes inside a card */
+  --radius-lg: 12px; /* cards, tables, bars and dialogs */
+
+  --control-h: 28px; /* buttons, inputs and icon buttons */
+  --toolbar-h: 32px; /* every control in a filter toolbar above a list */
 
   --topbar-height: 45px;
   --sidebar-width: 216px;

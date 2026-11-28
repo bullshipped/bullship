@@ -627,7 +627,7 @@ export function JobMenu({
     <div className="emenu-wrap" ref={ref}>
       <button
         type="button"
-        className="icon-only"
+        className="row-more"
         aria-label="More actions"
         aria-haspopup="menu"
         aria-expanded={open}

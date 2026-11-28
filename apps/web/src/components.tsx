@@ -453,7 +453,7 @@ export function ServerBanner() {
       </div>
     )
   return (
-    <div className="error" role="status">
+    <div className="error server-banner" role="status">
       {since
         ? `Can't reach Bullship. Showing what it reported at ${hhmm(since)}; retrying in the background.`
         : "Can't reach Bullship. Retrying in the background."}

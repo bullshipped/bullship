@@ -740,13 +740,13 @@ function SchedulerMenu({ denied, onRemove }: { denied: string | false; onRemove:
     <div className="emenu-wrap" ref={ref}>
       <button
         type="button"
-        className="sm icon-sm"
+        className="row-more"
         aria-label="More actions"
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => setOpen(!open)}
       >
-        <Ellipsis size={15} aria-hidden="true" />
+        <Ellipsis size={16} aria-hidden="true" />
       </button>
       {open && (
         <div className="menu emenu sc-menu" role="menu">

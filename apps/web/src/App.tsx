@@ -410,7 +410,7 @@ function ConnectionSwitcher({
         <span className="truncate">
           {current?.name ?? (connections.length === 0 && conn === undefined ? 'No connection' : 'Connecting…')}
         </span>
-        <ChevronDown size={13} aria-hidden="true" />
+        <ChevronDown size={14} aria-hidden="true" />
       </button>
       {open && (
         <div className="menu conn-menu" role="menu" aria-label="Connections" style={anchor}>

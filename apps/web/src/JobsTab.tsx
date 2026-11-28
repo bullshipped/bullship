@@ -262,9 +262,9 @@ export function JobsTab(props: {
             setError(undefined)
           }
         } catch (e) {
-          // While Redis is unreachable the queue page says so once, above the tabs.
+          // While Redis (503) or Bullship (0) is unreachable, one banner already says so.
           if (!stopped && !controller.signal.aborted)
-            setError(e instanceof ApiError && e.status === 503 ? undefined : (e as Error).message)
+            setError(e instanceof ApiError && (e.status === 503 || e.status === 0) ? undefined : (e as Error).message)
         }
       }
       if (!stopped) timer = setTimeout(load, POLL_MS)

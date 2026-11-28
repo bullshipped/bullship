@@ -1,6 +1,6 @@
 // Add a job to a queue, and change a waiting or delayed job's priority or delay. Both use the
 // shared dialog; the submit button stays disabled until the form is valid.
-import { Check } from 'lucide-react'
+import { Check, ChevronDown } from 'lucide-react'
 import { useState } from 'react'
 import type { JobDetail } from '@bullship/shared'
 import { api, usePolled } from './api.ts'
@@ -197,6 +197,7 @@ export function AddJobDialog({
               <option key={n.name} value={n.name} />
             ))}
           </datalist>
+          {!!names?.length && <ChevronDown size={14} className="dl-suggest" aria-hidden="true" />}
         </InputBox>
       </Field>
       <Field label="Data" note="JSON" error={dataError}>

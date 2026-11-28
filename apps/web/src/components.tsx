@@ -433,7 +433,7 @@ export function LoadError({ error, status, since }: { error?: string; status?: n
   if (!error) return null
   if (status !== 503) return <div className="error">{error}</div>
   return (
-    <div className="error" role="status">
+    <div className="error outage" role="status">
       {since
         ? `Can't reach Redis. Showing what it reported at ${hhmm(since)}; retrying in the background.`
         : "Can't reach Redis. Retrying in the background."}
@@ -460,7 +460,7 @@ export function ServerBanner() {
   if (!down || reload) return null
   if (down === 'signin')
     return (
-      <div className="error server-banner" role="status">
+      <div className="error outage" role="status">
         Your sign-in to this page expired.
         <button type="button" onClick={() => location.reload()}>
           Sign in again
@@ -468,7 +468,7 @@ export function ServerBanner() {
       </div>
     )
   return (
-    <div className="error server-banner" role="status">
+    <div className="error outage" role="status">
       {since
         ? `Can't reach Bullship. Showing what it reported at ${hhmm(since)}; retrying in the background.`
         : "Can't reach Bullship. Retrying in the background."}

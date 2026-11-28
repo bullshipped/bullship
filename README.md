@@ -162,6 +162,10 @@ Reads use `SCAN`, `EVALSHA` and the usual key commands; writes go through BullMQ
 (worker counts) are optional: with an ACL user that lacks them, Bullship works and shows workers
 as unknown. For example: `ACL SETUSER bullship on >password ~bull:* ~bullship:* &* +@all -@dangerous +info +client|list`.
 
+Redis Cluster isn't supported yet. Bullship talks to the one node in the URL, so it would miss the
+queues stored on other nodes; the Connections page and the Add connection test say so when `INFO`
+reports `redis_mode:cluster`.
+
 ### Security
 
 Everyone signs in, with an email and password. The first account made on a new instance is the

@@ -64,7 +64,9 @@ const maskTyped = (url: string) =>
 /** The problems a connection has, as short phrases for the summary strip. */
 function problemText(h: ConnectionHealth) {
   if (h.status === 'unreachable') return 'unreachable'
-  return h.problems.map((p) => (p === 'eviction' ? 'eviction policy' : 'old Redis')).join(', ')
+  return h.problems
+    .map((p) => (p === 'cluster' ? 'Redis Cluster' : p === 'eviction' ? 'eviction policy' : 'old Redis'))
+    .join(', ')
 }
 
 export function ConnectionsPage({
@@ -424,6 +426,18 @@ function Detail({
         </div>
       ) : (
         <>
+          {h?.problems.includes('cluster') && (
+            <div className="fl-callout">
+              <TriangleAlert size={18} aria-hidden="true" />
+              <div>
+                <p>
+                  <b>Redis Cluster isn't supported yet.</b> Bullship reads only the node in this URL and doesn't follow
+                  the cluster to other nodes, so queues stored on other nodes are missing here and the counts are
+                  incomplete.
+                </p>
+              </div>
+            </div>
+          )}
           {h?.problems.includes('eviction') && (
             <div className="fl-callout">
               <TriangleAlert size={18} aria-hidden="true" />
@@ -785,6 +799,13 @@ function ConnectionDrawer({
                 (test.ok ? (
                   <ul className="cn-checks">
                     <CheckRow ok label="Reached Redis" value={`${ms(test.rttMs ?? 0)} ms`} />
+                    {test.problems.includes('cluster') && (
+                      <CheckRow
+                        ok={false}
+                        label="Redis Cluster isn't supported yet"
+                        value="only this node's queues are found"
+                      />
+                    )}
                     <CheckRow
                       ok={f.version ? !test.problems.includes('version') : undefined}
                       label={

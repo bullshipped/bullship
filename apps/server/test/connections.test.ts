@@ -102,10 +102,12 @@ test('editing keeps the saved password when the masked URL comes back, and info 
   await store.remove(added.id)
 })
 
-test('BullMQ warns about any eviction policy but noeviction, and Redis before 6.2', () => {
+test('BullMQ warns about any eviction policy but noeviction, and Redis before 6.2; Redis Cluster is not supported', () => {
   assert.deepEqual(connectionProblems({ version: '6.2.0', policy: 'noeviction' }), [])
   assert.deepEqual(connectionProblems({ version: '6.0.16', policy: 'noeviction' }), ['version'])
   assert.deepEqual(connectionProblems({ version: '7.2.4', policy: 'allkeys-lru' }), ['eviction'])
+  assert.deepEqual(connectionProblems({ version: '7.2.4', policy: 'noeviction', mode: 'cluster' }), ['cluster'])
+  assert.deepEqual(connectionProblems({ version: '7.2.4', policy: 'noeviction', mode: 'standalone' }), [])
   // Managed hosts that hide INFO fields are not flagged for what they hide.
   assert.deepEqual(connectionProblems({}), [])
 })

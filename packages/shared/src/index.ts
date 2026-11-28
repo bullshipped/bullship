@@ -589,11 +589,16 @@ export interface RedisFacts {
 }
 
 export type ConnectionStatus = 'connected' | 'attention' | 'unreachable' | 'checking'
-export type ConnectionProblem = 'eviction' | 'version'
+export type ConnectionProblem = 'eviction' | 'version' | 'cluster'
 
-/** What BullMQ itself warns about (redis-connection.js): an eviction policy other than noeviction, and Redis before 6.2. */
+/**
+ * What BullMQ itself warns about (redis-connection.js): an eviction policy other than noeviction, and
+ * Redis before 6.2. Also Redis Cluster, which Bullship doesn't support yet: it scans and reads only
+ * the node in the URL and doesn't follow MOVED, so queues on other nodes are missing.
+ */
 export function connectionProblems(f: RedisFacts): ConnectionProblem[] {
   const out: ConnectionProblem[] = []
+  if (f.mode === 'cluster') out.push('cluster')
   if (f.policy && f.policy !== 'noeviction') out.push('eviction')
   if (f.version) {
     const [major, minor] = f.version.split('.').map(Number)

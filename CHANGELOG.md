@@ -32,6 +32,8 @@ Bullship's releases, newest first. Upgrading is described in the README under **
 - Scripts that read many jobs (payload filters, the Errors and Workers tabs, sorting) run one at a
   time per connection, identical ones within 2 s share one run, and a payload filter stops after
   reading 16 MB of payloads. Redis stays responsive to your workers while people use Bullship.
+- A connection to a Redis Cluster node says "Redis Cluster isn't supported yet" on the Connections
+  page and in the Add connection test, instead of showing connected with no queues.
 
 ### Alerts
 - Email destinations, through `BULLSHIP_SMTP_URL`. Without it they can't be added.

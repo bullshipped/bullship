@@ -104,7 +104,7 @@ export function QueuePage({
         data-tip={pinned ? 'Unpin' : 'Pin to sidebar'}
         onClick={() => togglePin(queue)}
       >
-        <Pin size={15} aria-hidden="true" />
+        <Pin size={14} fill={pinned ? 'currentColor' : 'none'} aria-hidden="true" />
       </button>
       {failedCount > 0 && (
         <Action variant="primary" busy={busy} onClick={retryFailed} disabledReason={denied} quiet>

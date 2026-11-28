@@ -18,7 +18,7 @@ export type User = NonNullable<MeResponse['user']> & {
 export type AuthEnv = { Variables: { user: User } }
 
 export interface Auth {
-  /** False with BULLSHIP_AUTH=false: nobody signs in and everyone is an admin. */
+  /** False with BULLSHIP_AUTH=false or viewer: nobody signs in, and everyone is an admin, or a viewer. */
   enabled: boolean
   /**
    * Answers /api/auth/*: sign-in, sign-out, and the admin endpoints for users. clientIp is the
@@ -56,9 +56,13 @@ export function minimumRole(method: string, path: string): Role {
 }
 
 const NOBODY: User = { id: 'anonymous', name: 'Admin', email: '', role: 'admin' }
+/** Everyone with BULLSHIP_AUTH=viewer, such as visitors to a public demo: they read and change nothing. */
+const VIEWER: User = { id: 'anonymous', name: 'Viewer', email: '', role: 'viewer' }
 
 export async function createAuth(opts: {
   enabled: boolean
+  /** With sign-in off, everyone is a viewer instead of an admin (BULLSHIP_AUTH=viewer). */
+  viewerOnly?: boolean
   dataDir: string
   secret?: string
   url?: string
@@ -70,8 +74,8 @@ export async function createAuth(opts: {
   if (!opts.enabled) {
     return {
       enabled: false,
-      handler: async () => Response.json({ error: 'Sign-in is off (BULLSHIP_AUTH=false)' }, { status: 404 }),
-      user: async () => NOBODY,
+      handler: async () => Response.json({ error: 'Sign-in is off' }, { status: 404 }),
+      user: async () => (opts.viewerOnly ? VIEWER : NOBODY),
       setup: () => false,
       reset: false,
       activity: () => ({ lastActive: {} }),

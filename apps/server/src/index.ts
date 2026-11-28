@@ -40,6 +40,7 @@ const store = await startup(
 const auth = await startup(`opening ${join(config.dataDir, 'auth.db')}`, () =>
   createAuth({
     enabled: config.auth,
+    viewerOnly: config.viewerOnly,
     dataDir: config.dataDir,
     secret: config.authSecret,
     url: config.url,
@@ -130,7 +131,12 @@ const server = serve({ fetch: app.fetch, port: config.port, hostname: config.hos
   console.log(`Bullship listening on http://localhost:${info.port}`)
   for (const c of store.list()) console.log(`  connection ${c.id} (prefix "${c.prefix}")`)
   if (store.list().length === 0) console.log('  no connections yet: add one in the app')
-  if (!auth.enabled) console.log('  sign-in is off (BULLSHIP_AUTH=false): everyone who can open Bullship is an admin')
+  if (config.viewerOnly)
+    console.log(
+      '  sign-in is off (BULLSHIP_AUTH=viewer): everyone who can open Bullship is a viewer and changes nothing'
+    )
+  else if (!auth.enabled)
+    console.log('  sign-in is off (BULLSHIP_AUTH=false): everyone who can open Bullship is an admin')
   else if (auth.setup()) console.log('  no accounts yet: the first person to open Bullship creates the admin account')
   if (mail && !auth.reset && auth.enabled)
     console.log('  password reset by email is off: set BULLSHIP_URL so reset links point at this server')

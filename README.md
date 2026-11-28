@@ -90,7 +90,7 @@ All settings are environment variables:
 | `BULLSHIP_DATA_DIR` | `~/.bullship` (`/data` in the image) | Where accounts, connections added in the app, alerts and the activity log are saved |
 | `BULLSHIP_SECRET_KEY` | | Encrypts the saved connection URLs |
 | `BULLSHIP_CONNECTIONS_EDITABLE` | `true` | `false` stops the app from adding or removing connections |
-| `BULLSHIP_AUTH` | `true` | `false` turns sign-in off: everyone who can open Bullship is an admin |
+| `BULLSHIP_AUTH` | `true` | `false` turns sign-in off: everyone who can open Bullship is an admin. `viewer` turns it off with everyone a viewer, for a public read-only Bullship such as a demo |
 | `BULLSHIP_AUTH_SECRET` | generated | Signs sessions; when unset, a random one is saved as `auth-secret` in the data directory |
 | `BULLSHIP_URL` | from each request | The address people open, such as `https://bullship.example.com`; an `https` URL makes session cookies `Secure`. Links in alerts and password reset emails use it |
 | `BULLSHIP_TRUSTED_PROXIES` | | Addresses or CIDRs of your reverse proxies, comma-separated; sign-in rate limits then count the client address they forward (see [Behind a reverse proxy](#behind-a-reverse-proxy)) |
@@ -251,6 +251,11 @@ a volume: a container that loses it loses its accounts, and the next visitor cou
 admin account again (Bullship warns at start when `/data` isn't a volume). If Bullship sits behind a
 proxy that already signs people in, set `BULLSHIP_AUTH=false` to turn sign-in off; everyone is
 then an admin, so keep it on a private network.
+
+To show Bullship to anyone, such as a public demo, set `BULLSHIP_AUTH=viewer`: nobody signs in,
+and everyone is a viewer. Visitors see every queue, job and error, but every write answers 403,
+connections can't be added, changed or tested (as with `BULLSHIP_CONNECTIONS_EDITABLE=false`),
+and there are no API tokens. Payloads are shown apart from [redacted](#redaction) fields, so use it only on data you'd publish.
 
 ### Redaction
 

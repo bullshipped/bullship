@@ -50,7 +50,9 @@ export const reloadMe = () => window.dispatchEvent(new Event(SIGNED_OUT))
 /** Why the signed-in user cannot do something that needs `min`, or false when they can. Pass it as an Action's disabledReason. */
 export function useDenied(min: Role): string | false {
   const { auth, user } = useMe()
-  return !auth || atLeast(user?.role, min) ? false : `Needs the ${min} role`
+  // With sign-in off, user is everyone: an admin, or a viewer with BULLSHIP_AUTH=viewer.
+  if (atLeast(user?.role, min)) return false
+  return auth ? `Needs the ${min} role` : 'Read only: everyone here is a viewer'
 }
 
 export async function signOut() {
@@ -75,6 +77,14 @@ export function UserMenu() {
       document.removeEventListener('keydown', onKey)
     }
   }, [open])
+  // BULLSHIP_AUTH=viewer, such as a public demo: say so where the signed-in person would be.
+  if (!auth && user?.role === 'viewer')
+    return (
+      <div className="user read-only" title="Everyone here is a viewer: look at anything, change nothing">
+        <Eye size={14} aria-hidden="true" />
+        <span className="truncate">Read only</span>
+      </div>
+    )
   if (!auth || !user) return null
   return (
     <div className="user" ref={ref}>

@@ -476,7 +476,7 @@ export type Role = (typeof ROLES)[number]
 export const atLeast = (role: Role | undefined, min: Role) => !!role && ROLES.indexOf(role) >= ROLES.indexOf(min)
 
 export interface MeResponse {
-  /** False when BULLSHIP_AUTH=false: no sign-in, everyone is admin. */
+  /** False when BULLSHIP_AUTH=false (no sign-in, everyone is admin) or viewer (everyone is a viewer). */
   auth: boolean
   /** True until the first account exists; that account becomes admin. */
   setup: boolean

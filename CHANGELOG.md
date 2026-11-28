@@ -21,6 +21,10 @@ Bullship's releases, newest first. Upgrading is described in the README under **
   grouped errors, workers and alerts, and for operator tokens retry, promote, pause and resume.
   Nothing over MCP deletes jobs or queues.
 
+### Read-only mode
+- `BULLSHIP_AUTH=viewer` turns sign-in off with everyone a viewer, for a public demo or a
+  wallboard: every write answers 403, connections are locked, and the sidebar says "Read only".
+
 ### Prometheus
 - `/api/metrics` exports every queue on every connection in one scrape: job counts per state under
   BullMQ's own metric names, completed and failed totals, oldest waiting age, workers and paused,

@@ -27,8 +27,10 @@ export interface Config {
   secretKey?: string
   /** False locks connections to the environment: the app cannot add or remove any. */
   connectionsEditable: boolean
-  /** False turns sign-in off: everyone who can open Bullship is an admin. */
+  /** False turns sign-in off: everyone who can open Bullship is an admin, or a viewer with BULLSHIP_AUTH=viewer. */
   auth: boolean
+  /** BULLSHIP_AUTH=viewer: no sign-in and everyone is a viewer, for a public read-only Bullship. */
+  viewerOnly: boolean
   /** Signs sessions; generated into the data dir when unset. */
   authSecret?: string
   /** The public URL, such as https://bullship.example.com; unset, it comes from each request. */
@@ -88,8 +90,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     connections,
     dataDir: env.BULLSHIP_DATA_DIR || join(homedir(), '.bullship'),
     secretKey: env.BULLSHIP_SECRET_KEY || undefined,
-    connectionsEditable: env.BULLSHIP_CONNECTIONS_EDITABLE !== 'false',
-    auth: env.BULLSHIP_AUTH !== 'false',
+    // Only admins change connections, so with BULLSHIP_AUTH=viewer nobody could; lock them regardless.
+    connectionsEditable: env.BULLSHIP_CONNECTIONS_EDITABLE !== 'false' && env.BULLSHIP_AUTH !== 'viewer',
+    auth: env.BULLSHIP_AUTH !== 'false' && env.BULLSHIP_AUTH !== 'viewer',
+    viewerOnly: env.BULLSHIP_AUTH === 'viewer',
     authSecret: env.BULLSHIP_AUTH_SECRET || undefined,
     url: env.BULLSHIP_URL || undefined,
     trustedProxies: (env.BULLSHIP_TRUSTED_PROXIES ?? '')

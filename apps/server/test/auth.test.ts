@@ -10,6 +10,7 @@ import { AlertService } from '../src/alerts.ts'
 import { createApi } from '../src/app.ts'
 import { ConnectionMonitor } from '../src/connection-health.ts'
 import { createAuth } from '../src/auth.ts'
+import { loadConfig } from '../src/config.ts'
 import { ConnectionStore } from '../src/connections.ts'
 import { QueueService } from '../src/queues.ts'
 import { RedisPool } from '../src/redis-pool.ts'
@@ -326,4 +327,76 @@ test('a scraper reads /metrics with BULLSHIP_METRICS_TOKEN; without it or a sess
   assert.equal((await get({ authorization: `Bearer ${viewerToken}` })).status, 200)
   // Without a token configured, only sessions and API tokens work.
   assert.equal((await app.request(`${base}/api/metrics`, { headers: { authorization: 'Bearer ' } })).status, 401)
+})
+
+test('with BULLSHIP_AUTH=viewer nobody signs in, everyone reads, and every write is refused', async () => {
+  const config = loadConfig({ BULLSHIP_AUTH: 'viewer' })
+  assert.deepEqual([config.auth, config.viewerOnly, config.connectionsEditable], [false, true, false])
+  const demoDir = mkdtempSync(join(tmpdir(), 'bullship-viewer-'))
+  after(() => rmSync(demoDir, { recursive: true, force: true }))
+  const demo = new Hono()
+  demo.route(
+    '/api',
+    createApi(
+      pool,
+      service,
+      new ConnectionStore([], pool, { dataDir: demoDir, editable: config.connectionsEditable }),
+      await createAuth({ enabled: config.auth, viewerOnly: config.viewerOnly, dataDir: demoDir }),
+      alerts,
+      new ConnectionMonitor(pool, service)
+    )
+  )
+  const visit = async (method: string, path: string, body?: unknown) => {
+    const res = await demo.request(`${base}/api${path}`, {
+      method,
+      headers: { origin: base, 'content-type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    })
+    return { status: res.status, body: (await res.json()) as any }
+  }
+
+  const me = await visit('GET', '/me')
+  assert.deepEqual([me.body.auth, me.body.user.role], [false, 'viewer'])
+  const list = await visit('GET', '/connections')
+  assert.deepEqual([list.status, list.body.editable], [200, false])
+  assert.equal((await visit('GET', '/destinations')).status, 200)
+
+  const writes: Array<[string, string, unknown?]> = [
+    ['POST', '/c/default/queues/q/obliterate', { confirm: 'q' }],
+    ['POST', '/c/default/queues/q/pause', {}],
+    ['POST', '/c/default/queues/q/jobs', { name: 'x', data: {} }],
+    ['PATCH', '/c/default/queues/q/jobs/1', { priority: 1 }],
+    ['PUT', '/c/default/queues/q/jobs/1/data', { data: {} }],
+    ['POST', '/c/default/queues/q/jobs/1/remove', {}],
+    ['POST', '/c/default/queues/q/jobs-bulk/remove', { ids: ['1'] }],
+    ['POST', '/c/default/queues/q/bulk/drain', {}],
+    ['PUT', '/c/default/queues/q/settings/limits', { kind: 'concurrency', value: 1 }],
+    ['POST', '/c/default/queues/q/error-groups/state', { fp: 'f', action: 'mute' }],
+    ['POST', '/c/default/alerts', {}],
+    ['PUT', '/c/default/settings/grouping', { on: false }],
+    ['PUT', '/settings/redaction', { fields: [] }],
+    ['POST', '/connections', { name: 'x', url: 'redis://10.0.0.1:6379' }],
+    ['POST', '/connections/test', { url: 'redis://10.0.0.1:6379' }],
+    ['DELETE', '/connections/default'],
+    ['POST', '/destinations', { kind: 'webhook', target: 'https://example.com' }],
+    ['POST', '/alert-destinations/test', { kind: 'webhook', target: 'https://example.com' }],
+  ]
+  for (const [method, path, body] of writes)
+    assert.equal((await visit(method, path, body)).status, 403, `${method} ${path}`)
+  assert.equal((await visit('GET', '/activity')).status, 403)
+  assert.equal((await visit('GET', '/members/activity')).status, 403)
+
+  // No accounts to make, and no tokens to mint.
+  assert.equal(
+    (await visit('POST', '/auth/sign-up/email', { name: 'E', email: 'e@example.com', password: 'x'.repeat(12) }))
+      .status,
+    404
+  )
+  assert.equal((await visit('POST', '/tokens', { name: 't', role: 'viewer', days: 30 })).status, 400)
+  // MCP offers only read tools, and a write tool called anyway is refused by the route.
+  const mcp = (method: string, params?: object) => visit('POST', '/mcp', { jsonrpc: '2.0', id: 1, method, params })
+  const tools = ((await mcp('tools/list')).body.result.tools as any[]).map((t) => t.name)
+  assert.ok(tools.includes('list_queues') && !tools.includes('pause_queue'))
+  const paused = await mcp('tools/call', { name: 'pause_queue', arguments: { connection: 'default', queue: 'q' } })
+  assert.equal(paused.body.result.isError, true)
 })

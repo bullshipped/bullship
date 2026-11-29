@@ -339,8 +339,9 @@ local function sigHide(line)
   line = string.gsub(line, '(%a[%w+.-]*://)([^/%s:@]*):([^@/%s]+)@', '%1%2:<hidden>@')
   line = string.gsub(line, [=[([%w_%$%-]+)(["']?%s*[:=]%s*)("[^"]*"?)]=], sigPair)
   line = string.gsub(line, [=[([%w_%$%-]+)(["']?%s*[:=]%s*)('[^']*'?)]=], sigPair)
-  line = string.gsub(line, [=[([%w_%$%-]+)(["']?%s*[:=]%s*)(%a+%s+)([^%s,;&}%]%)"']+)]=], sigScheme)
-  line = string.gsub(line, [=[([%w_%$%-]+)(["']?%s*[:=]%s*)([^%s,;&}%]%)"']+)]=], sigPair)
+  -- An unquoted value stops at ?, so a token in a URL's query is looked at on its own (see PAIR in redaction.ts).
+  line = string.gsub(line, [=[([%w_%$%-]+)(["']?%s*[:=]%s*)(%a+%s+)([^%s,;&}%]%)"'?]+)]=], sigScheme)
+  line = string.gsub(line, [=[([%w_%$%-]+)(["']?%s*[:=]%s*)([^%s,;&}%]%)"'?]+)]=], sigPair)
   return line
 end
 local function hexid(token)

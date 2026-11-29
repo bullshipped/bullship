@@ -136,7 +136,8 @@ test('hidden job fields never leave the server, not through the job, its logs, s
     `${key}:logs`,
     `Authorization: Bearer ${secret}`,
     `{"msg":"login","sessionId":"${secret}"}`,
-    `connecting to postgres://app:${secret}@db.internal/app`
+    `connecting to postgres://app:${secret}@db.internal/app`,
+    `GET https://api.example.com/v1/charges?token=${secret}&page=2`
   )
   await redis.zadd(`${prefix}:q:repeat`, Date.now() + 60_000, 'nightly')
   await redis.hset(`${prefix}:q:repeat:nightly`, {
@@ -169,6 +170,7 @@ test('hidden job fields never leave the server, not through the job, its logs, s
     'Authorization: ••• hidden',
     '{"msg":"login","sessionId":"••• hidden"}',
     'connecting to postgres://app:••• hidden@db.internal/app',
+    'GET https://api.example.com/v1/charges?token=••• hidden&page=2',
   ])
 
   // Errors are grouped by a fingerprint of their first line, which hides the same values; retrying

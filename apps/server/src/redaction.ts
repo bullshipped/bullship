@@ -72,9 +72,11 @@ export function redactValue(value: unknown, keys: Set<string>, paths: string[][]
 
 // `key: value`, `key=value`, `"key": "value"`, with an optional Bearer/Basic/Token scheme word.
 // The key starts at a word boundary and is at most 64 characters, so a long run of letters costs
-// one pass, not one per start position. A quoted value runs to its closing quote or the end.
+// one pass, not one per start position. A quoted value runs to its closing quote or the end. An
+// unquoted one stops at `?`, so `https://host/path?token=…` is read as `https` and then `token`:
+// otherwise the whole URL would be one value, and the token in its query never looked at.
 const PAIR =
-  /(?<![A-Za-z0-9_$-])(["']?)([A-Za-z0-9_$-]{1,64})\1(\s{0,8}[:=]\s{0,8})("(?:[^"\\]|\\.)*"?|'(?:[^'\\]|\\.)*'?|(?:(?:Bearer|Basic|Token)\s+)?[^\s,;&}\])"']+)/g
+  /(?<![A-Za-z0-9_$-])(["']?)([A-Za-z0-9_$-]{1,64})\1(\s{0,8}[:=]\s{0,8})("(?:[^"\\]|\\.)*"?|'(?:[^'\\]|\\.)*'?|(?:(?:Bearer|Basic|Token)\s+)?[^\s,;&}\])"'?]+)/g
 
 // The password in scheme://user:password@host.
 const URL_PASSWORD = /\b([a-z][a-z0-9+.-]*:\/\/[^/\s:@]*):[^@/\s]+@/gi

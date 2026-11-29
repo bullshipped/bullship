@@ -1,7 +1,8 @@
 // Job detail, "Inspector" layout: a header with the result, a timestamp card (when it was added,
-// started and finished, then each attempt on a lifecycle bar), tabs for the error, logs, data and
-// options, and a properties rail on the right. Everything comes from the job hash, its logs, and
-// the queue's event stream for earlier attempts' times while the stream still has them.
+// started and finished, then each attempt on a lifecycle bar), tabs for the error, trace, logs,
+// data and options, and a properties rail on the right. Everything comes from the job hash, its
+// logs, and the queue's event stream for earlier attempts' times while the stream still has them;
+// the trace from spans the server received, when it receives them.
 import { Check, Clock, Copy, Ellipsis, Pencil, RotateCcw, Trash2, Zap } from 'lucide-react'
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { JobAttempt, JobDetail, JobLogsResponse, TextField } from '@bullship/shared'
@@ -10,6 +11,7 @@ import { api, formatBytes, formatCount, post, usePolled } from './api.ts'
 import { useDenied } from './auth.tsx'
 import { Frame, KV, NotFound, Pager, Skeleton, useConfirm } from './components.tsx'
 import { ChangeJobDialog, UNSTARTED } from './JobDialogs.tsx'
+import { spanDur, TraceTab } from './TraceTab.tsx'
 import { go, homeHref, isTyping, jobHref, queueHref, settingsHref, withParams } from './router.ts'
 import { wall } from './prefs.ts'
 
@@ -371,10 +373,12 @@ function ErrorView({
   job,
   selected,
   setSelected,
+  openSpan,
 }: {
   job: JobDetail
   selected?: number
   setSelected: (n: number) => void
+  openSpan: (id: string) => void
 }) {
   const failed = job.attempts.filter((a) => a.outcome === 'failed')
   const attempt = failed.find((a) => a.n === selected) ?? failed[failed.length - 1]
@@ -384,6 +388,7 @@ function ErrorView({
   const mine = frames.find((f) => !f.lib)
   const heads = failed.map((a) => splitTrace(a.trace?.value ?? a.reason?.value ?? '').head)
   const same = failed.length > 1 && heads.every((h) => h && h === heads[0])
+  const culprit = job.trace?.culprit
   return (
     <div className="ji-error">
       <div className="ji-error-head">
@@ -405,6 +410,20 @@ function ErrorView({
           </div>
         )}
       </div>
+      {culprit && attempt === failed.at(-1) && (
+        <p className="ji-cause">
+          <span className="ji-dot" data-tone={culprit.error ? 'danger' : undefined} />
+          <span>
+            {culprit.error ? 'In the trace, ' : 'In the trace, the slowest call was '}
+            <code>{culprit.name}</code> on {culprit.service}
+            {culprit.error ? ` failed after ${spanDur(culprit.duration)}` : `, ${spanDur(culprit.duration)}`}
+            {culprit.error && culprit.message && !head.endsWith(culprit.message) ? `: ${culprit.message}` : ''}.{' '}
+            <button type="button" className="link-btn" onClick={() => openSpan(culprit.id)}>
+              View in trace
+            </button>
+          </span>
+        </p>
+      )}
       {frames.length > 0 ? (
         <div className="ji-frames">
           {frames.map((f, i) => (
@@ -597,7 +616,7 @@ function Progress({ job }: { job: JobDetail }) {
   )
 }
 
-type Tab = 'error' | 'return' | 'progress' | 'logs' | 'data' | 'options'
+type Tab = 'error' | 'return' | 'progress' | 'trace' | 'logs' | 'data' | 'options'
 
 export function JobMenu({
   items,
@@ -713,6 +732,7 @@ export function JobPage({
           ],
         ]
       : []),
+    ...(job?.trace ? [['trace', 'Trace'] as [Tab, string]] : []),
     ['logs', 'Logs'],
     ['data', 'Data'],
     ['options', 'Options'],
@@ -802,7 +822,9 @@ export function JobPage({
             ? (logs?.logs.join('\n') ?? '')
             : tab === 'data'
               ? pretty(job.data)
-              : pretty(job.opts)
+              : tab === 'trace'
+                ? ''
+                : pretty(job.opts)
   const hidden = job?.redacted && 'Some of this data is hidden by Settings › Redaction'
   const editDenied =
     denied ||
@@ -963,6 +985,7 @@ export function JobPage({
                     >
                       {label}
                       {t === 'logs' && <span className="n">{formatCount(logs?.total ?? job.logCount)}</span>}
+                      {t === 'trace' && job.trace && <span className="n">{formatCount(job.trace.spans)}</span>}
                     </button>
                   ))}
                   <span className="ji-tabs-end">
@@ -983,7 +1006,21 @@ export function JobPage({
                 </div>
                 <div className="ji-tab-body">
                   {tab === 'error' && (
-                    <ErrorView job={job} selected={selected} setSelected={(n) => setParam({ attempt: n })} />
+                    <ErrorView
+                      job={job}
+                      selected={selected}
+                      setSelected={(n) => setParam({ attempt: n })}
+                      openSpan={(span) => setParam({ tab: 'trace', span, attempt: undefined })}
+                    />
+                  )}
+                  {tab === 'trace' && (
+                    <TraceTab
+                      conn={conn}
+                      queue={queue}
+                      job={job}
+                      selected={params.get('span') ?? undefined}
+                      select={(span) => setParam({ span })}
+                    />
                   )}
                   {tab === 'return' &&
                     (job.returnvalue ? (

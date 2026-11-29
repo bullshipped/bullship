@@ -54,6 +54,9 @@ See [Connections](/docs/connections/) for examples.
 | `BULLSHIP_DATA_DIR` | `~/.bullship`, `/data` in the image | Where accounts, saved connections, alerts, metrics history and the activity log are kept (see [Data and backups](/docs/data-and-backups/)) |
 | `BULLSHIP_HISTORY_DAYS` | `30` | Days of [metrics history](/docs/metrics-history/) to keep, 1 to 90 (90 adds a 90-day range); `0` turns it off |
 | `BULLSHIP_HISTORY_INTERVAL` | `15` | Seconds between [metrics history](/docs/metrics-history/) readings of each busy queue, 15 to 60. Longer sends Redis fewer commands, for Redis billed per command such as Upstash pay-as-you-go; wait and run times then come from fewer sampled jobs |
+| `BULLSHIP_TRACES_TOKEN` | | Turns on [traces](/docs/traces/): the bearer token apps send spans to `/otlp/v1/traces` with, 32 to 128 letters, digits, `-` or `_` |
+| `BULLSHIP_TRACES_DAYS` | `7` | Days of [traces](/docs/traces/) to keep, 1 to 30 |
+| `BULLSHIP_TRACES_MAX_MB` | `256` | How large `traces.db` may grow, 16 to 10240 MB; the oldest traces go first |
 | `BULLSHIP_LOG` | | `requests` prints one line per request |
 | `PORT` | `3200` | The port to listen on |
 | `HOST` | `0.0.0.0` | The address to listen on |

@@ -410,10 +410,11 @@ a.btn.sm { height: 24px; padding: 0 8px; font-size: var(--text-sm); }
 .ji-note.danger { color: var(--red); }
 .ji-note code, .ji-empty code, .ji-thrown code { font-size: 12px; }
 
-.ji-error { display: grid; gap: 14px; }
+.ji-error { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; min-width: 0; }
 .ji-error-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+.ji-error-head > div:first-child { min-width: 0; }
 .ji-msg { margin: 0; font: 13.5px/20px var(--mono); color: var(--red); overflow-wrap: anywhere; white-space: pre-wrap; }
-.ji-thrown { margin: 4px 0 0; font-size: 12px; color: var(--faint); }
+.ji-thrown { margin: 4px 0 0; font-size: 12px; color: var(--faint); overflow-wrap: anywhere; }
 .ji-frames { padding: 8px 0; border-radius: 8px; background: var(--sidebar); box-shadow: inset 0 0 0 1px var(--border); font: 12.5px/20px var(--mono); }
 .ji-frames > div { display: flex; justify-content: space-between; gap: 24px; padding: 5px 20px 5px 22px; }
 .ji-frames .fn { position: relative; flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -433,6 +434,49 @@ a.btn.sm { height: 24px; padding: 0 8px; font-size: var(--text-sm); }
 .ji-log .m { white-space: pre-wrap; overflow-wrap: anywhere; }
 .ji-log-div { display: flex; align-items: center; gap: 12px; margin: 8px 0; color: var(--faint); font-size: 12px; }
 .ji-log-div::before, .ji-log-div::after { content: ''; flex: 1; height: 1px; background: var(--border); }
+
+/* Trace tab: one row per span on a shared time axis; every row is 28px, so the row count sets the height. */
+.ji-cause { display: flex; align-items: baseline; gap: 8px; margin: 0; padding: 8px 12px; border-radius: var(--radius-md); background: var(--sidebar); box-shadow: inset 0 0 0 1px var(--border); font-size: 12.5px; line-height: 20px; color: var(--muted); }
+.ji-cause .ji-dot { position: relative; top: -1px; }
+.ji-cause code { font-size: 12px; color: var(--fg); }
+.ji-cause button.link-btn { font-size: 12.5px; color: var(--fg); text-decoration: underline; text-underline-offset: 2px; text-decoration-color: var(--border); }
+.tr-wrap { display: grid; gap: 10px; min-width: 0; }
+.tr-sum { display: flex; flex-wrap: wrap; gap: 4px 16px; min-height: 20px; font-size: 12.5px; line-height: 20px; color: var(--muted); }
+.tr-sum code { font-size: 12px; color: var(--fg); }
+.tr-row, .tr-axis, .tr-skel { display: grid; grid-template-columns: minmax(0, 44%) minmax(0, 1fr) 64px; align-items: center; gap: 12px; }
+.tr-axis { height: 16px; font: 11px/16px var(--mono); color: var(--faint); }
+.tr-ticks { position: relative; height: 16px; }
+.tr-ticks i { position: absolute; top: 0; font-style: normal; transform: translateX(-50%); white-space: nowrap; }
+.tr-ticks i:first-child { transform: none; }
+.tr-ticks i:last-child { transform: translateX(-100%); }
+.tr-rows { overflow-y: auto; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+.tr-skel { height: 28px; padding: 0 8px; }
+.tr-skel .skeleton { grid-column: 1; }
+button.tr-row { width: 100%; height: 28px; padding: 0 8px; border-radius: 0; background: transparent; box-shadow: none; color: var(--fg); font: 400 12.5px/1 var(--sans); text-align: left; }
+button.tr-row:hover:not(:disabled) { background: var(--hover); }
+button.tr-row[aria-selected='true'] { background: var(--sel); }
+button.tr-row:focus-visible { outline-offset: -2px; }
+.tr-name { display: flex; align-items: center; gap: 8px; min-width: 0; white-space: nowrap; }
+.tr-n { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-family: var(--mono); font-size: 12px; }
+.tr-row[data-job] .tr-n { font-weight: 500; }
+.tr-tag { flex: none; height: 18px; padding: 0 6px; border-radius: 4px; background: var(--hover); box-shadow: inset 0 0 0 1px var(--border); color: var(--muted); font-size: 11px; line-height: 18px; }
+.tr-svc { flex: none; color: var(--faint); font-size: 11.5px; }
+.tr-track { position: relative; height: 28px; }
+.tr-track i { position: absolute; top: 9px; height: 10px; }
+.tr-bar { min-width: 2px; border-radius: 2px; background: var(--line); }
+.tr-row:not([data-job]) .tr-bar { background: color-mix(in oklab, var(--line) 55%, var(--bg)); }
+.tr-row[data-error] .tr-bar { background: var(--red); }
+.tr-wait { background: repeating-linear-gradient(90deg, color-mix(in oklab, var(--faint) 55%, transparent) 0 1px, transparent 1px 4px); border-radius: 2px 0 0 2px; }
+.tr-dur { text-align: right; font: 12px/1 var(--mono); font-variant-numeric: tabular-nums; color: var(--muted); }
+.tr-row[data-error] .tr-dur { color: var(--red); }
+.tr-detail { display: grid; gap: 10px; padding-top: 6px; min-width: 0; }
+.tr-detail-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; font-size: 12.5px; }
+.tr-detail-name { font: 500 13px/20px var(--mono); overflow-wrap: anywhere; }
+.ji-tab-body .kv.tr-attrs { margin: 0; }
+.tr-attrs .v { white-space: pre-wrap; }
+.tr-attrs .tr-stack { max-height: 240px; overflow: auto; text-align: left; font-size: 12px; }
+.tr-event { display: grid; gap: 4px; }
+.tr-none { display: grid; gap: 8px; }
 
 .ji-raw { margin: 0; padding: 12px 16px; border-radius: 8px; background: var(--sidebar); font: 12.5px/20px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 520px; overflow: auto; }
 .ji-edit { display: grid; gap: 10px; }

@@ -121,6 +121,23 @@ small hashes per queue in your Redis, shared by everyone using that connection:
 `bullship:errors:<prefix>:<queue>` for resolved and muted error types, and
 `bullship:settings:<prefix>:<queue>` for who set a global limit from Bullship and when.
 
+## Traces
+
+With `BULLSHIP_TRACES_TOKEN` set, `pnpm workload` also runs a traced `invoices.send` queue
+(`traced.ts`): an `api` service adds jobs inside a request span and a `worker` service runs them
+with `bullmq-otel`, and one job in five fails on a 30-second `UPDATE`. Spans go to
+`BULLSHIP_OTLP_URL` (default `http://localhost:3200/otlp`).
+
+Measured on 29 Nov 2026 (Linux x64, Node 26, Redis 8), sending 200 JSON requests of 512 BullMQ
+spans each to the built server:
+
+| Measure | |
+| --- | ---: |
+| Spans kept | 102,400 in 2.0 s, about 52,000 a second |
+| Redis commands while receiving | none beyond the usual background reads |
+| Heap / RSS after | 22 MB / 126 MB |
+| `traces.db` in use with `BULLSHIP_TRACES_MAX_MB=16` | 15.5 MB; the oldest traces were dropped |
+
 ## Prometheus scrapes
 
 `/api/metrics` returns every queue on every connection in one scrape; see

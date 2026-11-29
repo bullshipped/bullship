@@ -1,0 +1,513 @@
+// Traces: spans received over OTLP (see otlp.ts), kept in <dataDir>/traces.db, for the job page.
+//
+// Only traces that touch BullMQ are kept. Spans of one trace arrive in many requests, often from
+// several services, so a trace's spans wait up to PENDING_MS for a BullMQ span (one with
+// bullmq.queue.name) and are dropped without one. Kept traces go after BULLSHIP_TRACES_DAYS, and
+// when the file passes BULLSHIP_TRACES_MAX_MB the waiting traces go first, then the oldest kept
+// ones. Each value is cut to a fixed size and redacted with Settings › Redaction before it is
+// written, and again when it is read, so fields hidden later are hidden in older spans too.
+// Nothing here reads or writes Redis.
+import { mkdirSync } from 'node:fs'
+import { join } from 'node:path'
+import type { DatabaseSync, StatementSync } from 'node:sqlite'
+import { REDACTED, type JobTraceResponse, type TraceSpan, type TraceSummary } from '@bullship/shared'
+import type { AnyValue, IncomingSpan } from './otlp.ts'
+import { norm, redactField, redactText, type Rules } from './redaction.ts'
+
+const MINUTE = 60_000
+const DAY = 24 * 60 * MINUTE
+/**
+ * How long a trace's spans wait for a BullMQ span before they are dropped. A worker traced without
+ * its producer sends the job's span only when the attempt ends, after the calls made inside it.
+ */
+export const PENDING_MS = 2 * 60 * MINUTE
+/** Spans kept per trace; a request that adds 1,000 jobs still keeps a trace of bounded size. */
+export const TRACE_SPANS_MAX = 2000
+/** Spans the Trace tab shows for one job. */
+const SHOWN_MAX = 500
+/** Traces one job's view reads: the one it was added in, and one per attempt without it. */
+const TRACES_PER_JOB = 10
+const ATTRS_MAX = 64
+const EVENTS_MAX = 16
+const EVENT_ATTRS_MAX = 16
+const NAME_MAX = 200
+const VALUE_MAX = 2048
+const STACK_MAX = 8192
+/** Spans can start this far ahead of Bullship's clock and still be kept. */
+const FUTURE_MS = 60 * MINUTE
+
+type Attrs = Array<[string, string]>
+interface StoredEvent {
+  at: number
+  name: string
+  attributes: Attrs
+}
+
+/** A span as read back, before it is shaped for the page. */
+interface Row {
+  trace: string
+  id: string
+  parent: string | null
+  name: string
+  kind: number
+  service: string
+  start: number
+  dur: number
+  error: number
+  message: string | null
+  queue: string | null
+  job: string | null
+  op: string | null
+  attrs?: string
+  events?: string | null
+}
+
+export class TraceStore {
+  private readonly db: DatabaseSync
+  private readonly rules: () => Rules
+  private readonly keepMs: number
+  private readonly maxBytes: number
+  private timer?: ReturnType<typeof setInterval>
+  private readonly insert: StatementSync
+  private readonly traceRow: StatementSync
+  private readonly upsertTrace: StatementSync
+  lastReceivedAt?: number
+
+  private constructor(db: DatabaseSync, rules: () => Rules, keepDays: number, maxBytes: number) {
+    this.db = db
+    this.rules = rules
+    this.keepMs = keepDays * DAY
+    this.maxBytes = maxBytes
+    this.insert = db.prepare(
+      `INSERT OR IGNORE INTO spans (trace, id, parent, name, kind, service, start, dur, error, message, queue, job, op, attrs, events)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    this.traceRow = db.prepare('SELECT spans, bullmq FROM traces WHERE id = ?')
+    this.upsertTrace = db.prepare(
+      `INSERT INTO traces (id, first_at, last_at, bullmq, spans) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (id) DO UPDATE SET last_at = max(last_at, excluded.last_at),
+         bullmq = max(bullmq, excluded.bullmq), spans = excluded.spans`
+    )
+  }
+
+  static async open(opts: {
+    dataDir: string
+    rules: () => Rules
+    keepDays: number
+    maxBytes: number
+  }): Promise<TraceStore> {
+    const { DatabaseSync } = await import('node:sqlite')
+    mkdirSync(opts.dataDir, { recursive: true, mode: 0o700 })
+    const db = new DatabaseSync(join(opts.dataDir, 'traces.db'))
+    db.exec(`
+      PRAGMA auto_vacuum = INCREMENTAL;
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = NORMAL;
+      PRAGMA cache_size = -2048;
+      CREATE TABLE IF NOT EXISTS traces (id TEXT PRIMARY KEY, first_at INTEGER NOT NULL, last_at INTEGER NOT NULL,
+        bullmq INTEGER NOT NULL, spans INTEGER NOT NULL) WITHOUT ROWID;
+      CREATE INDEX IF NOT EXISTS traces_last ON traces (last_at);
+      CREATE INDEX IF NOT EXISTS traces_pending ON traces (bullmq, first_at);
+      CREATE TABLE IF NOT EXISTS spans (trace TEXT NOT NULL, id TEXT NOT NULL, parent TEXT, name TEXT NOT NULL,
+        kind INTEGER NOT NULL, service TEXT NOT NULL, start INTEGER NOT NULL, dur INTEGER NOT NULL, error INTEGER NOT NULL,
+        message TEXT, queue TEXT, job TEXT, op TEXT, attrs TEXT NOT NULL, events TEXT);
+      CREATE UNIQUE INDEX IF NOT EXISTS spans_id ON spans (trace, id);
+      CREATE INDEX IF NOT EXISTS spans_job ON spans (queue, job, start) WHERE job IS NOT NULL;
+    `)
+    return new TraceStore(db, opts.rules, opts.keepDays, opts.maxBytes)
+  }
+
+  start() {
+    this.timer = setInterval(() => this.prune(), MINUTE)
+    this.timer.unref()
+    this.prune()
+  }
+
+  stop() {
+    clearInterval(this.timer)
+  }
+
+  /** Keeps what it can of one request's spans; returns how many it refused. */
+  ingest(spans: IncomingSpan[], now = Date.now()): { rejected: number } {
+    const rules = this.rules()
+    const traces = new Map<string, { spans: number; bullmq: number; at: number }>()
+    let rejected = 0
+    this.db.exec('BEGIN')
+    try {
+      for (const s of spans) {
+        const row = this.shape(s, rules, now)
+        if (!row) {
+          rejected++
+          continue
+        }
+        let t = traces.get(row.trace)
+        if (!t) {
+          const stored = this.traceRow.get(row.trace) as { spans: number; bullmq: number } | undefined
+          t = { spans: Number(stored?.spans ?? 0), bullmq: Number(stored?.bullmq ?? 0), at: now }
+          traces.set(row.trace, t)
+        }
+        if (t.spans >= TRACE_SPANS_MAX) {
+          rejected++
+          continue
+        }
+        const r = this.insert.run(
+          row.trace,
+          row.id,
+          row.parent,
+          row.name,
+          row.kind,
+          row.service,
+          row.start,
+          row.dur,
+          row.error,
+          row.message,
+          row.queue,
+          row.job,
+          row.op,
+          row.attrs!,
+          row.events ?? null
+        )
+        if (Number(r.changes)) t.spans++
+        if (row.queue) t.bullmq = 1
+      }
+      for (const [id, t] of traces) this.upsertTrace.run(id, now, now, t.bullmq, t.spans)
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+    if (spans.length > rejected) this.lastReceivedAt = now
+    if (this.used() > this.maxBytes) this.prune(now)
+    return { rejected }
+  }
+
+  /** One incoming span cut to size and redacted, or undefined when it can't be kept. */
+  private shape(s: IncomingSpan, rules: Rules, now: number): Row | undefined {
+    if (!/^[0-9a-f]{32}$/.test(s.traceId) || /^0+$/.test(s.traceId)) return undefined
+    if (!/^[0-9a-f]{16}$/.test(s.spanId) || /^0+$/.test(s.spanId)) return undefined
+    const start = Number(s.start / 1000n)
+    const end = Number(s.end / 1000n)
+    const startMs = start / 1000
+    if (!start || startMs < now - this.keepMs || startMs > now + FUTURE_MS) return undefined
+    const attrs = attributes(s.attributes, ATTRS_MAX, rules)
+    const text = (k: string) => {
+      const v = s.attributes.find(([key]) => key === k)?.[1]
+      return typeof v === 'string' || typeof v === 'number' ? String(v).slice(0, NAME_MAX) : null
+    }
+    // Exceptions first, so a span with many events keeps the one that says what went wrong.
+    const events = [...s.events]
+      .sort((a, b) => Number(b.name === 'exception') - Number(a.name === 'exception'))
+      .slice(0, EVENTS_MAX)
+      .map((e): StoredEvent => ({
+        at: Number(e.at / 1000n) / 1000,
+        name: redactText(e.name.slice(0, NAME_MAX), rules).text,
+        attributes: attributes(e.attributes, EVENT_ATTRS_MAX, rules),
+      }))
+    const exception = events.find((e) => e.name === 'exception')
+    // An HTTP call that failed on its status has no message; the status says what happened.
+    const status = Number(
+      s.attributes.find(([k]) => k === 'http.response.status_code' || k === 'http.status_code')?.[1]
+    )
+    const message =
+      s.message.slice(0, VALUE_MAX) ||
+      exception?.attributes.find(([k]) => k === 'exception.message')?.[1] ||
+      (status >= 400 ? `HTTP ${status}` : '')
+    return {
+      trace: s.traceId,
+      id: s.spanId,
+      parent: s.parentId && /^[0-9a-f]{16}$/.test(s.parentId) && !/^0+$/.test(s.parentId) ? s.parentId : null,
+      name: redactText(nameOf(s).slice(0, NAME_MAX) || '(unnamed)', rules).text,
+      kind: s.kind >= 0 && s.kind <= 5 ? s.kind : 0,
+      service: s.service.slice(0, NAME_MAX),
+      start,
+      dur: Math.max(0, end - start),
+      error: s.status === 2 || !!exception ? 1 : 0,
+      message: message ? redactText(message, rules).text : null,
+      queue: text('bullmq.queue.name'),
+      job: text('bullmq.job.id'),
+      op: text('bullmq.queue.operation'),
+      attrs: JSON.stringify(attrs),
+      events: events.length ? JSON.stringify(events) : null,
+    }
+  }
+
+  /** What the job page shows before the Trace tab opens. */
+  summary(queue: string, job: string, opts: JobWindow): TraceSummary {
+    const view = this.view(queue, job, opts, false)
+    if (!view) return { traceId: opts.traceId, spans: 0, services: 0 }
+    const culprit = view.culprit
+    return {
+      traceId: opts.traceId,
+      spans: view.shown.length,
+      services: new Set(view.shown.map((r) => r.service)).size,
+      culprit: culprit && {
+        id: culprit.id,
+        name: culprit.name,
+        service: culprit.service,
+        duration: culprit.dur / 1000,
+        error: !!culprit.error,
+        message: culprit.message ? redactText(culprit.message, this.rules()).text : undefined,
+      },
+    }
+  }
+
+  /** The job's spans for the Trace tab, with their attributes and events. */
+  jobTrace(queue: string, job: string, opts: JobWindow): JobTraceResponse {
+    const view = this.view(queue, job, opts, true)
+    if (!view) return { traceIds: opts.traceId ? [opts.traceId] : [], spans: [], hidden: 0, truncated: false }
+    const rules = this.rules()
+    const spans = view.shown.map((r): TraceSpan => ({
+      id: r.id,
+      parent: r.parent && view.depth.has(key(r.trace, r.parent)) ? r.parent : undefined,
+      depth: view.depth.get(key(r.trace, r.id)) ?? 0,
+      name: redactText(r.name, rules).text,
+      service: r.service,
+      kind: r.kind,
+      start: r.start / 1000,
+      duration: r.dur / 1000,
+      error: !!r.error,
+      message: r.message ? redactText(r.message, rules).text : undefined,
+      job: r.queue === queue && r.job === job && (r.op === 'add' || r.op === 'process') ? r.op : undefined,
+      attributes: reread(JSON.parse(r.attrs ?? '[]') as Attrs, rules),
+      events: ((r.events ? JSON.parse(r.events) : []) as StoredEvent[]).map((e) => ({
+        at: e.at,
+        name: redactText(e.name, rules).text,
+        attributes: reread(e.attributes, rules),
+      })),
+    }))
+    return { traceIds: view.traceIds, spans, hidden: view.total - spans.length, truncated: view.truncated }
+  }
+
+  /**
+   * The job's spans and the trace around them: the spans above the job's own (the request that
+   * added it), the job's own spans, and every span below them (the calls each attempt made). Other
+   * jobs added in the same request are left out.
+   */
+  private view(queue: string, job: string, opts: JobWindow, full: boolean) {
+    const ids = new Set<string>()
+    if (
+      opts.traceId &&
+      this.db
+        .prepare('SELECT 1 FROM spans WHERE trace = ? AND queue = ? AND job = ? LIMIT 1')
+        .get(opts.traceId, queue, job)
+    )
+      ids.add(opts.traceId)
+    // Workers that trace without the producer start a new trace per attempt; they are found by job id.
+    // Spans don't say which Redis they came from, so this runs only for a job without its own trace:
+    // otherwise a job with the same queue name and id on another connection would mix in.
+    if (!ids.size)
+      for (const r of this.db
+        .prepare('SELECT DISTINCT trace FROM spans WHERE queue = ? AND job = ? AND start BETWEEN ? AND ? LIMIT ?')
+        .all(queue, job, opts.from * 1000, opts.to * 1000, TRACES_PER_JOB) as Array<{ trace: string }>)
+        ids.add(r.trace)
+    if (!ids.size) return undefined
+    const columns = `trace, id, parent, name, kind, service, start, dur, error, message, queue, job, op${full ? ', attrs, events' : ''}`
+    const read = this.db.prepare(`SELECT ${columns} FROM spans WHERE trace = ? LIMIT ${TRACE_SPANS_MAX}`)
+    const rows: Row[] = []
+    let truncated = false
+    for (const id of [...ids].slice(0, TRACES_PER_JOB)) {
+      const part = read.all(id) as unknown as Row[]
+      if (part.length >= TRACE_SPANS_MAX) truncated = true
+      rows.push(...part.map((r) => ({ ...r, kind: Number(r.kind), start: Number(r.start), dur: Number(r.dur) })))
+    }
+    const byId = new Map(rows.map((r) => [key(r.trace, r.id), r]))
+    const children = new Map<string, Row[]>()
+    for (const r of rows) {
+      if (!r.parent || !byId.has(key(r.trace, r.parent))) continue
+      const k = key(r.trace, r.parent)
+      const list = children.get(k)
+      if (list) list.push(r)
+      else children.set(k, [r])
+    }
+    const mine = rows.filter((r) => r.queue === queue && r.job === job)
+    const shownKeys = new Set<string>()
+    for (const r of mine) {
+      for (let p: Row | undefined = r; p; p = p.parent ? byId.get(key(p.trace, p.parent)) : undefined) {
+        const k = key(p.trace, p.id)
+        if (shownKeys.has(k)) break
+        shownKeys.add(k)
+      }
+      const stack = [...(children.get(key(r.trace, r.id)) ?? [])]
+      while (stack.length && shownKeys.size < SHOWN_MAX * 2) {
+        const c = stack.pop()!
+        shownKeys.add(key(c.trace, c.id))
+        stack.push(...(children.get(key(c.trace, c.id)) ?? []))
+      }
+    }
+    // Tree order: roots by start, each followed by its children by start.
+    const depth = new Map<string, number>()
+    const shown: Row[] = []
+    const byStart = (a: Row, b: Row) => a.start - b.start
+    const roots = rows
+      .filter((r) => shownKeys.has(key(r.trace, r.id)))
+      .filter((r) => !r.parent || !shownKeys.has(key(r.trace, r.parent)))
+      .sort(byStart)
+    const visit = (r: Row, d: number) => {
+      if (shown.length >= SHOWN_MAX) return
+      const k = key(r.trace, r.id)
+      depth.set(k, d)
+      shown.push(r)
+      for (const c of (children.get(k) ?? []).filter((x) => shownKeys.has(key(x.trace, x.id))).sort(byStart))
+        visit(c, d + 1)
+    }
+    for (const r of roots) visit(r, 0)
+    return {
+      traceIds: [...ids],
+      shown,
+      depth,
+      total: rows.length,
+      truncated,
+      culprit: culpritOf(mine, children),
+    }
+  }
+
+  size(): { traces: number; spans: number; bytes: number; lastReceivedAt?: number } {
+    const t = this.db.prepare('SELECT count(*) AS n, coalesce(sum(spans), 0) AS s FROM traces').get() as {
+      n: number
+      s: number
+    }
+    return { traces: Number(t.n), spans: Number(t.s), bytes: this.used(), lastReceivedAt: this.lastReceivedAt }
+  }
+
+  /** Bytes in use: pages minus the free ones a delete left. */
+  private used(): number {
+    const pages = this.db.prepare('PRAGMA page_count').get() as { page_count: number }
+    const free = this.db.prepare('PRAGMA freelist_count').get() as { freelist_count: number }
+    const size = this.db.prepare('PRAGMA page_size').get() as { page_size: number }
+    return (Number(pages.page_count) - Number(free.freelist_count)) * Number(size.page_size)
+  }
+
+  /** Drops traces past their time, then the waiting and oldest ones while the file is over its size. */
+  prune(now = Date.now()) {
+    const take = (sql: string, ...args: number[]) =>
+      (this.db.prepare(sql).all(...args) as Array<{ id: string }>).map((r) => r.id)
+    let ids: string[]
+    while ((ids = take('SELECT id FROM traces WHERE last_at < ? LIMIT 500', now - this.keepMs)).length) this.remove(ids)
+    while ((ids = take('SELECT id FROM traces WHERE bullmq = 0 AND first_at < ? LIMIT 500', now - PENDING_MS)).length)
+      this.remove(ids)
+    while (this.used() > this.maxBytes * 0.9) {
+      ids = take('SELECT id FROM traces WHERE bullmq = 0 ORDER BY first_at LIMIT 200')
+      if (!ids.length) ids = take('SELECT id FROM traces ORDER BY last_at LIMIT 200')
+      if (!ids.length) break
+      this.remove(ids)
+    }
+    this.db.exec('PRAGMA incremental_vacuum')
+  }
+
+  private remove(ids: string[]) {
+    const spans = this.db.prepare('DELETE FROM spans WHERE trace = ?')
+    const traces = this.db.prepare('DELETE FROM traces WHERE id = ?')
+    this.db.exec('BEGIN')
+    try {
+      for (const id of ids) {
+        spans.run(id)
+        traces.run(id)
+      }
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+}
+
+/** Where to look for a job's spans: the trace in its options, and its lifetime in milliseconds. */
+export interface JobWindow {
+  traceId?: string
+  from: number
+  to: number
+}
+
+const key = (trace: string, id: string) => `${trace}:${id}`
+
+/**
+ * The call to point at in the latest attempt: the deepest one that failed, or else the slowest.
+ * BullMQ's own bookkeeping spans inside an attempt (moveToFailed, complete) don't count.
+ */
+function culpritOf(mine: Row[], children: Map<string, Row[]>): Row | undefined {
+  const attempt = mine.filter((r) => r.op === 'process').sort((a, b) => b.start - a.start)[0]
+  if (!attempt) return undefined
+  const below: Row[] = []
+  const stack = [...(children.get(key(attempt.trace, attempt.id)) ?? [])]
+  while (stack.length && below.length < SHOWN_MAX) {
+    const c = stack.pop()!
+    if (!c.op) below.push(c)
+    stack.push(...(children.get(key(c.trace, c.id)) ?? []))
+  }
+  const failedBelow = (r: Row): boolean =>
+    (children.get(key(r.trace, r.id)) ?? []).some((c) => (c.error && !c.op) || failedBelow(c))
+  const failed = below.filter((r) => r.error && !failedBelow(r))
+  const pick = failed.length ? failed : below
+  return pick.sort((a, b) => b.dur - a.dur)[0]
+}
+
+/**
+ * OpenTelemetry names an HTTP request by its method alone, "POST", when it knows no route; the
+ * path (and for an outgoing call, the host) says which one it was. The query string is left out.
+ */
+function nameOf(s: IncomingSpan): string {
+  if ((s.kind !== 2 && s.kind !== 3) || !/^[A-Z]{3,7}$/.test(s.name)) return s.name
+  const attr = (...keys: string[]) => s.attributes.find(([k]) => keys.includes(k))?.[1]
+  if (s.kind === 2) {
+    const path = attr('url.path', 'http.target')
+    return typeof path === 'string' && path.startsWith('/') ? `${s.name} ${path.split('?')[0]}` : s.name
+  }
+  const url = attr('url.full', 'http.url')
+  if (typeof url !== 'string') return s.name
+  try {
+    const u = new URL(url)
+    return `${s.name} ${u.host}${u.pathname === '/' ? '' : u.pathname}`
+  } catch {
+    return s.name
+  }
+}
+
+/** Attribute values as text, cut to size, with hidden ones replaced. */
+function attributes(input: Array<[string, AnyValue]>, max: number, rules: Rules): Attrs {
+  const out: Attrs = []
+  for (const [k, v] of input) {
+    if (out.length >= max) break
+    if (!k) continue
+    const name = k.slice(0, NAME_MAX)
+    let text = typeof v === 'string' ? v : v === null ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v)
+    const cap = name === 'exception.stacktrace' ? STACK_MAX : VALUE_MAX
+    const cut = text.length > cap
+    if (cut) text = `${text.slice(0, cap)}…`
+    out.push([name, redactAttribute(name, text, cut, rules)])
+  }
+  return out
+}
+
+/** Applies the redaction rules as they are now to values stored earlier. */
+function reread(attrs: Attrs, rules: Rules): Attrs {
+  return attrs.map(([k, v]) => [k, v === REDACTED ? v : redactAttribute(k, v, v.endsWith('…'), rules)])
+}
+
+/**
+ * Attribute names are dotted (http.request.header.authorization, db.user.password), so a name is
+ * hidden when the whole of it or its last part is a hidden name. JSON values, such as the return
+ * value BullMQ records as bullmq.job.result, are walked like job data; other text has the value
+ * after every hidden name replaced.
+ */
+export function redactAttribute(name: string, value: string, cut: boolean, rules: Rules): string {
+  if (rules.textKeys.has(norm(name)) || rules.textKeys.has(norm(name.split('.').at(-1)!))) return REDACTED
+  if (/^\s*[[{]/.test(value)) {
+    const paths = name === 'bullmq.job.result' ? rules.returnvalue : []
+    return redactField({ value, bytes: Buffer.byteLength(value), truncated: cut }, rules, paths).field.value
+  }
+  return redactText(value, rules).text
+}
+
+/** The trace id in a job's options: BullMQ keeps the W3C context it was added in as `tm`. */
+export function traceIdOf(opts: string): string | undefined {
+  try {
+    const tm = (JSON.parse(opts) as { tm?: unknown }).tm
+    if (typeof tm !== 'string') return undefined
+    const parent = (JSON.parse(tm) as { traceparent?: unknown }).traceparent
+    const id =
+      typeof parent === 'string' ? /^[0-9a-f]{2}-([0-9a-f]{32})-[0-9a-f]{16}-[0-9a-f]{2}$/.exec(parent)?.[1] : undefined
+    return id && !/^0+$/.test(id) ? id : undefined
+  } catch {
+    return undefined
+  }
+}

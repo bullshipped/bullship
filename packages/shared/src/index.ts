@@ -365,6 +365,52 @@ export interface JobDetail {
   redacted?: boolean
   /** How many finished jobs the job's removeOnComplete/removeOnFail keep: "1,000", "all", "none". */
   kept?: { completed: string; failed: string }
+  /** The job's trace, only when this server receives spans (BULLSHIP_TRACES_TOKEN). */
+  trace?: TraceSummary
+}
+
+/** What the job page shows of a job's trace before its Trace tab is opened. */
+export interface TraceSummary {
+  /** The trace the job was added in, from the context BullMQ saved in its options. */
+  traceId?: string
+  /** Spans the Trace tab shows: the job's own, the ones above them and the calls made inside them. */
+  spans: number
+  services: number
+  /** The call that failed in the latest attempt, or else its slowest call. */
+  culprit?: { id: string; name: string; service: string; duration: number; error: boolean; message?: string }
+}
+
+/** One span as the Trace tab shows it. Times are milliseconds since the epoch, with fractions. */
+export interface TraceSpan {
+  id: string
+  /** Missing for a root, or when the parent span never arrived. */
+  parent?: string
+  /** Depth in the tree as shown, 0 for roots. */
+  depth: number
+  name: string
+  service: string
+  /** OpenTelemetry's span kind: 0 unspecified, 1 internal, 2 server, 3 client, 4 producer, 5 consumer. */
+  kind: number
+  start: number
+  duration: number
+  error: boolean
+  /** The status message, or the recorded exception's message. */
+  message?: string
+  /** This job's own spans: the one that added it, and one per attempt. */
+  job?: 'add' | 'process'
+  /** Attribute values as text; hidden ones are REDACTED. */
+  attributes: Array<[string, string]>
+  events: Array<{ at: number; name: string; attributes: Array<[string, string]> }>
+}
+
+export interface JobTraceResponse {
+  traceIds: string[]
+  /** In tree order: each span follows its parent, siblings by start time. */
+  spans: TraceSpan[]
+  /** Spans of the same traces that belong to other jobs, left out. */
+  hidden: number
+  /** A trace reached the span limit, so later spans were dropped. */
+  truncated: boolean
 }
 
 export interface JobLogsResponse {
@@ -459,6 +505,8 @@ export interface HealthResponse {
   caches?: Record<string, number>
   /** Metrics history on disk, and each connection's last sampling round. */
   history?: { rows: number; bytes: number; rounds: Record<string, { ms: number; queues: number; at: number }> }
+  /** Traces on disk, when this server receives spans. */
+  traces?: { traces: number; spans: number; bytes: number; lastReceivedAt?: number }
 }
 
 /**

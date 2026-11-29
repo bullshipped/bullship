@@ -75,6 +75,9 @@ See [What Bullship needs from Redis](/docs/redis/) for the commands it uses and 
   Keep the key outside the data directory.
 - Every change people make is in **Settings › Activity** for 90 days, with the person's name,
   account id and email. Admins can't act as someone else.
+- With [traces](/docs/traces/) on, spans are in `traces.db`, redacted before
+  they are written; only senders with `BULLSHIP_TRACES_TOKEN` can add them, and requests, traces
+  and the file are capped.
 - Bullship sends no telemetry.
 
 ## Reporting a vulnerability

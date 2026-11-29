@@ -14,6 +14,7 @@ Your queues and jobs stay in Redis. Everything Bullship keeps for itself is in o
 | `alerts.db`        | Alert rules, destinations and alert history                        |
 | `audit.db`         | The activity log, 90 days                                          |
 | `history.db`       | [Metrics history](/docs/metrics-history/)                          |
+| `traces.db`        | [Traces](/docs/traces/), when they are turned on                   |
 | `connections.json` | Connections added in the app, once there are any                   |
 | `redaction.json`   | The [redaction](/docs/redaction/) list, once an admin has saved it |
 | `auth-secret`      | The session signing secret, unless `BULLSHIP_AUTH_SECRET` is set   |
@@ -32,7 +33,8 @@ connection: `bullship:errors:<prefix>:<queue>` for resolved and muted error type
 ## Back up
 
 Copy the `.db` files with SQLite's `.backup` command while Bullship runs, or stop Bullship and copy
-the whole directory.
+the whole directory. `traces.db` can be left out: it only holds recent traces, which apps send
+again as new jobs run.
 
 <Tabs>
 <TabItem label="Docker volume">

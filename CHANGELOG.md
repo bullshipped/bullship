@@ -5,6 +5,18 @@ Bullship's releases, newest first. Upgrading is described in the docs under
 
 ## Unreleased
 
+### Traces
+- The job page has a **Trace** tab: the request that added the job, each attempt, and every call
+  the worker made, on one time axis, from the OpenTelemetry spans BullMQ already emits with
+  `bullmq-otel`. A failed job's **Error** tab names the call that failed, such as a database query
+  that timed out, and `get_job` over MCP returns it as `traceCall`.
+- Bullship receives spans over OTLP/HTTP (protobuf or JSON, optionally gzipped) at
+  `/otlp/v1/traces` once `BULLSHIP_TRACES_TOKEN` is set, and keeps only traces that include a
+  BullMQ span, in `traces.db` in the data directory: 7 days and 256 MB by default
+  (`BULLSHIP_TRACES_DAYS`, `BULLSHIP_TRACES_MAX_MB`). Nothing is written to Redis.
+- Redaction applies to span names, attributes, events and messages before they are stored, and
+  again when they are read. Requests, spans per trace and attribute sizes are capped.
+
 ### MCP
 - `list_jobs` finds jobs by text in their data, such as an email address or order id, without
   searching redacted fields. Agents found one job in 8 calls instead of about 90.

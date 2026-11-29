@@ -265,7 +265,7 @@ const TOOLS: Tool[] = [
     name: 'get_job',
     title: 'Get a job',
     description:
-      "One job: its state, times, each attempt's error and stack trace, its data and options, and the return value. Long fields are cut at 4,000 characters.",
+      "One job: its state, times, each attempt's error and stack trace, its data and options, and the return value. When Bullship receives traces, traceCall names the call in the latest attempt that failed, or else took longest, such as a database query that timed out. Long fields are cut at 4,000 characters.",
     role: 'viewer',
     properties: JOB,
     required: ['queue', 'id'],
@@ -297,6 +297,16 @@ const TOOLS: Tool[] = [
         opts: text(j.opts),
         returnvalue: text(j.returnvalue),
         logLines: j.logCount,
+        // With traces on: the call in the latest attempt that failed, or else took longest.
+        ...(j.trace?.culprit && {
+          traceCall: {
+            name: j.trace.culprit.name,
+            service: j.trace.culprit.service,
+            durationMs: Math.round(j.trace.culprit.duration),
+            failed: j.trace.culprit.error,
+            message: j.trace.culprit.message,
+          },
+        }),
       }
     },
   },

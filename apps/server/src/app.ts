@@ -17,6 +17,7 @@ import type {
   ConnectionsResponse,
   ErrorStateEntry,
   HealthResponse,
+  JobDetail,
   JobState,
   JobTab,
   NewConnection,
@@ -39,6 +40,7 @@ import {
 } from '@bullship/shared'
 import type { AlertService } from './alerts.ts'
 import type { HistoryService } from './history.ts'
+import { traceIdOf, type TraceStore } from './traces.ts'
 import { describeWrite, type AuditLog } from './audit.ts'
 import { testConnection, type ConnectionMonitor } from './connection-health.ts'
 import { me, requireRole, type Auth, type AuthEnv, type User } from './auth.ts'
@@ -79,6 +81,8 @@ export function createApi(
     metricsToken?: string
     /** Metrics history; without it the history routes answer 404. */
     history?: HistoryService
+    /** Traces received over OTLP; without it jobs have no trace and the trace route answers 404. */
+    traces?: TraceStore
   } = { dataDir: '' }
 ) {
   const api = new Hono<AuthEnv>()
@@ -160,6 +164,7 @@ export function createApi(
       ...(general.history && {
         history: { ...general.history.size(), rounds: Object.fromEntries(general.history.lastRound) },
       }),
+      ...(general.traces && { traces: general.traces.size() }),
     }
     return c.json(body)
   })
@@ -376,9 +381,23 @@ export function createApi(
     )
   )
 
-  q.get('/:queue/jobs/:id', async (c) =>
-    c.json(await service.jobDetail(c.req.param('conn')!, c.req.param('queue'), c.req.param('id')))
-  )
+  // A job's trace window: the trace it was added in, else its spans from when it was added until it finished.
+  const traceWindow = (job: JobDetail) => ({
+    traceId: job.opts.truncated ? undefined : traceIdOf(job.opts.value),
+    from: job.timestamp - 5 * 60_000,
+    to: (job.finishedOn ?? Date.now()) + 5 * 60_000,
+  })
+  q.get('/:queue/jobs/:id', async (c) => {
+    const job = await service.jobDetail(c.req.param('conn')!, c.req.param('queue'), c.req.param('id'))
+    if (general.traces) job.trace = general.traces.summary(c.req.param('queue'), job.id, traceWindow(job))
+    return c.json(job)
+  })
+
+  q.get('/:queue/jobs/:id/trace', async (c) => {
+    if (!general.traces) throw new NotFoundError('Traces are off: set BULLSHIP_TRACES_TOKEN to receive them')
+    const job = await service.jobDetail(c.req.param('conn')!, c.req.param('queue'), c.req.param('id'))
+    return c.json(general.traces.jobTrace(c.req.param('queue'), job.id, traceWindow(job)))
+  })
 
   q.get('/:queue/jobs/:id/logs', async (c) =>
     c.json(

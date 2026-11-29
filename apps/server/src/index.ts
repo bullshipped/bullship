@@ -18,6 +18,8 @@ import { ConnectionStore } from './connections.ts'
 import { QueueService } from './queues.ts'
 import { RedactionStore } from './redaction.ts'
 import { RedisPool } from './redis-pool.ts'
+import { otlpRoute } from './otlp.ts'
+import { TraceStore } from './traces.ts'
 
 // Everything Bullship writes (sessions, password hashes, webhook URLs, the activity log) is for
 // its own user only, SQLite's -wal and -shm files included.
@@ -76,6 +78,17 @@ const history = config.historyDays
     )
   : undefined
 history?.start(() => store.list().map((c) => c.id))
+const traces = config.tracesToken
+  ? await startup(`opening ${join(config.dataDir, 'traces.db')}`, () =>
+      TraceStore.open({
+        dataDir: config.dataDir,
+        rules: () => redaction.rules(),
+        keepDays: config.tracesDays,
+        maxBytes: config.tracesMaxMb * 1024 * 1024,
+      })
+    )
+  : undefined
+traces?.start()
 const monitor = new ConnectionMonitor(pool, service)
 monitor.start(() => store.list().map((c) => c.id))
 
@@ -134,8 +147,11 @@ app.route(
     trustedProxies: config.trustedProxies,
     metricsToken: config.metricsToken,
     history,
+    traces,
   })
 )
+// Spans from apps' OpenTelemetry exporters, outside /api: exporters add /v1/traces to the base URL.
+if (traces) app.route('/otlp', otlpRoute(traces, config.tracesToken!))
 
 // The app's page answers every other path, so without these, clients probing for OAuth metadata
 // (/.well-known/oauth-protected-resource) or llms.txt would get HTML with a 200 and misread it.
@@ -170,6 +186,8 @@ const server = serve({ fetch: app.fetch, port: config.port, hostname: config.hos
         ? `  BULLSHIP_API_TOKEN is ${config.apiToken.role === 'viewer' ? 'a viewer' : 'an operator'} token for the API and MCP`
         : '  BULLSHIP_API_TOKEN is not needed with sign-in off, and is ignored'
     )
+  if (traces)
+    console.log(`  receiving traces at /otlp/v1/traces, kept ${config.tracesDays} days, up to ${config.tracesMaxMb} MB`)
   if (mail && !auth.reset && auth.enabled)
     console.log('  password reset by email is off: set BULLSHIP_URL so reset links point at this server')
 })
@@ -179,6 +197,7 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
     server.close()
     alerts.stop()
     history?.stop()
+    traces?.stop()
     monitor.stop()
     void pool.close().finally(() => process.exit(0))
   })

@@ -259,4 +259,7 @@ setInterval(() => {
   flows.add(tree).catch((e: Error) => console.error(e.message))
 }, 15_000)
 
+// With BULLSHIP_TRACES_TOKEN set, one more queue sends traces to Bullship (see traced.ts).
+if (process.env.BULLSHIP_TRACES_TOKEN) (await import('./traced.ts')).traced(conn, process.env.BULLSHIP_TRACES_TOKEN)
+
 console.log('workload running')

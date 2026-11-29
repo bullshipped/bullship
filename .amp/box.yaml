@@ -16,6 +16,8 @@ services:
       sh -c 'mkdir -p "$AMP_DEPLOYMENT_DATA_DIRECTORY/redis" && exec .box/valkey/valkey-server
       --bind 127.0.0.1 --port 6390 --dir "$AMP_DEPLOYMENT_DATA_DIRECTORY/redis"
       --save "300 1" --appendonly no --maxmemory 256mb --maxmemory-policy noeviction'
+  # With the deployment secret BULLSHIP_TRACES_TOKEN set, which web gets too, the workload also
+  # sends traces of invoices.send to web's port (bench/traced.ts), so job pages show the Trace tab.
   workload:
     cwd: .box/bench
     command: node workload.ts

@@ -59,6 +59,15 @@ export interface Config {
   historyDays: number
   /** BULLSHIP_HISTORY_INTERVAL: seconds between history readings, 15 to 60 (default 15). */
   historyIntervalSec: number
+  /**
+   * BULLSHIP_TRACES_TOKEN: the bearer token apps send spans to /otlp/v1/traces with. Without it
+   * Bullship doesn't receive traces at all.
+   */
+  tracesToken?: string
+  /** BULLSHIP_TRACES_DAYS: how long traces are kept, 1 to 30 days (default 7). */
+  tracesDays: number
+  /** BULLSHIP_TRACES_MAX_MB: how large traces.db may grow, 16 to 10,240 MB (default 256). */
+  tracesMaxMb: number
 }
 
 const URL_VAR = /^BULLSHIP_REDIS_URL_([A-Z0-9_]+)$/
@@ -120,7 +129,26 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     apiToken: apiToken(env.BULLSHIP_API_TOKEN, env.BULLSHIP_API_TOKEN_ROLE),
     historyDays: historyDays(env.BULLSHIP_HISTORY_DAYS),
     historyIntervalSec: historyInterval(env.BULLSHIP_HISTORY_INTERVAL),
+    tracesToken: tracesToken(env.BULLSHIP_TRACES_TOKEN),
+    tracesDays: whole(env.BULLSHIP_TRACES_DAYS, 'BULLSHIP_TRACES_DAYS', 7, 1, 30, ''),
+    tracesMaxMb: whole(env.BULLSHIP_TRACES_MAX_MB, 'BULLSHIP_TRACES_MAX_MB', 256, 16, 10240, ' (megabytes)'),
   }
+}
+
+function tracesToken(token: string | undefined): string | undefined {
+  if (!token) return undefined
+  // Apps hold it in their exporter's headers; long enough that it can't be guessed.
+  if (!/^[A-Za-z0-9_-]{32,128}$/.test(token))
+    throw new Error('BULLSHIP_TRACES_TOKEN must be 32 to 128 letters, digits, - or _, such as $(openssl rand -hex 24)')
+  return token
+}
+
+function whole(value: string | undefined, name: string, fallback: number, min: number, max: number, unit: string) {
+  if (value === undefined || value === '') return fallback
+  const n = Number(value)
+  if (!Number.isInteger(n) || n < min || n > max)
+    throw new Error(`${name} must be a whole number from ${min} to ${max}${unit}`)
+  return n
 }
 
 const csv = (value: string | undefined) =>

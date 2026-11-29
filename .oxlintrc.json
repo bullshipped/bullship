@@ -3,7 +3,7 @@
   "ignorePatterns": ["**/dist/**"],
   "overrides": [
     {
-      "files": ["**/test/**"],
+      "files": ["**/test/**", "**/e2e/**"],
       "rules": { "typescript/no-floating-promises": "off" }
     }
   ]

@@ -8,3 +8,8 @@ dist/
 apps/landing/public/docs/
 # Copied from the root README when the package is packed
 apps/server/README.md
+# Browser tests (pnpm e2e)
+apps/server/e2e/.auth/
+apps/server/e2e-screens/
+apps/server/test-results/
+apps/server/playwright-report/

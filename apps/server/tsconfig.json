@@ -1,1 +1,1 @@
-{ "extends": "../../tsconfig.base.json", "compilerOptions": { "types": ["node"], "resolveJsonModule": true }, "include": ["src", "test", "*.ts"] }
+{ "extends": "../../tsconfig.base.json", "compilerOptions": { "types": ["node"], "resolveJsonModule": true }, "include": ["src", "test", "e2e", "*.ts"] }

@@ -58,6 +58,42 @@ jobs:
         if: failure()
         run: cat "$RUNNER_TEMP/bullship.log" || true
 
+  # The main flows in Chromium at desktop and phone widths, and in visitor mode (`pnpm e2e`,
+  # apps/server/playwright.config.ts). Screenshots of every screen they pass are kept as an artifact.
+  browser:
+    name: Browser tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      redis:
+        image: redis:8-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 2s --health-retries 15
+    env:
+      REDIS_URL: redis://localhost:6379
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm --filter bullship exec playwright install --with-deps chromium
+      - run: pnpm e2e
+      - name: Screenshots and report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: browser-tests
+          path: |
+            apps/server/e2e-screens/
+            apps/server/playwright-report/
+            apps/server/test-results/
+          if-no-files-found: ignore
+
   docker:
     name: Docker image and Compose
     runs-on: ubuntu-24.04

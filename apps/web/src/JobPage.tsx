@@ -9,7 +9,7 @@ import type { JobAttempt, JobDetail, JobLogsResponse, TextField } from '@bullshi
 import { JOB_TABS } from '@bullship/shared'
 import { api, formatBytes, formatCount, post, usePolled } from './api.ts'
 import { useDenied } from './auth.tsx'
-import { Frame, KV, NotFound, Pager, Skeleton, useConfirm } from './components.tsx'
+import { Elapsed, Frame, KV, NotFound, Pager, Skeleton, useConfirm } from './components.tsx'
 import { ChangeJobDialog, UNSTARTED } from './JobDialogs.tsx'
 import { spanDur, TraceTab } from './TraceTab.tsx'
 import { go, homeHref, isTyping, jobHref, queueHref, settingsHref, withParams } from './router.ts'
@@ -244,11 +244,16 @@ function Timeline({ job, now }: { job: JobDetail; now: number }) {
         </div>
         <Gap
           label={
-            started && end
-              ? `took ${dur(end - started)}${n > 1 ? ` · ${n} attempts` : ''}`
-              : started && running
-                ? `running ${dur(now - started)}${n > 1 ? ` · ${n} attempts` : ''}`
-                : ''
+            started && end ? (
+              `took ${dur(end - started)}${n > 1 ? ` · ${n} attempts` : ''}`
+            ) : started && running ? (
+              <>
+                running <Elapsed since={started} />
+                {n > 1 ? ` · ${n} attempts` : ''}
+              </>
+            ) : (
+              ''
+            )
           }
         />
         <div className="ji-cell end">
@@ -267,7 +272,13 @@ function Timeline({ job, now }: { job: JobDetail; now: number }) {
             <>
               <b className="ji-time not-yet">Not yet</b>
               <span className="ji-sub">
-                {running && job.processedOn ? `running for ${dur(now - job.processedOn)}` : ' '}
+                {running && job.processedOn ? (
+                  <>
+                    running for <Elapsed since={job.processedOn} />
+                  </>
+                ) : (
+                  ' '
+                )}
               </span>
             </>
           )}
@@ -278,7 +289,7 @@ function Timeline({ job, now }: { job: JobDetail; now: number }) {
   )
 }
 
-function Gap({ label }: { label: string }) {
+function Gap({ label }: { label: ReactNode }) {
   return (
     <div className="ji-gap">
       <span>{label}</span>

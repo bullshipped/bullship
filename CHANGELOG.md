@@ -3,6 +3,15 @@
 Bullship's releases, newest first. Upgrading is described in the docs under
 [Upgrading](https://bullship.app/docs/upgrading/).
 
+## Unreleased
+
+### Jobs
+- An active job's running time counts up once a second, as a stopwatch (`running 0:42`,
+  `running 12:06`, `running 1:02:09`), in the jobs list, on the job page and on the Workers tab.
+  The jobs list used to work it out only when a poll redrew the table, so it jumped by about 3 s
+  at uneven moments, and its text changed width as it went from `946 ms` to `5.47 s` to `5.4 s`.
+  Past a minute it moved in 6 s steps (`1.1 min`), and the Workers tab showed `1 min` for a minute.
+
 ## 0.2.1 (2026-11-29)
 
 ### Redis

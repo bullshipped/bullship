@@ -1,10 +1,10 @@
 // The queue page's Workers tab: who is connected (BullMQ's getWorkers, Redis CLIENT LIST) and what
 // each one ran (every job's processedBy, which BullMQ writes only for workers with a name option).
 // Concurrency isn't stored in Redis, so the tab shows jobs in progress instead of slots.
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import type { WorkerTabResponse, WorkerTabRow } from '@bullship/shared'
 import { formatCount, usePolled } from './api.ts'
-import { PageSkeleton } from './components.tsx'
+import { Elapsed, PageSkeleton } from './components.tsx'
 import { hhmm } from './jobFilters.ts'
 import { jobHref } from './router.ts'
 import { wall } from './prefs.ts'
@@ -18,10 +18,6 @@ function dur(s: number) {
   if (s < 86400) return `${Math.floor(s / 3600)} h`
   return `${Math.floor(s / 86400)} d`
 }
-/** Elapsed time on a job chip: "2.1 s" under a minute. */
-function elapsed(ms: number) {
-  return ms < 60_000 ? `${(Math.max(0, ms) / 1000).toFixed(1)} s` : dur(ms / 1000)
-}
 /** The worker's host from its Redis client address; loopback (::1, 127.x) means the same machine as Redis. */
 const host = (addr: string) => {
   const h = addr.replace(/:\d+$/, '').replace(/^\[|\]$/g, '')
@@ -33,18 +29,8 @@ const pct = (w: WorkerTabRow) => (runs(w) ? ((w.failed ?? 0) / runs(w)) * 100 : 
 const MIN_RUNS = 10
 const SHOWN_CHIPS = 2
 
-function useNow(ms: number) {
-  const [now, setNow] = useState(Date.now())
-  useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), ms)
-    return () => clearInterval(t)
-  }, [ms])
-  return now
-}
-
 export function WorkersTab({ conn, queue, base }: { conn: string; queue: string; base: string }) {
   const { data, error } = usePolled<WorkerTabResponse>(`${base}/workers`, 3_000)
-  const now = useNow(1_000)
   const [open, setOpen] = useState<Set<string>>(new Set())
   const [tip, setTip] = useState<{ x: number; y: number; block: Block } | null>(null)
 
@@ -179,7 +165,9 @@ export function WorkersTab({ conn, queue, base }: { conn: string; queue: string;
                           <span className="wk-pulse" aria-hidden="true" />
                           <span className="mono">#{j.id}</span>
                           <span className="muted">{j.name}</span>
-                          <span className="faint">{elapsed(now - j.startedAt)}</span>
+                          <span className="faint">
+                            <Elapsed since={j.startedAt} />
+                          </span>
                         </a>
                       ))}
                       {more > 0 && (

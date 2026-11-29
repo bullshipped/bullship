@@ -10,6 +10,28 @@ export function Dot({ tone }: { tone?: HealthTone | 'info' | 'idle' }) {
   return <span className="dot" data-tone={tone ?? 'idle'} aria-hidden="true" />
 }
 
+/** A stopwatch in whole seconds: 0:07, 4:09, 1:02:09. Tabular digits keep its width between rollovers. */
+export function formatElapsed(ms: number) {
+  const s = Math.floor(Math.max(0, ms) / 1000)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const h = Math.floor(s / 3600)
+  return h ? `${h}:${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}` : `${Math.floor(s / 60)}:${pad(s % 60)}`
+}
+
+/**
+ * Time since `since` (a job's start), counting up once a second. It re-renders itself at each
+ * whole second since `since`, so polls that re-render the page in between change nothing.
+ */
+export function Elapsed({ since }: { since: number }) {
+  const [, tick] = useState(0)
+  const ms = Math.max(0, Date.now() - since)
+  useEffect(() => {
+    const t = setTimeout(() => tick((n) => n + 1), 1000 - (ms % 1000))
+    return () => clearTimeout(t)
+  })
+  return <span className="elapsed">{formatElapsed(ms)}</span>
+}
+
 type Series = { completed: number[]; failed: number[] }
 
 /**

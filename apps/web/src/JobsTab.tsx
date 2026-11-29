@@ -21,7 +21,7 @@ import type {
 } from '@bullship/shared'
 import { JOB_SORTS, JOB_TABS } from '@bullship/shared'
 import { api, ApiError, apiStream, formatCount, formatTime, idParts } from './api.ts'
-import { Dot, NewRowsPill, Skeleton, SortHeader, useAutoUpdate } from './components.tsx'
+import { Dot, Elapsed, NewRowsPill, Skeleton, SortHeader, useAutoUpdate } from './components.tsx'
 import { FilterChips, FilterPopover } from './JobFilters.tsx'
 import { activeFields, filterBody, filterQuery, formatMs, hhmm, readFilters, type FilterField } from './jobFilters.ts'
 import { go, homeHref, isTyping, jobHref } from './router.ts'
@@ -662,7 +662,8 @@ export function JobsTab(props: {
           <col style={{ width: 76 }} />
           {showStarted && <col style={{ width: 76 }} />}
           <col style={{ width: 84 }} />
-          <col style={{ width: 112 }} />
+          {/* Room for "running 1:02:09". */}
+          <col style={{ width: 116 }} />
           <col style={{ width: 88 }} />
           <col style={{ width: 76 }} />
           {showError && <col />}
@@ -910,7 +911,9 @@ function JobRow(props: {
         {ran !== undefined ? (
           formatMs(ran)
         ) : j.state === 'active' && j.processedOn ? (
-          <span className="caption">running {formatMs(Date.now() - j.processedOn)}</span>
+          <span className="caption">
+            running <Elapsed since={j.processedOn} />
+          </span>
         ) : (
           ''
         )}

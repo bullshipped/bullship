@@ -460,13 +460,9 @@
         gap: 16px;
         margin-top: 48px;
       }
-      .bench.four {
-        grid-template-columns: repeat(4, 1fr);
+      .bench.two {
+        grid-template-columns: repeat(2, 1fr);
         margin-top: 16px;
-      }
-      .bench.four .row {
-        grid-template-columns: 72px 1fr 74px;
-        gap: 10px;
       }
       .metric {
         border: 1px solid var(--border);
@@ -959,7 +955,7 @@
           display: none;
         }
         .bench,
-        .bench.four,
+        .bench.two,
         .steps,
         .more {
           grid-template-columns: 1fr;
@@ -1215,46 +1211,27 @@
             <p class="x"><b>Payloads stay in Redis</b> until you open a job</p>
           </div>
           <div class="metric">
-            <h3>Memory, 5 people searching at once</h3>
+            <h3>Memory after load, idle</h3>
             <div class="row us">
               <span class="who">Bullship</span>
-              <div class="track"><div class="fill" data-w="103"></div></div>
-              <span class="val">103 MB</span>
+              <div class="track"><div class="fill" data-w="104"></div></div>
+              <span class="val">104 MB</span>
             </div>
-            <div class="row na">
+            <div class="row">
               <span class="who">Bull Board</span>
-              <div class="track"></div>
-              <span class="val">no search</span>
+              <div class="track"><div class="fill" data-w="172"></div></div>
+              <span class="val">172 MB</span>
             </div>
             <div class="row">
               <span class="who">Durabull</span>
-              <div class="track"><div class="fill" data-w="1815"></div></div>
-              <span class="val">1,815 MB</span>
+              <div class="track"><div class="fill" data-w="417"></div></div>
+              <span class="val">417 MB</span>
             </div>
-            <p class="x"><b>18×</b> less across 20,000 jobs</p>
+            <p class="x">5 s after the last request</p>
           </div>
         </div>
 
-        <div class="bench four">
-          <div class="metric">
-            <h3>Search 20,000 jobs by name</h3>
-            <div class="row us">
-              <span class="who">Bullship</span>
-              <div class="track"><div class="fill" data-w="26"></div></div>
-              <span class="val">26 ms</span>
-            </div>
-            <div class="row na">
-              <span class="who">Bull Board</span>
-              <div class="track"></div>
-              <span class="val">no search</span>
-            </div>
-            <div class="row">
-              <span class="who">Durabull</span>
-              <div class="track"><div class="fill" data-w="780"></div></div>
-              <span class="val">780 ms</span>
-            </div>
-            <p class="x"><b>30×</b> faster, inside Redis</p>
-          </div>
+        <div class="bench two">
           <div class="metric">
             <h3>Open a page of failed jobs</h3>
             <div class="row us">
@@ -1292,25 +1269,6 @@
               <span class="val">1,996 ms</span>
             </div>
             <p class="x">From launch, as a first page load sees it</p>
-          </div>
-          <div class="metric">
-            <h3>Memory after load, idle</h3>
-            <div class="row us">
-              <span class="who">Bullship</span>
-              <div class="track"><div class="fill" data-w="104"></div></div>
-              <span class="val">104 MB</span>
-            </div>
-            <div class="row">
-              <span class="who">Bull Board</span>
-              <div class="track"><div class="fill" data-w="172"></div></div>
-              <span class="val">172 MB</span>
-            </div>
-            <div class="row">
-              <span class="who">Durabull</span>
-              <div class="track"><div class="fill" data-w="417"></div></div>
-              <span class="val">417 MB</span>
-            </div>
-            <p class="x">5 s after the last request</p>
           </div>
         </div>
 

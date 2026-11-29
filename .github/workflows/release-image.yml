@@ -214,13 +214,12 @@ jobs:
       - run: npm install -g @sourcegraph/amp@0.0.1795896033-g3a2de8
 
       # A public demo must not offer sign-in: the first person to open it could create the admin.
+      # Service accounts can't call `amp boxes deployments`, so this reads the saved target here and
+      # the deployed one from the deploy's own output below.
       - name: Check a public demo runs with BULLSHIP_AUTH viewer
-        env:
-          AMP_API_KEY: ${{ secrets.AMP_API_KEY }}
         run: |
-          live=$(amp boxes deployments "$BOX" | jq -r --arg app "$APP" '.[] | select(.name == $app) | .private')
           saved=$(jq -r '.targets.default.private' .amp/box-deploy.json)
-          if { [ "$live" = false ] || [ "$saved" != true ]; } && ! grep -Eq '^ +BULLSHIP_AUTH: viewer' .amp/box.yaml; then
+          if [ "$saved" != true ] && ! grep -Eq '^ +BULLSHIP_AUTH: viewer' .amp/box.yaml; then
             echo "::error::The demo is public, but .amp/box.yaml doesn't set BULLSHIP_AUTH: viewer"
             exit 1
           fi
@@ -228,7 +227,8 @@ jobs:
       # --branch takes the tag: without it, the CLI builds the branch tip (main), not this checkout.
       # Privacy and domain come from the saved target in .amp/box-deploy.json, so no flags for them.
       # It fails when the new release doesn't start; the Box then rolls back to the previous one.
-      - run: amp boxes deploy --branch "$GITHUB_REF_NAME"
+      # It ends by printing the deployment as a JSON object, which the next step checks.
+      - run: set -o pipefail; amp boxes deploy --branch "$GITHUB_REF_NAME" | tee "$RUNNER_TEMP/deploy.out"
         env:
           AMP_API_KEY: ${{ secrets.AMP_API_KEY }}
 
@@ -236,7 +236,11 @@ jobs:
         env:
           AMP_API_KEY: ${{ secrets.AMP_API_KEY }}
         run: |
-          app=$(amp boxes deployments "$BOX" | jq -c --arg app "$APP" '.[] | select(.name == $app)')
+          app=$(sed -n '/^{$/,/^}$/p' "$RUNNER_TEMP/deploy.out" | jq -sc --arg app "$APP" 'map(select(.name == $app)) | last')
+          if [ "$(jq -r .private <<<"$app")" = false ] && ! grep -Eq '^ +BULLSHIP_AUTH: viewer' .amp/box.yaml; then
+            echo "::error::The demo is public, but .amp/box.yaml doesn't set BULLSHIP_AUTH: viewer"
+            exit 1
+          fi
           sha=$(jq -r .deployedCommitSHA <<<"$app")
           if [ "$(jq -r .status <<<"$app")" != ready ] || [ "$sha" != "$(git rev-parse HEAD)" ]; then
             echo "::error::The Box runs $sha, not $GITHUB_REF_NAME ($(git rev-parse HEAD)): the release didn't start and the Box rolled back"

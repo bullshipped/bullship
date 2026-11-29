@@ -5,6 +5,10 @@ Bullship's releases, newest first. Upgrading is described in the docs under
 
 ## Unreleased
 
+### Upgrading
+- The Docker image tag `:0.1` stays on 0.1.2. Change it to `:0.2`, in `docker run` or in
+  `compose.yaml`, to get this release and its patches.
+
 ### Jobs
 - A job filter (name, error, data and the rest) searches every job in the tab, not only the newest
   5,000. It reads 5,000 jobs (or 16 MB of payloads) per Redis script, one script at a time per

@@ -36,7 +36,7 @@ first:
 
 ```sh
 mkdir data && sudo chown 1000 data
-docker run -d -p 3200:3200 -v ./data:/data -e REDIS_URL=redis://your-redis:6379 ghcr.io/bullshipped/bullship:0.1
+docker run -d -p 3200:3200 -v ./data:/data -e REDIS_URL=redis://your-redis:6379 ghcr.io/bullshipped/bullship:0.2
 ```
 
 The image declares `VOLUME /data`, so without `-v` Docker still keeps the data in a volume, but an
@@ -54,7 +54,7 @@ out, an empty Redis; replace the URL with your own Redis.
 ```yaml
 services:
   bullship:
-    image: ghcr.io/bullshipped/bullship:0.1
+    image: ghcr.io/bullshipped/bullship:0.2
     ports: ['3200:3200']
     environment:
       BULLSHIP_REDIS_URL_PRODUCTION: redis://redis:6379

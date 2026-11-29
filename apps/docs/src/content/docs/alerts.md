@@ -3,7 +3,7 @@ title: Alerts
 description: Rules on failed and stalled jobs, backlogs, workers, schedulers and Redis, sent to Slack, PagerDuty, email or a webhook.
 ---
 
-BullMQ has no alerts of its own. Bullship keeps alert rules in its data directory and checks them
+BullMQ has no alerts of its own. Bullship keeps alert rules in its [data directory](/docs/data-and-backups/) (or PostgreSQL, with `DATABASE_URL`) and checks them
 every 30 seconds, on each connection separately, so one Redis that hangs doesn't delay the rest.
 
 ## Destinations

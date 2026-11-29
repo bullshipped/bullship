@@ -4,7 +4,7 @@ description: Throughput, wait and run times and backlog age per queue over 30 da
 ---
 
 Bullship reads every queue once every 15 seconds (`BULLSHIP_HISTORY_INTERVAL`, up to 60) and keeps what it reads in `history.db` in its
-data directory, not in your Redis. Nothing needs to change in your workers.
+[data directory](/docs/data-and-backups/) (or PostgreSQL, with `DATABASE_URL`), not in your Redis. Nothing needs to change in your workers.
 
 ## The History tab
 

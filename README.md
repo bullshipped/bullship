@@ -50,7 +50,9 @@ docker run -d --name bullship -p 3200:3200 -v bullship-data:/data \
 Open http://localhost:3200 and create the admin account. Do it right away: until it exists,
 anyone who can open the page can create it. There is no database to run. Accounts, alerts and
 history go in one data directory (`~/.bullship`, or `/data` in the image), and your jobs stay in
-your Redis.
+your Redis. Where a container has no lasting disk, such as serverless containers, or to run several
+instances, set `DATABASE_URL` to a PostgreSQL database instead (see
+[Install](https://bullship.app/docs/install/#serverless-and-several-instances)).
 
 Inside a container `localhost` is the container itself, so use your Redis's host name. Compose,
 several Redis, and running behind HTTPS are in [Install](https://bullship.app/docs/install/) and

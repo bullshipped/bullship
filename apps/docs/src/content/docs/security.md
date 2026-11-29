@@ -7,10 +7,12 @@ description: How Bullship protects its accounts and your Redis, what it stores, 
 
 1. **Create the admin account right after the first start.** Until it exists, anyone who can open
    Bullship can create it.
-2. **Keep the data directory on a named volume.** A container that loses it loses its accounts,
-   and the next visitor could create the admin account again. The image's own `VOLUME /data` is
-   anonymous and isn't reused by a new container. Bullship warns at start when `/data` isn't on a
-   volume.
+2. **Keep the data directory on a named volume, or the data in PostgreSQL.** A container that
+   loses its data directory loses its accounts, and the next visitor could create the admin
+   account again. The image's own `VOLUME /data` is anonymous and isn't reused by a new container.
+   Bullship warns at start when `/data` isn't on a volume. Where there is no lasting disk, set
+   [`DATABASE_URL`](/docs/data-and-backups/#in-postgresql) and `BULLSHIP_ADMIN_EMAIL` with
+   `BULLSHIP_ADMIN_PASSWORD`, so the admin exists before anyone can open Bullship.
 3. **Serve it over HTTPS** with [`BULLSHIP_URL`](/docs/reverse-proxy/) set to the `https://`
    address, so cookies are `Secure` and HSTS is on.
 4. **Set `BULLSHIP_TRUSTED_PROXIES`** behind a proxy, so sign-in rate limits count each person.

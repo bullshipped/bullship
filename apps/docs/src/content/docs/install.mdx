@@ -128,6 +128,30 @@ node --max-semi-space-size=1 server.js
 
 The flag keeps V8's young generation small, which keeps peak memory down.
 
+## Serverless and several instances
+
+Platforms such as Scaleway Serverless Containers, Cloud Run, or Kubernetes without a volume give a
+container no disk that outlives it. Keep Bullship's data in PostgreSQL there, with the image and
+these variables:
+
+```sh
+# Bullship's tables go in a `bullship` schema
+DATABASE_URL=postgres://bullship:…@your-db:5432/app
+# The first admin, made at start; the password needs at least 12 characters
+BULLSHIP_ADMIN_EMAIL=you@example.com
+BULLSHIP_ADMIN_PASSWORD=…
+# Encrypts saved Redis URLs and alert destinations: openssl rand -base64 32
+BULLSHIP_SECRET_KEY=…
+BULLSHIP_URL=https://bullship.example.com
+REDIS_URL=redis://your-redis:6379
+```
+
+Any number of instances can share the database; one of them reads Redis for metrics history and
+alerts at a time. Keep at least one instance running (Scaleway's `min-scale` 1, Cloud Run's minimum
+instances with CPU always allocated): while none runs, nothing records history or sends alerts.
+What moves to PostgreSQL, and how to back it up, is in
+[Data and backups](/docs/data-and-backups/#in-postgresql).
+
 ## Check that it runs
 
 `/api/health` answers anyone, for load balancers and the image's health check:

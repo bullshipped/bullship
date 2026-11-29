@@ -31,7 +31,7 @@ shared by everyone on that connection:
 - `bullship:errors:<prefix>:<queue>`: error types marked resolved or muted on the Errors tab.
 - `bullship:settings:<prefix>:<queue>`: who set a global limit from Bullship, and when.
 
-Everything else it keeps, including metrics history, is in its own [data directory](/docs/data-and-backups/).
+Everything else it keeps, including metrics history, is in its own [data directory](/docs/data-and-backups/), or PostgreSQL with `DATABASE_URL`.
 
 ## Commands per minute
 

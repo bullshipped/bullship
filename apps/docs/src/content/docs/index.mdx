@@ -79,4 +79,5 @@ one page of ids and summaries, never a whole job list. Payloads stay in Redis un
 
 Everything Bullship keeps for itself (accounts, saved connections, alert rules, metrics history and
 the activity log) goes in one data directory, as SQLite files built into Node and a few small
-files. There is no database to run and no telemetry.
+files. There is no database to run and no telemetry; for serverless containers or several
+instances, [`DATABASE_URL`](/docs/data-and-backups/#in-postgresql) keeps it all in PostgreSQL instead.

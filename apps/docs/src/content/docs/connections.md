@@ -33,7 +33,7 @@ BULLSHIP_REDIS_URL_STAGING=redis://staging-redis.internal:6379
 
 Admins can add connections on the **Connections** page with **Add connection**: a name, the Redis
 URL and the prefix. Bullship connects and checks the Redis before it saves anything, then keeps the
-connection in `connections.json` in the data directory.
+connection in `connections.json` in the [data directory](/docs/data-and-backups/), or in PostgreSQL with `DATABASE_URL`.
 
 Admins can do the same through the API. API tokens are never admins, so sign in for a session
 cookie first:
@@ -60,7 +60,7 @@ openssl rand -base64 32
 ```
 
 Bullship encrypts with AES-256-GCM under a key stretched with scrypt and a random salt it keeps in
-`secret-salt` in the data directory; values saved by older versions are encrypted again at start.
+`secret-salt` in the data directory (or PostgreSQL); values saved by older versions are encrypted again at start.
 Keep the key outside the data directory, for example in a secret manager, and back up
 `secret-salt` with the rest of the [data directory](/docs/data-and-backups/).
 

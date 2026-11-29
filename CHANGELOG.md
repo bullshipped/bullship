@@ -3,7 +3,7 @@
 Bullship's releases, newest first. Upgrading is described in the docs under
 [Upgrading](https://bullship.app/docs/upgrading/).
 
-## Unreleased
+## 0.3.2 (2026-11-29)
 
 ### Site
 - The landing page has a **Traces** section: a failed job's Trace tab, drawn from a real trace on

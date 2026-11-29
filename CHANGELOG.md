@@ -12,6 +12,11 @@ Bullship's releases, newest first. Upgrading is described in the docs under
   at uneven moments, and its text changed width as it went from `946 ms` to `5.47 s` to `5.4 s`.
   Past a minute it moved in 6 s steps (`1.1 min`), and the Workers tab showed `1 min` for a minute.
 
+### Redaction
+- A secret in a URL's query string is hidden in errors, logs and error groups, such as the token
+  in `GET https://api.example.com/v1?token=…`. The text after `https:` used to be read as one
+  value, so the key names in the query were never checked.
+
 ## 0.2.1 (2026-11-29)
 
 ### Redis

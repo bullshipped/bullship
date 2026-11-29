@@ -757,6 +757,408 @@
         font-size: 14px;
         color: var(--muted);
       }
+      /* Traces: the app's Trace tab (apps/web/src/styles.css, .tr-*), drawn from one job's spans. */
+      .trace {
+        max-width: 1000px;
+        margin-top: 56px;
+        background: var(--bg);
+        font-size: 12.5px;
+      }
+      .trace code {
+        font-size: 12px;
+      }
+      .trace .faint {
+        color: var(--faint);
+      }
+      .tr-job {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 18px 24px 0;
+        font-size: 18px;
+        letter-spacing: -0.01em;
+      }
+      .tr-job b {
+        font-weight: 600;
+      }
+      .tr-job .pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        margin-left: 6px;
+        padding: 0 9px;
+        height: 22px;
+        border-radius: 999px;
+        box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--red) 35%, transparent);
+        background: color-mix(in oklab, var(--red) 8%, var(--bg));
+        color: var(--red);
+        font-size: 12px;
+        letter-spacing: 0;
+        white-space: nowrap;
+      }
+      .tr-job .pill i {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: currentColor;
+      }
+      .tr-tabs {
+        display: flex;
+        gap: 22px;
+        padding: 0 24px;
+        margin-top: 14px;
+        border-bottom: 1px solid var(--border);
+        font-size: 13px;
+        color: var(--muted);
+        white-space: nowrap;
+        overflow: hidden;
+      }
+      .tr-tabs span {
+        padding: 9px 0 10px;
+      }
+      .tr-tabs .on {
+        color: var(--fg);
+        box-shadow: inset 0 -2px var(--fg);
+      }
+      .tr-body {
+        display: grid;
+        gap: 10px;
+        padding: 16px 24px 22px;
+        min-width: 0;
+      }
+      .tr-sum {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 4px 16px;
+        min-height: 22px;
+        color: var(--muted);
+      }
+      .tr-sum code {
+        color: var(--fg);
+      }
+      .tr-replay {
+        margin-left: auto;
+        height: 22px;
+        padding: 0 8px;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        background: var(--bg);
+        color: var(--muted);
+        font: 500 12px var(--sans);
+        cursor: pointer;
+      }
+      .tr-replay:hover {
+        background: var(--hover);
+        color: var(--fg);
+      }
+      /* Kept in the row from the start, so showing it moves nothing. */
+      .tr-replay:not(.on) {
+        visibility: hidden;
+      }
+      .tr-rows li,
+      .tr-axis {
+        display: grid;
+        grid-template-columns: minmax(0, 44%) minmax(0, 1fr) 64px;
+        align-items: center;
+        gap: 12px;
+        padding: 0 8px;
+      }
+      .tr-axis {
+        height: 16px;
+        font: 11px/16px var(--mono);
+        color: var(--faint);
+      }
+      .tr-ticks {
+        position: relative;
+        height: 16px;
+      }
+      .tr-ticks i {
+        position: absolute;
+        font-style: normal;
+        white-space: nowrap;
+        transform: translateX(-50%);
+      }
+      .tr-ticks i:nth-child(1) {
+        left: 0;
+        transform: none;
+      }
+      .tr-ticks i:nth-child(2) {
+        left: 25%;
+      }
+      .tr-ticks i:nth-child(3) {
+        left: 50%;
+      }
+      .tr-ticks i:nth-child(4) {
+        left: 75%;
+      }
+      .tr-ticks i:nth-child(5) {
+        left: 100%;
+        transform: translateX(-100%);
+      }
+      .tr-rows {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        border-top: 1px solid var(--border);
+        border-bottom: 1px solid var(--border);
+      }
+      .tr-rows li {
+        position: relative;
+        height: 28px;
+      }
+      .tr-rows li[data-sel] {
+        background: var(--sel);
+      }
+      .tr-name {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+        padding-left: calc(var(--d) * 14px);
+        white-space: nowrap;
+      }
+      .tr-name code {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .tr-rows li[data-job] code {
+        font-weight: 500;
+      }
+      .tr-name b {
+        flex: none;
+        height: 18px;
+        padding: 0 6px;
+        border-radius: 4px;
+        background: var(--hover);
+        box-shadow: inset 0 0 0 1px var(--border);
+        color: var(--muted);
+        font-size: 11px;
+        font-weight: 400;
+        line-height: 18px;
+      }
+      .tr-svc {
+        flex: none;
+        color: var(--faint);
+        font-size: 11.5px;
+      }
+      .tr-track {
+        position: relative;
+        height: 28px;
+        overflow: hidden;
+      }
+      .tr-track i {
+        position: absolute;
+        top: 9px;
+        height: 10px;
+        left: min(calc(var(--l) * 1%), calc(100% - 2px));
+        width: max(calc(var(--w) * 1%), 2px);
+        transform-origin: left;
+      }
+      .tr-bar {
+        border-radius: 2px;
+        background: color-mix(in oklab, var(--line) 55%, var(--bg));
+      }
+      .tr-rows li[data-job] .tr-bar {
+        background: var(--line);
+      }
+      .tr-rows li[data-error] .tr-bar {
+        background: var(--red);
+      }
+      .tr-wait {
+        background: repeating-linear-gradient(
+          90deg,
+          color-mix(in oklab, var(--faint) 55%, transparent) 0 1px,
+          transparent 1px 4px
+        );
+      }
+      .tr-dur {
+        text-align: right;
+        font: 12px var(--mono);
+        font-variant-numeric: tabular-nums;
+        color: var(--muted);
+      }
+      .tr-rows li[data-error] .tr-dur {
+        color: var(--red);
+      }
+      .tr-detail {
+        display: grid;
+        gap: 10px;
+        padding-top: 6px;
+        min-width: 0;
+      }
+      .tr-detail-head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        gap: 4px 12px;
+      }
+      .tr-detail-head code {
+        font-size: 13px;
+        font-weight: 500;
+      }
+      .tr-msg {
+        margin: 0;
+        font: 13px var(--mono);
+        color: var(--red);
+      }
+      .tr-detail dl {
+        display: grid;
+        grid-template-columns: auto 1fr;
+        margin: 0;
+        font: 12px/1.5 var(--mono);
+      }
+      .tr-detail dt,
+      .tr-detail dd {
+        margin: 0;
+        padding: 7px 0;
+        border-top: 1px solid var(--border);
+      }
+      .tr-detail dt {
+        padding-right: 24px;
+        color: var(--muted);
+      }
+      .tr-detail dd {
+        text-align: right;
+        overflow-wrap: anywhere;
+      }
+      .trace-more {
+        margin-top: 48px;
+      }
+      .trace-more code {
+        font-size: 12.5px;
+        color: var(--fg);
+      }
+      .shot-caption code {
+        font-size: 12.5px;
+        color: var(--fg);
+      }
+      .trace-doc {
+        margin: 24px 0 0;
+        font-size: 14px;
+      }
+
+      /* Played once on the way in: the bars draw in time order behind a playhead, 30 ms per 1% of
+         the trace (about 3 s in all), a failed span turns red when it ends, and each duration shows
+         when its span does. Only transform, opacity and color move, so nothing shifts. */
+      .trace.armed .tr-track i {
+        transform: scaleX(0);
+      }
+      .trace.armed .tr-dur,
+      .trace.armed .tr-detail {
+        opacity: 0;
+      }
+      .trace.armed .tr-rows li[data-sel] {
+        background: none;
+      }
+      .trace.play .tr-track i {
+        animation: tr-grow calc(var(--w) * 30ms + 120ms) linear calc(var(--l) * 30ms) both;
+      }
+      .trace.play .tr-rows li[data-error] .tr-bar {
+        animation:
+          tr-grow calc(var(--w) * 30ms + 120ms) linear calc(var(--l) * 30ms) both,
+          tr-fail 240ms ease-out calc((var(--l) + var(--w)) * 30ms + 120ms) both;
+      }
+      .trace.play .tr-dur {
+        animation: tr-show 240ms ease-out calc((var(--l) + var(--w)) * 30ms + 120ms) both;
+      }
+      .trace.play .tr-track::after {
+        content: '';
+        position: absolute;
+        inset: 0;
+        border-left: 1px solid color-mix(in oklab, var(--fg) 45%, transparent);
+        animation: tr-head 3000ms linear both;
+        pointer-events: none;
+      }
+      .trace.play .tr-rows li[data-sel] {
+        animation: tr-sel 400ms ease-out 3100ms both;
+      }
+      .trace.play .tr-detail {
+        animation: tr-show 400ms ease-out 3100ms both;
+      }
+      @keyframes tr-grow {
+        from {
+          transform: scaleX(0);
+        }
+        to {
+          transform: scaleX(1);
+        }
+      }
+      @keyframes tr-fail {
+        from {
+          background: var(--line);
+        }
+      }
+      @keyframes tr-show {
+        from {
+          opacity: 0;
+        }
+        to {
+          opacity: 1;
+        }
+      }
+      @keyframes tr-sel {
+        from {
+          background: transparent;
+        }
+        to {
+          background: var(--sel);
+        }
+      }
+      @keyframes tr-head {
+        from {
+          transform: translateX(0);
+        }
+        97% {
+          opacity: 1;
+        }
+        to {
+          transform: translateX(100%);
+          opacity: 0;
+        }
+      }
+      @media (max-width: 640px) {
+        .tr-job,
+        .tr-tabs,
+        .tr-body {
+          padding-left: 14px;
+          padding-right: 14px;
+        }
+        .tr-job {
+          font-size: 16px;
+        }
+        .tr-tabs {
+          gap: 16px;
+        }
+        .tr-rows li,
+        .tr-axis {
+          grid-template-columns: minmax(0, 1fr) 32% 50px;
+          gap: 8px;
+          padding: 0 4px;
+        }
+        .tr-name {
+          padding-left: calc(var(--d) * 6px);
+          gap: 6px;
+        }
+        /* A job's own rows go by their tag (Added, Attempt 1) to leave room for the calls' names. */
+        .tr-svc,
+        .tr-rows li[data-job] code,
+        .tr-ticks i:nth-child(n + 2):nth-child(-n + 4) {
+          display: none;
+        }
+        .tr-detail dl {
+          grid-template-columns: 1fr;
+        }
+        .tr-detail dt {
+          padding-bottom: 0;
+        }
+        .tr-detail dd {
+          padding-top: 2px;
+          border-top: 0;
+          text-align: left;
+        }
+      }
       /* Compare */
       table {
         width: 100%;
@@ -1203,6 +1605,7 @@
         >
         <div class="links">
           <a href="#features">Features</a>
+          <a href="#traces">Traces</a>
           <a href="#benchmark">Benchmark</a>
           <a href="#compare">Compare</a>
           <a href="#agents">Agents</a>
@@ -1640,6 +2043,164 @@
       </div>
     </section>
 
+    <section id="traces">
+      <div class="wrap">
+        <div class="center">
+          <div class="label">Traces</div>
+          <h2>A failed job, <span class="dim">down to the call that failed it.</span></h2>
+          <p class="section-lede">
+            Bullship reads the OpenTelemetry spans BullMQ already emits. A job's Trace tab shows the request that added
+            it, each attempt, and every query and API call its worker made, on one time axis.
+          </p>
+        </div>
+        <!-- The spans of job #8208 on the demo (curl demo.bullship.app/api/c/default/queues/invoices.send/jobs/8208/trace),
+             drawn the way apps/web/src/TraceTab.tsx draws them. --l and --w are a bar's start and length
+             in % of the trace's 1 min 3 s, so the bars draw in time order as they scroll into view. -->
+        <figure
+          class="shot trace"
+          aria-label="The Trace tab of a failed invoices.send job: a POST request adds the job, two attempts each time out on UPDATE invoices after 30 seconds"
+        >
+          <div class="chrome"><i></i><i></i><i></i><span>localhost:3200</span></div>
+          <div class="tr-job">
+            <b>send</b><span class="faint">#8208</span><span class="pill"><i></i>Failed after 2 of 2 attempts</span>
+          </div>
+          <div class="tr-tabs" aria-hidden="true">
+            <span>Error</span><span class="on">Trace <span class="faint">12</span></span
+            ><span>Logs <span class="faint">0</span></span
+            ><span>Data</span><span>Options</span>
+          </div>
+          <div class="tr-body">
+            <div class="tr-sum">
+              <span>Trace <code>f81b1eca…</code></span
+              ><span>12 spans from 2 services</span><span>1 min 3 s</span>
+              <button class="tr-replay" type="button">Replay</button>
+            </div>
+            <div class="tr-axis" aria-hidden="true">
+              <span></span>
+              <span class="tr-ticks"><i>0</i><i>15.7 s</i><i>31.4 s</i><i>47.1 s</i><i>1 min 3 s</i></span>
+              <span></span>
+            </div>
+            <ol class="tr-rows">
+              <li style="--d: 0; --l: 0; --w: 0.02">
+                <span class="tr-name"><code>POST /api/invoices</code><span class="tr-svc">api</span></span>
+                <span class="tr-track"><i class="tr-bar"></i></span>
+                <span class="tr-dur">11 ms</span>
+              </li>
+              <li data-job style="--d: 1; --l: 0.02; --w: 0">
+                <span class="tr-name"
+                  ><code>add invoices.send.send</code><b>Added</b><span class="tr-svc">api</span></span
+                >
+                <span class="tr-track"><i class="tr-bar"></i></span>
+                <span class="tr-dur">1.2 ms</span>
+              </li>
+              <li data-job data-error style="--d: 2; --l: 0.02; --w: 48.62">
+                <span class="tr-name"
+                  ><code>process invoices.send</code><b>Attempt 1</b><span class="tr-svc">worker</span></span
+                >
+                <span class="tr-track"><i class="tr-bar"></i></span>
+                <span class="tr-dur">30.6 s</span>
+              </li>
+              <li style="--d: 3; --l: 0.02; --w: 0.04">
+                <span class="tr-name"><code>SELECT customers</code><span class="tr-svc">worker</span></span>
+                <span class="tr-track"><i class="tr-bar"></i></span>
+                <span class="tr-dur">24 ms</span>
+              </li>
+              <li style="--d: 3; --l: 0.06; --w: 0.84">
+                <span class="tr-name"><code>POST api.stripe.com</code><span class="tr-svc">worker</span></span>
+                <span class="tr-track"><i class="tr-bar"></i></span>
+                <span class="tr-dur">526 ms</span>
+              </li>
+              <li data-error style="--d: 3; --l: 0.89; --w: 47.74">
+                <span class="tr-name"><code>UPDATE invoices</code><span class="tr-svc">worker</span></span>
+                <span class="tr-track"><i class="tr-bar"></i></span>
+                <span class="tr-dur">30.0 s</span>
+              </li>
+              <li style="--d: 3; --l: 48.64; --w: 0">
+                <span class="tr-name"><code>delay invoices.send</code><span class="tr-svc">worker</span></span>
+                <span class="tr-track"><i class="tr-bar"></i></span>
+                <span class="tr-dur">1.5 ms</span>
+              </li>
+              <li data-job data-error style="--d: 2; --l: 51.87; --w: 48.13">
+                <span class="tr-name"
+                  ><code>process invoices.send</code><b>Attempt 2</b><span class="tr-svc">worker</span></span
+                >
+                <span class="tr-track"
+                  ><i class="tr-wait" style="--l: 48.64; --w: 3.23"></i><i class="tr-bar"></i
+                ></span>
+                <span class="tr-dur">30.2 s</span>
+              </li>
+              <li style="--d: 3; --l: 51.87; --w: 0.04">
+                <span class="tr-name"><code>SELECT customers</code><span class="tr-svc">worker</span></span>
+                <span class="tr-track"><i class="tr-bar"></i></span>
+                <span class="tr-dur">24 ms</span>
+              </li>
+              <li style="--d: 3; --l: 51.91; --w: 0.34">
+                <span class="tr-name"><code>POST api.stripe.com</code><span class="tr-svc">worker</span></span>
+                <span class="tr-track"><i class="tr-bar"></i></span>
+                <span class="tr-dur">216 ms</span>
+              </li>
+              <li data-error data-sel style="--d: 3; --l: 52.25; --w: 47.74">
+                <span class="tr-name"><code>UPDATE invoices</code><span class="tr-svc">worker</span></span>
+                <span class="tr-track"><i class="tr-bar"></i></span>
+                <span class="tr-dur">30.0 s</span>
+              </li>
+              <li style="--d: 3; --l: 100; --w: 0">
+                <span class="tr-name"><code>fail invoices.send</code><span class="tr-svc">worker</span></span>
+                <span class="tr-track"><i class="tr-bar"></i></span>
+                <span class="tr-dur">1.8 ms</span>
+              </li>
+            </ol>
+            <div class="tr-detail">
+              <div class="tr-detail-head">
+                <code>UPDATE invoices</code><span class="faint">worker · client · 30.0 s · at +32.8 s</span>
+              </div>
+              <p class="tr-msg">canceling statement due to statement timeout</p>
+              <dl>
+                <dt>db.system</dt>
+                <dd>postgresql</dd>
+                <dt>db.name</dt>
+                <dd>billing</dd>
+                <dt>db.statement</dt>
+                <dd>UPDATE invoices SET status = 'sent' WHERE id = $1</dd>
+              </dl>
+            </div>
+          </div>
+        </figure>
+        <p class="shot-caption">
+          A failed <code>invoices.send</code> job on the live demo, where every queue is traced.
+          <a href="https://demo.bullship.app/#/c/default/q/invoices.send">Open one there →</a>
+        </p>
+        <div class="more trace-more">
+          <div>
+            <h4>The Error tab points at it</h4>
+            <p>
+              A failed attempt names the call that failed, such as <code>UPDATE invoices</code> after 30.0 s, and links
+              to it. Your agent gets it from <code>get_job</code> too.
+            </p>
+          </div>
+          <div>
+            <h4>From the exporter you have</h4>
+            <p>
+              Add <code>bullmq-otel</code> to your queues and workers, and send OTLP over HTTP from the OpenTelemetry
+              SDK or your Collector.
+            </p>
+          </div>
+          <div>
+            <h4>Nothing in your Redis</h4>
+            <p>
+              Spans stay in the data directory, 7 days and 256 MB by default. Only traces with a BullMQ job in them are
+              kept.
+            </p>
+          </div>
+          <div>
+            <h4>Redacted before it's stored</h4>
+            <p>Hidden fields are hidden in span names, attributes and events before they reach the disk.</p>
+          </div>
+        </div>
+        <p class="center trace-doc"><a href="/docs/traces/">Set up traces →</a></p>
+      </div>
+    </section>
+
     <section id="compare">
       <div class="wrap narrow" style="max-width: 960px">
         <div class="center">
@@ -1973,6 +2534,28 @@ claude mcp add --transport http bullship \
             .forEach((el) => (el.hidden = el.dataset.for !== tab.dataset.tab))
         })
       )
+
+      // The trace draws itself once when it scrolls into view, and again on Replay.
+      const trace = document.querySelector('.trace')
+      if ('IntersectionObserver' in window && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        const replay = trace.querySelector('.tr-replay')
+        const play = () => {
+          trace.classList.remove('play')
+          void trace.offsetWidth
+          trace.classList.add('play')
+        }
+        trace.classList.add('armed')
+        replay.classList.add('on')
+        replay.onclick = play
+        new IntersectionObserver(
+          ([e], io) => {
+            if (!e.isIntersecting) return
+            play()
+            io.disconnect()
+          },
+          { threshold: 0.35 }
+        ).observe(trace)
+      }
     </script>
   </body>
 </html>

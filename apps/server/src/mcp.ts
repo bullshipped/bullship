@@ -224,7 +224,7 @@ const TOOLS: Tool[] = [
     name: 'list_jobs',
     title: 'List jobs',
     description:
-      'Jobs in one queue, newest first, by state. Filter by job name, by error (the error text from list_errors), or by text in the job data, such as an email address, user id or order id, to find one job without opening each. Filters read at most the newest 5,000 jobs of the state (and 16 MB of data) and say how many they read in scanned.',
+      'Jobs in one queue, newest first, by state. Filter by job name, by error (the error text from list_errors), or by text in the job data, such as an email address, user id or order id, to find one job without opening each. Filters read every job of the state, 5,000 jobs (or 16 MB of data) per Redis script, and say how many they read in scanned.',
     role: 'viewer',
     properties: {
       ...QUEUE,

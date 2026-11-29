@@ -16,7 +16,9 @@ Bullship's memory doesn't grow with the size of your Redis or with the number of
 because of how it reads Redis:
 
 - One Redis connection per configured Redis, shared by every request.
-- Search and filters run in Redis over at most 5,000 jobs per request and return one page.
+- Search and filters run in Redis, 5,000 jobs (or 16 MB of payloads) per script and one script
+  at a time per connection, until they have read the whole tab; the server keeps only one page of
+  matches. (In 0.1.2 they read only the tab's newest 5,000 jobs.)
 - Job lists send each payload's size, not the payload. The payload is only read on the job page,
   capped at 256 KB per field.
 - One `CLIENT LIST` per connection, shared for 5 seconds.

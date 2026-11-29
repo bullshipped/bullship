@@ -408,7 +408,7 @@ function bullshipServer(auth: boolean): Server {
     jobsPage() {
       return `${this.base}/c/default/queues/${BIG}/jobs?state=failed&start=0&pageSize=100`
     },
-    // One filtered read of the tab's newest jobs; nothing to page through.
+    // One filtered read: it reads every job in the tab, 5,000 per Redis script.
     search() {
       return `${this.base}/c/default/queues/${BIG}/jobs?tab=failed&name=no-such-job`
     },

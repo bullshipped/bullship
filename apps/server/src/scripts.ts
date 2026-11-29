@@ -424,49 +424,11 @@ end
 `
 
 /**
- * Sorts and filters the jobs of one or more states inside Redis and returns one page.
- * KEYS[1] queue key prefix. ARGV: field, dir, start, count, cap, scan limit, filter spec (JSON,
- * '{}' for none), then (state, key suffix, 'l' for list or 'z' for sorted set) triples.
- * Fields: id, name, state, timestamp, processedOn, finishedOn, duration, atm, priority,
- * failedReason. Jobs without a value sort last in both directions.
- * Without a filter: returns {-1, total} when the states hold more than cap jobs. With a filter:
- * reads only the newest `scan limit` jobs (by add time) and filters those, and a payload filter
- * stops early once the spec's maxBytes of payloads are read.
- * Returns {matched, jobs read, id, state, ...}.
+ * Lua: job sorting, shared by SORT_JOBS and FILTER_JOBS. Rows are {value, id, state, added}; set
+ * `desc` before sorting. Jobs without a value sort last in both directions, newest added first.
  */
-export const SORT_JOBS = `${MATCH_LUA}
-local base = KEYS[1]
-local field, desc = ARGV[1], ARGV[2] == 'desc'
-local start, count, cap, limit = tonumber(ARGV[3]), tonumber(ARGV[4]), tonumber(ARGV[5]), tonumber(ARGV[6])
-local spec = prepare(cjson.decode(ARGV[7]))
-local filtering = next(spec) ~= nil
-local total = 0
-for i = 8, #ARGV, 3 do
-  local key = base .. ARGV[i + 1]
-  if ARGV[i + 2] == 'l' then total = total + redis.call('LLEN', key) else total = total + redis.call('ZCARD', key) end
-end
-if not filtering and total > cap then return {-1, total} end
-
--- Candidates: every job, or with a filter the newest \`limit\` of each state, then the newest \`limit\` overall.
--- Sorting by finish time (the default) takes completed and failed jobs' from their scores, which
--- BullMQ sets to finishedOn, instead of reading each job.
-local scored = field == 'finishedOn' and not filtering
-local cand = {}
-local each = filtering and limit - 1 or -1
-for i = 8, #ARGV, 3 do
-  local state, key = ARGV[i], base .. ARGV[i + 1]
-  if scored and (state == 'completed' or state == 'failed') then
-    local ids = redis.call('ZREVRANGE', key, 0, each, 'WITHSCORES')
-    for j = 1, #ids, 2 do cand[#cand + 1] = {ids[j], state, score = tonumber(ids[j + 1])} end
-  else
-    local ids
-    if ARGV[i + 2] == 'l' then ids = redis.call('LRANGE', key, 0, each) else ids = redis.call('ZREVRANGE', key, 0, each) end
-    for _, id in ipairs(ids) do
-      if string.sub(id, 1, 2) ~= '0:' then cand[#cand + 1] = {id, state} end
-    end
-  end
-end
-
+const SORT_LUA = `
+local desc = false
 local function before(a, b)
   local x, y = a[1], b[1]
   if x == nil or y == nil then
@@ -483,6 +445,71 @@ local function before(a, b)
     return x < y
   end
   return a[2] < b[2]
+end
+-- The value a job sorts by (nil when it has none), and its add time when it has none (else 0).
+-- score: its finish time, when the caller has it from the completed or failed set.
+local function sortValue(field, jk, id, state, score)
+  local v, added
+  if field == 'id' then v = tonumber(id) or id
+  elseif field == 'state' then v = state
+  elseif field == 'name' then v = string.lower(redis.call('HGET', jk, 'name') or '')
+  elseif field == 'failedReason' then
+    if state == 'failed' then v = redis.call('HGET', jk, 'failedReason') or nil end
+  elseif field == 'duration' then
+    local f = redis.call('HMGET', jk, 'processedOn', 'finishedOn')
+    if f[1] and f[2] then v = tonumber(f[2]) - tonumber(f[1]) end
+  elseif score then v = score
+  elseif field == 'finishedOn' then
+    local f = redis.call('HMGET', jk, 'finishedOn', 'timestamp')
+    v = tonumber(f[1] or '')
+    added = tonumber(f[2] or '') or 0
+  else
+    v = tonumber(redis.call('HGET', jk, field) or '')
+    if v == nil and (field == 'atm' or field == 'priority') then v = 0 end
+  end
+  if v ~= nil then added = 0
+  elseif added == nil then added = tonumber(redis.call('HGET', jk, 'timestamp') or '') or 0 end
+  return v, added
+end
+`
+
+/**
+ * Sorts the jobs of one or more states inside Redis and returns one page (filters run in
+ * FILTER_JOBS instead).
+ * KEYS[1] queue key prefix. ARGV: field, dir, start, count, cap, then (state, key suffix, 'l' for
+ * list or 'z' for sorted set) triples.
+ * Fields: id, name, state, timestamp, processedOn, finishedOn, duration, atm, priority,
+ * failedReason. Jobs without a value sort last in both directions.
+ * Returns {-1, total} when the states hold more than cap jobs, else {total, total, id, state, ...}.
+ */
+export const SORT_JOBS = `${SORT_LUA}
+local base = KEYS[1]
+local field = ARGV[1]
+desc = ARGV[2] == 'desc'
+local start, count, cap = tonumber(ARGV[3]), tonumber(ARGV[4]), tonumber(ARGV[5])
+local total = 0
+for i = 6, #ARGV, 3 do
+  local key = base .. ARGV[i + 1]
+  if ARGV[i + 2] == 'l' then total = total + redis.call('LLEN', key) else total = total + redis.call('ZCARD', key) end
+end
+if total > cap then return {-1, total} end
+
+-- Sorting by finish time (the default) takes completed and failed jobs' from their scores, which
+-- BullMQ sets to finishedOn, instead of reading each job.
+local scored = field == 'finishedOn'
+local cand = {}
+for i = 6, #ARGV, 3 do
+  local state, key = ARGV[i], base .. ARGV[i + 1]
+  if scored and (state == 'completed' or state == 'failed') then
+    local ids = redis.call('ZREVRANGE', key, 0, -1, 'WITHSCORES')
+    for j = 1, #ids, 2 do cand[#cand + 1] = {ids[j], state, score = tonumber(ids[j + 1])} end
+  else
+    local ids
+    if ARGV[i + 2] == 'l' then ids = redis.call('LRANGE', key, 0, -1) else ids = redis.call('ZREVRANGE', key, 0, -1) end
+    for _, id in ipairs(ids) do
+      if string.sub(id, 1, 2) ~= '0:' then cand[#cand + 1] = {id, state} end
+    end
+  end
 end
 
 -- Jobs without a finish time sort after the finished ones either way (BullMQ clears finishedOn when
@@ -502,53 +529,83 @@ if scored then
     return out
   end
 end
-if filtering and #cand > limit then
-  for _, c in ipairs(cand) do c[3] = tonumber(redis.call('HGET', base .. c[1], 'timestamp') or '') or 0 end
-  table.sort(cand, function(a, b) return a[3] > b[3] end)
-  for i = #cand, limit + 1, -1 do cand[i] = nil end
-end
 
 local rows = {}
-local read = 0
 for _, c in ipairs(cand) do
-  local id, state = c[1], c[2]
-  local jk = base .. id
-  local hit = not filtering or matches(jk, id, spec)
-  if spec.out then break end
-  read = read + 1
-  if hit then
-    local v
-    local added
-    if field == 'id' then v = tonumber(id) or id
-    elseif field == 'state' then v = state
-    elseif field == 'name' then v = string.lower(redis.call('HGET', jk, 'name') or '')
-    elseif field == 'failedReason' then
-      if state == 'failed' then v = redis.call('HGET', jk, 'failedReason') or nil end
-    elseif field == 'duration' then
-      local f = redis.call('HMGET', jk, 'processedOn', 'finishedOn')
-      if f[1] and f[2] then v = tonumber(f[2]) - tonumber(f[1]) end
-    elseif c.score then v = c.score
-    elseif field == 'finishedOn' then
-      local f = redis.call('HMGET', jk, 'finishedOn', 'timestamp')
-      v = tonumber(f[1] or '')
-      added = tonumber(f[2] or '') or 0
-    else
-      v = tonumber(redis.call('HGET', jk, field) or '')
-      if v == nil and (field == 'atm' or field == 'priority') then v = 0 end
-    end
-    -- Jobs without a value go last in either direction, newest added first.
-    if v ~= nil then added = 0
-    elseif added == nil then added = tonumber(redis.call('HGET', jk, 'timestamp') or '') or 0 end
-    rows[#rows + 1] = {v, id, state, added}
-  end
+  local v, added = sortValue(field, base .. c[1], c[1], c[2], c.score)
+  rows[#rows + 1] = {v, c[1], c[2], added}
 end
-
 table.sort(rows, before)
 
-local out = {#rows, read}
+local out = {#rows, #rows}
 for i = start + 1, math.min(#rows, start + count) do
   out[#out + 1] = rows[i][2]
   out[#out + 1] = rows[i][3]
+end
+return out
+`
+
+/**
+ * One batch of a job filter: reads up to `limit` jobs of the states laid end to end, each in
+ * Redis order (completed and failed newest first), from `at` jobs in, and keeps those that match.
+ * The caller runs batches until it has read every job, so no one script reads more than `limit`
+ * jobs or the spec's maxBytes of payloads: a payload filter ends its batch early at that budget,
+ * and a payload larger than the whole budget is passed over unsearched so the next batch moves on.
+ * KEYS[1] queue key prefix. ARGV: field ('' for read order), dir, at, limit, skip, keep, filter
+ * spec (JSON), then (state, key suffix, 'l' for list or 'z' for sorted set) triples.
+ * Returns {jobs in the states, jobs read, matches, then id, state, value, added for the matches
+ * skip+1 to skip+keep in sort order}. A value is '' for none, else 'n' or 's' and the number or text.
+ */
+export const FILTER_JOBS = `${MATCH_LUA}${SORT_LUA}
+local base = KEYS[1]
+local field = ARGV[1]
+desc = ARGV[2] == 'desc'
+local at, limit, skip, keep = tonumber(ARGV[3]), tonumber(ARGV[4]), tonumber(ARGV[5]), tonumber(ARGV[6])
+local spec = prepare(cjson.decode(ARGV[7]))
+local total, cand = 0, {}
+for i = 8, #ARGV, 3 do
+  local state, key, list = ARGV[i], base .. ARGV[i + 1], ARGV[i + 2] == 'l'
+  local n
+  if list then n = redis.call('LLEN', key) else n = redis.call('ZCARD', key) end
+  local from = math.max(0, at - total)
+  if from < n and #cand < limit then
+    local to = math.min(n, from + limit - #cand) - 1
+    local ids
+    if list then ids = redis.call('LRANGE', key, from, to) else ids = redis.call('ZREVRANGE', key, from, to) end
+    for _, id in ipairs(ids) do cand[#cand + 1] = {id, state} end
+  end
+  total = total + n
+end
+
+local rows, read = {}, 0
+for _, c in ipairs(cand) do
+  local id, state = c[1], c[2]
+  local jk = base .. id
+  local hit = string.sub(id, 1, 2) ~= '0:' and matches(jk, id, spec)
+  if spec.out then
+    if read > 0 then break end
+    spec.out = nil
+  end
+  read = read + 1
+  if hit then
+    if field == '' then rows[#rows + 1] = {nil, id, state, 0}
+    else
+      local v, added = sortValue(field, jk, id, state)
+      rows[#rows + 1] = {v, id, state, added}
+    end
+  end
+end
+if field ~= '' then table.sort(rows, before) end
+
+local out = {total, read, #rows}
+for i = skip + 1, math.min(#rows, skip + keep) do
+  local v = rows[i][1]
+  out[#out + 1] = rows[i][2]
+  out[#out + 1] = rows[i][3]
+  if v == nil then out[#out + 1] = ''
+  elseif type(v) == 'number' then out[#out + 1] = 'n' .. string.format('%.17g', v)
+  else out[#out + 1] = 's' .. v end
+  out[#out + 1] = rows[i][4]
 end
 return out
 `

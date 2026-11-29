@@ -14,7 +14,7 @@ import { AuditLog } from '../src/audit.ts'
 import { createAuth } from '../src/auth.ts'
 import { ConnectionMonitor } from '../src/connection-health.ts'
 import { ConnectionStore } from '../src/connections.ts'
-import { QueueService } from '../src/queues.ts'
+import { LIMITS, QueueService } from '../src/queues.ts'
 import { RedisPool } from '../src/redis-pool.ts'
 
 const url = process.env.REDIS_URL || 'redis://localhost:6379'
@@ -329,6 +329,32 @@ test('MCP finds a job by text in its data, but never by a hidden field', async (
   )
   assert.ok(found.scanned >= 3, 'says how many jobs it read')
   assert.equal((await list('rst_secret123')).total, 0, 'a hidden value is not searchable')
+})
+
+test('?stream=1 sends a line per batch a filter reads, then the page', async () => {
+  const cap = LIMITS.filterScan
+  LIMITS.filterScan = 2
+  try {
+    for (let i = 0; i < 5; i++)
+      await call('POST', '/jobs', { name: i === 0 ? 'stream-oldest' : 'stream-other', data: {} })
+    const res = await app.request(`${base}/api/c/t/queues/q/jobs?tab=waiting&name=stream-oldest&stream=1`, {
+      headers: { origin: base },
+    })
+    assert.equal(res.headers.get('content-type'), 'application/x-ndjson')
+    const lines = (await res.text())
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l))
+    const last = lines.pop()
+    assert.ok(lines.length >= 3 && lines.every((l) => l.progress), 'progress first, one line per batch of 2')
+    assert.deepEqual(lines.at(-1).progress.scanned, lines.at(-1).progress.total)
+    assert.deepEqual(
+      [last.jobs.map((j: any) => j.name), last.total, last.scanned],
+      [['stream-oldest'], 1, lines.at(-1).progress.total]
+    )
+  } finally {
+    LIMITS.filterScan = cap
+  }
 })
 
 test('MCP removes failed jobs only by an exact name, and only once the count is confirmed', async () => {

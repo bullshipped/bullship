@@ -2,6 +2,7 @@ import { getConnInfo } from '@hono/node-server/conninfo'
 import { Hono } from 'hono'
 import type { Context, MiddlewareHandler } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
+import { stream } from 'hono/streaming'
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { BlockList, isIP } from 'node:net'
 import type { Queue } from 'bullmq'
@@ -345,17 +346,34 @@ export function createApi(
   q.get('/:queue/jobs', async (c) => {
     const tab = oneOf(c.req.query('tab'), Object.keys(JOB_TABS) as JobTab[], 'tab')
     if (tab) {
-      return c.json(
-        await service.jobs(c.req.param('conn')!, c.req.param('queue'), {
-          tab,
-          sort: oneOf(c.req.query('sort'), JOB_SORTS, 'sort'),
-          dir: oneOf(c.req.query('dir'), ['asc', 'desc'] as const, 'dir') ?? 'desc',
-          start: num(c, 'start', 0),
-          pageSize: num(c, 'pageSize', 50),
-          filter: jobFilter(c),
-          since: num(c, 'since', 0) || undefined,
-        })
-      )
+      // Read before anything is sent, so a bad parameter is a 400.
+      const opts = {
+        tab,
+        sort: oneOf(c.req.query('sort'), JOB_SORTS, 'sort'),
+        dir: oneOf(c.req.query('dir'), ['asc', 'desc'] as const, 'dir') ?? 'desc',
+        start: num(c, 'start', 0),
+        pageSize: num(c, 'pageSize', 50),
+        filter: jobFilter(c),
+        since: num(c, 'since', 0) || undefined,
+      }
+      const read = (more: Pick<Parameters<QueueService['jobs']>[2], 'progress' | 'signal'>) =>
+        service.jobs(c.req.param('conn')!, c.req.param('queue'), { ...opts, ...more })
+      // ?stream=1: one JSON line per batch a filter reads ({ progress }), then the response, or { error }.
+      if (c.req.query('stream') !== '1') return c.json(await read({ signal: c.req.raw.signal }))
+      const stop = new AbortController()
+      c.header('content-type', 'application/x-ndjson')
+      return stream(c, async (s) => {
+        s.onAbort(() => stop.abort())
+        try {
+          const res = await read({
+            signal: stop.signal,
+            progress: (progress) => void s.write(`${JSON.stringify({ progress })}\n`),
+          })
+          await s.write(`${JSON.stringify(res)}\n`)
+        } catch (error) {
+          if (!stop.signal.aborted) await s.write(`${JSON.stringify({ error: (error as Error).message })}\n`)
+        }
+      })
     }
     const state = parseState(c.req.query('state'))
     // Filters run only with tab=, where they read a bounded number of jobs and bytes, one at a time.

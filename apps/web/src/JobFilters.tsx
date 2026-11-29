@@ -13,7 +13,7 @@ import {
   X,
 } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import type { JobTab, QueueErrorsResponse } from '@bullship/shared'
+import type { FilterProgress, JobTab, QueueErrorsResponse } from '@bullship/shared'
 import { formatAgo, formatCount, usePolled } from './api.ts'
 import {
   FIELDS,
@@ -371,6 +371,8 @@ export function FilterChips(props: {
   failed: number
   matched?: number
   scanned?: number
+  /** While a filter reads the tab: shown in place of the count, so the row keeps its place. */
+  progress?: FilterProgress
   onEdit: (field: FilterField) => void
   onApply: (params: Params) => void
 }) {
@@ -419,11 +421,19 @@ export function FilterChips(props: {
           Clear all
         </button>
       )}
-      {props.matched !== undefined && !(fields.length === 1 && fields[0] === 'error' && group) && (
-        <span className="caption">
-          {formatCount(props.matched)} matching
-          {props.scanned !== undefined ? ` · scanned the newest ${formatCount(props.scanned)} jobs` : ''}
+      {props.progress ? (
+        <span className="caption" role="status">
+          Searching… read {formatCount(props.progress.scanned)} of {formatCount(props.progress.total)} jobs ·{' '}
+          {formatCount(props.progress.matched)} matching so far
         </span>
+      ) : (
+        props.matched !== undefined &&
+        !(fields.length === 1 && fields[0] === 'error' && group) && (
+          <span className="caption">
+            {formatCount(props.matched)} matching
+            {props.scanned !== undefined ? ` · searched ${formatCount(props.scanned)} jobs` : ''}
+          </span>
+        )
       )}
     </div>
   )

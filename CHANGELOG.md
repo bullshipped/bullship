@@ -5,6 +5,13 @@ Bullship's releases, newest first. Upgrading is described in the docs under
 
 ## Unreleased
 
+### Jobs
+- A job filter (name, error, data and the rest) searches every job in the tab, not only the newest
+  5,000. It reads 5,000 jobs (or 16 MB of payloads) per Redis script, one script at a time per
+  connection, so Redis answers everyone else between batches. While it reads, the filter row says
+  how far it has got and how many jobs match so far; a page that polls doesn't read the tab again.
+  Bulk actions on a filtered view and MCP's `list_jobs` search the whole tab too.
+
 ### Traces
 - The job page has a **Trace** tab: the request that added the job, each attempt, and every call
   the worker made, on one time axis, from the OpenTelemetry spans BullMQ already emits with

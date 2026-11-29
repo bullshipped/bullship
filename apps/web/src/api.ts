@@ -25,6 +25,37 @@ export const useReach = () =>
   )
 
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
+  return answer<T>(path, await send(path, init))
+}
+
+/**
+ * Like api(), for a ?stream=1 answer: JSON lines of { progress }, each passed to onProgress as it
+ * arrives, then the answer (or { error }).
+ */
+export async function apiStream<T, P>(path: string, onProgress: (p: P) => void, init?: RequestInit): Promise<T> {
+  const res = await send(path, init)
+  if (!res.ok || !res.body || !res.headers.get('content-type')?.includes('ndjson')) return answer<T>(path, res)
+  setDown(undefined)
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader()
+  let buffered = ''
+  for (;;) {
+    const { value, done } = await reader.read()
+    if (done) break
+    buffered += value
+    for (let nl = buffered.indexOf('\n'); nl >= 0; nl = buffered.indexOf('\n')) {
+      const line = JSON.parse(buffered.slice(0, nl)) as { progress?: P; error?: string }
+      buffered = buffered.slice(nl + 1)
+      if (line.progress) onProgress(line.progress)
+      else if (line.error !== undefined) throw new ApiError(line.error, 500)
+      else return line as T
+    }
+  }
+  // The server stopped mid-answer.
+  setDown('unreachable')
+  throw new ApiError(UNREACHABLE, 0)
+}
+
+async function send(path: string, init?: RequestInit): Promise<Response> {
   let res: Response
   try {
     // Bullship's API never redirects, so a redirect is a sign-in proxy's (see Reach).
@@ -38,6 +69,10 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
     setDown('signin')
     throw new ApiError(UNREACHABLE, 0)
   }
+  return res
+}
+
+async function answer<T>(path: string, res: Response): Promise<T> {
   const body = await res.json().catch(() => undefined)
   // A gateway's error page in place of Bullship's JSON: the server is restarting or stopped.
   if (body === undefined && [502, 503, 504].includes(res.status)) {

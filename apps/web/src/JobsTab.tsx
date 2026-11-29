@@ -9,9 +9,18 @@
 // When rows are inserted above the reader, the first visible row keeps its screen position.
 import { ArrowUp, ChevronLeft, ChevronRight, ListFilter, Search, X } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import type { JobListResponse, JobSort, JobState, JobSummary, JobTab, QueueDetail, SortDir } from '@bullship/shared'
+import type {
+  FilterProgress,
+  JobListResponse,
+  JobSort,
+  JobState,
+  JobSummary,
+  JobTab,
+  QueueDetail,
+  SortDir,
+} from '@bullship/shared'
 import { JOB_SORTS, JOB_TABS } from '@bullship/shared'
-import { api, ApiError, formatCount, formatTime, idParts } from './api.ts'
+import { api, ApiError, apiStream, formatCount, formatTime, idParts } from './api.ts'
 import { Dot, NewRowsPill, Skeleton, SortHeader, useAutoUpdate } from './components.tsx'
 import { FilterChips, FilterPopover } from './JobFilters.tsx'
 import { activeFields, filterBody, filterQuery, formatMs, hhmm, readFilters, type FilterField } from './jobFilters.ts'
@@ -150,6 +159,8 @@ export function JobsTab(props: {
   const [rowsTab, setRowsTab] = useState(tab)
   const [total, setTotal] = useState(0)
   const [scanned, setScanned] = useState<number>()
+  // While a filter reads the tab, how far it has got; cleared when its rows arrive.
+  const [progress, setProgress] = useState<FilterProgress>()
   const [sortNote, setSortNote] = useState<string>()
   // False when the tab was too big to sort and came back in queue order.
   const [sorted, setSorted] = useState(true)
@@ -201,6 +212,7 @@ export function JobsTab(props: {
     instant.current = rows && sortOnly && rows.length >= total ? view : null
     if (instant.current) setRows(sortJobs(rows!, sort, dir))
     setSince(undefined)
+    setProgress(undefined)
     setFresh(0)
     setPageSize(PAGE_SIZE)
     setInserted(false)
@@ -226,6 +238,7 @@ export function JobsTab(props: {
       setRowsTab(tab)
       setTotal(res.total)
       setScanned(res.scanned)
+      setProgress(undefined)
       setSortNote(res.sortNote)
       setSorted(res.sort !== null)
       setSince(res.now)
@@ -247,7 +260,15 @@ export function JobsTab(props: {
     const load = async () => {
       if (document.visibilityState === 'visible') {
         try {
-          const res = await api<JobListResponse>(path, { signal: controller.signal })
+          // A view's first filtered read searches the whole tab, so it streams how far it has got.
+          const res =
+            filtered && loaded.current !== forView
+              ? await apiStream<JobListResponse, FilterProgress>(
+                  `${path}&stream=1`,
+                  (p) => !stopped && setProgress(p),
+                  { signal: controller.signal }
+                )
+              : await api<JobListResponse>(path, { signal: controller.signal })
           if (!stopped) {
             onData.current(res, forView)
             setError(undefined)
@@ -569,7 +590,18 @@ export function JobsTab(props: {
             value={searchInput}
             onChange={(e) => setSearchInput(e.target.value)}
           />
-          <kbd aria-hidden="true">/</kbd>
+          {/* With no filter row to say how far a search has got, the box says it, in the hint's place. */}
+          {progress && !activeFields(filters).length ? (
+            <span
+              className="caption"
+              role="status"
+              aria-label={`Searching: read ${formatCount(progress.scanned)} of ${formatCount(progress.total)} jobs`}
+            >
+              {Math.floor((100 * progress.scanned) / Math.max(1, progress.total))}%
+            </span>
+          ) : (
+            <kbd aria-hidden="true">/</kbd>
+          )}
         </label>
       </div>
       <FilterChips
@@ -578,6 +610,7 @@ export function JobsTab(props: {
         failed={detail?.counts.failed ?? 0}
         matched={rows ? total : undefined}
         scanned={scanned}
+        progress={progress}
         onEdit={(field) => setPopover({ field })}
         onApply={(p) => set({ ...p, start: undefined })}
       />

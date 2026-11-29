@@ -217,21 +217,57 @@ describe('job filters', () => {
     assert.deepEqual(await ids({ names: ['welcome'], att: 'exhausted' }), ['1'])
   })
 
-  test('filters read only the newest jobs and say how many; fresh counts arrivals that match', async () => {
-    const cap = LIMITS.filterScan
-    LIMITS.filterScan = 2
+  test('filters read every job, a batch at a time, and sort and page across batches', async () => {
+    const caps = { ...LIMITS }
+    const page = (filter: Record<string, unknown>, more: Partial<Parameters<typeof service.jobs>[2]> = {}) =>
+      service.jobs('t', queue, { tab: 'failed', dir: 'desc', start: 0, pageSize: 10, filter, ...more })
+    const seen = (r: Awaited<ReturnType<typeof page>>) => [r.jobs.map((j) => j.id), r.total, r.scanned]
+    LIMITS.filterScan = 1
     try {
-      const res = await service.jobs('t', queue, {
+      // Job 1 is the oldest: a scan of only the newest jobs would never reach it.
+      const progress: number[] = []
+      const res = await page({ att: 'retried' }, { progress: (p) => progress.push(p.scanned) })
+      assert.deepEqual(seen(res), [['4', '3', '1'], 3, 4])
+      assert.deepEqual(progress, [1, 2, 3, 4])
+      // Priority 5, then the two 0s by id; the second of them is on page 2 of 1.
+      assert.deepEqual(seen(await page({ att: 'retried' }, { sort: 'priority', start: 1, pageSize: 1 })), [['1'], 3, 4])
+      // Past maxSortJobs a page is in queue order (failed: newest finished first), and says so.
+      LIMITS.maxSortJobs = 1
+      const deep = await page({ att: 'retried' }, { sort: 'priority', start: 1, pageSize: 1 })
+      assert.deepEqual([...seen(deep), deep.sort], [['3'], 3, 4, null])
+      assert.match(deep.sortNote ?? '', /queue order/)
+      LIMITS.maxSortJobs = caps.maxSortJobs
+      // Payloads end a batch at the byte budget (3 bytes: one 2-byte payload each), and the search goes on.
+      LIMITS.filterScan = 5_000
+      LIMITS.filterBytes = 3
+      assert.deepEqual(seen(await page({ data: '{}' })), [['4', '3', '2', '1'], 4, 4])
+    } finally {
+      Object.assign(LIMITS, caps)
+    }
+  })
+
+  test('a poll of a filtered page on screen reuses its rows instead of reading the tab again', async () => {
+    let batches = 0
+    const read = (since?: number) =>
+      service.jobs('t', queue, {
         tab: 'failed',
         dir: 'desc',
         start: 0,
         pageSize: 10,
-        filter: { names: ['welcome'] },
+        filter: { names: ['receipt'] },
+        since,
+        progress: () => batches++,
       })
-      assert.deepEqual([res.jobs.map((j) => j.id), res.total, res.scanned], [['3'], 1, 2])
-    } finally {
-      LIMITS.filterScan = cap
-    }
+    const first = await read()
+    assert.equal(batches, 1)
+    const poll = await read(first.now)
+    assert.deepEqual([poll.jobs.map((j) => j.id), poll.total, batches], [['4'], 1, 1])
+    // Any other since is a new read.
+    await read(first.now - 1)
+    assert.equal(batches, 2)
+  })
+
+  test('fresh counts arrivals that match', async () => {
     const fresh = async (filter: Record<string, unknown>) =>
       (await service.jobs('t', queue, { tab: 'failed', dir: 'desc', start: 0, pageSize: 1, filter, since: t + 60_000 }))
         .fresh

@@ -298,6 +298,13 @@ export interface JobSummary {
   dataBytes: number
 }
 
+/** How far a job filter has got, sent with ?stream=1 after each batch: jobs read, jobs in the tab, matches so far. */
+export interface FilterProgress {
+  scanned: number
+  total: number
+  matched: number
+}
+
 export interface JobListResponse {
   jobs: JobSummary[]
   /** Jobs matching the tab and filter. */
@@ -308,9 +315,7 @@ export interface JobListResponse {
   sort: { by: JobSort; dir: SortDir } | null
   /** Set when the requested sort could not be applied, saying why. */
   sortNote?: string
-  /** Present when the filter scans the tab in chunks: continue with ?cursor=nextCursor. */
-  nextCursor?: number | null
-  /** With a filter: how many of the tab's newest jobs were read (filters read at most 5,000). */
+  /** With a filter: how many jobs were read, every job in the tab (5,000 per Redis script). */
   scanned?: number
   /** Jobs that arrived in the tab after ?since= and match the filter; absent on tabs without the pill. */
   fresh?: number

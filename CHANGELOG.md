@@ -3,6 +3,16 @@
 Bullship's releases, newest first. Upgrading is described in the docs under
 [Upgrading](https://bullship.app/docs/upgrading/).
 
+## Unreleased
+
+### Redis
+- Each queue's full reread every 5 minutes now comes at its own turn spread over the 5 minutes.
+  Queues named in sequence, such as `emails-0001` to `emails-0300`, used to be reread all at once.
+
+### Queue list
+- With every queue on one page, the home page polls one list: the attention bar and, up to 20
+  queues, the sidebar are worked out from it instead of asking the server again.
+
 ## 0.2.0 (2026-11-29)
 
 ### Upgrading

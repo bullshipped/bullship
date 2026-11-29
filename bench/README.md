@@ -40,39 +40,42 @@ pnpm bench 300 20000 10
 
 | Measure | Sign-in off | Signed in |
 | --- | ---: | ---: |
-| Start until the queue list shows every queue (ms) | 321 (259–334) | 363 (327–387) |
-| Idle RSS after start (MB) | 94 | 95 |
-| Redis commands per minute, nobody looking | being remeasured¹ | being remeasured¹ |
-| Queue list: peak RSS (MB) | 95 | 97 |
+| Start until the queue list shows every queue (ms) | 269 (226–277) | 357 (313–378) |
+| Idle RSS after start (MB) | 93 | 96 |
+| Redis commands per minute, nobody looking | 619 | 619 |
+| Queue list: peak RSS (MB) | 91 | 100 |
 | Redis connections held | 1 | 1 |
-| Queue list: refresh polled every 2.5 s, median (ms) | 5 (5–6) | 8 (8–9) |
-| Queue list: polled response size (KB) | 43 | 43 |
-| Redis commands per minute, polled | 4557 | 4557 |
-| Queue list: cold refresh, median (ms) | 11 (11–12) | 14 (12–17) |
-| Queue list: Redis CPU per cold refresh, mean (ms) | 2.4 (2.3–6.3) | 2.2 (1.8–4.6) |
+| Queue list: refresh polled every 2.5 s, median (ms) | 5 (5–6) | 8 |
+| Queue list: polled response size (KB) | 41 | 40 |
+| Redis commands per minute, polled | 5027 | 5052 |
+| Queue list: cold refresh, median (ms) | 10 (10–12) | 12 (12–16) |
+| Queue list: Redis CPU per cold refresh, mean (ms) | 2.4 (2.0–4.6) | 2.2 (2.1–4.8) |
 | Queue list: Redis commands per cold refresh | 5 | 5 |
 | Failed jobs page: response size (KB) | 27 | 27 |
-| Failed jobs page: median time (ms) | 4 (4–5) | 4 (3–6) |
-| Failed jobs page: peak RSS (MB) | 96 | 104 |
-| Full search: time (ms) | 28 (24–45) | 25 (22–40) |
-| Full search: peak RSS (MB) | 96 | 104 |
-| 5 concurrent searches: peak RSS (MB) | 96 | 104 |
-| RSS after load, 5 s idle (MB) | 96 | 104 |
+| Failed jobs page: median time (ms) | 4 (3–5) | 4 (4–5) |
+| Failed jobs page: peak RSS (MB) | 97 | 104 |
+| Full search: time (ms) | 24 (22–27) | 21 (21–33) |
+| Full search: peak RSS (MB) | 97 | 104 |
+| 5 concurrent searches: peak RSS (MB) | 97 | 104 |
+| RSS after load, 5 s idle (MB) | 97 | 104 |
 
-¹ The earlier figure counted 60 s and missed the full reread of every queue that runs once every
-5 minutes (all the bench's queue names fell in the same few seconds of that cycle), so it was far
-too low. It will be restored once the measurement covers whole cycles.
+"Nobody looking" counts 5 minutes after the server's first readings and reports them per
+minute, because each queue is reread in full once every 5 minutes, at a turn of its own spread
+over the cycle: a shorter window catches some queues' turns and misses others'. An earlier 60 s
+window gave 46, far too low.
 
-Measured on 28 Nov 2026 on Linux x64, 4 vCPU, Node 26.13, Valkey 8.1, once with sign-in off and
+Measured on 29 Nov 2026 on Linux x64, 4 vCPU, Node 26.13, Valkey 8.1, once with sign-in off and
 once signed in as an admin. Start time runs from launching the process until the queue list
 shows every queue; with sign-in on, creating the admin account is left out.
 
 The queue-list rows time what the UI polls at once on its home view: the queue list, the attention
 bar, the sidebar's list and the sidebar's attention list (four requests, each with a session check
-when signed in). "Polled" is a minute of refreshes 2.5 s apart; "cold" is three refreshes, each
-after 6 s without one, so nothing that warms up while a page polls helps it. Redis CPU is the time
-Redis's main thread spent during a cold refresh, socket reads and writes included; its mean, so
-work done only every few refreshes counts. Rediscovering queues, a SCAN of every key, runs beside
+when signed in). A fleet that fits on one page sends one list of every queue instead, and the
+attention bar and, up to 20 queues, the sidebar are worked out from it in the browser. "Polled" is
+a minute of refreshes 2.5 s apart; "cold" is three refreshes, each after 6 s without one, so
+nothing that warms up while a page polls helps it. Redis CPU is the time Redis's main thread spent
+during a cold refresh, socket reads and writes included; its mean, so work done only every few
+refreshes counts. Rediscovering queues, a SCAN of every key, runs beside
 a request once Bullship's 10-second list of names expires, so no refresh waits for it.
 
 The Redis command rows count what a Redis billed per command, such as Upstash pay-as-you-go,
@@ -86,14 +89,14 @@ quarter of 300 queues busy, about 75. With 4 queues (the big one and 3 others,
 
 | Measure, 4 → 301 queues | Bullship |
 | --- | ---: |
-| Start until the queue list shows every queue (ms) | 365 → 363 |
-| Queue list: peak RSS (MB) | 86 → 97 |
+| Start until the queue list shows every queue (ms) | 333 → 357 |
+| Queue list: peak RSS (MB) | 86 → 100 |
 | Redis connections held | 1 → 1 |
-| Queue list: refresh polled every 2.5 s, median (ms) | 6 → 8 |
-| Queue list: cold refresh, median (ms) | 9 → 14 |
-| Queue list: Redis CPU per cold refresh, mean (ms) | 1.4 → 2.2 |
-| Redis commands per minute, polled | 243 → 4557 |
-| Redis commands per minute, nobody looking | being remeasured¹ |
+| Queue list: refresh polled every 2.5 s, median (ms) | 4 → 8 |
+| Queue list: cold refresh, median (ms) | 6 → 12 |
+| Queue list: Redis CPU per cold refresh, mean (ms) | 1.1 → 2.2 |
+| Redis commands per minute, polled | 243 → 5052 |
+| Redis commands per minute, nobody looking | 29 → 619 |
 
 ## Under load
 

@@ -36,8 +36,9 @@ Everything else it keeps, including metrics history, is in its own [data directo
 ## Commands per minute
 
 Some Redis services bill every command. Bullship asks Redis which queues have new BullMQ events
-with one `XREAD` per 100 queues and reads only those, plus each queue in full every 5 minutes. We're remeasuring what that comes
-to on an idle fleet, so this page gives no figure until we have a reliable one.
+with one `XREAD` per 100 queues and reads only those, plus each queue in full every 5 minutes. In the
+benchmark, 300 queues with no new jobs and nobody looking cost about 620 commands a minute, most
+of them those full rereads, and 4 queues about 30.
 
 ## Redis Cluster
 

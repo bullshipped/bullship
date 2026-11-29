@@ -387,7 +387,7 @@ pnpm bench 300 20000 10
 | --- | ---: | ---: |
 | Start until the queue list shows every queue (ms) | 321 (259–334) | 363 (327–387) |
 | Idle RSS after start (MB) | 94 | 95 |
-| Redis commands per minute, nobody looking | 46 | 58 |
+| Redis commands per minute, nobody looking | being remeasured¹ | being remeasured¹ |
 | Queue list: peak RSS (MB) | 95 | 97 |
 | Redis connections held | 1 | 1 |
 | Queue list: refresh polled every 2.5 s, median (ms) | 5 (5–6) | 8 (8–9) |
@@ -403,6 +403,10 @@ pnpm bench 300 20000 10
 | Full search: peak RSS (MB) | 96 | 104 |
 | 5 concurrent searches: peak RSS (MB) | 96 | 104 |
 | RSS after load, 5 s idle (MB) | 96 | 104 |
+
+¹ The earlier figure counted 60 s and missed the full reread of every queue that runs once every
+5 minutes (all the bench's queue names fell in the same few seconds of that cycle), so it was far
+too low. It will be restored once the measurement covers whole cycles.
 
 Measured on 28 Nov 2026 on Linux x64, 4 vCPU, Node 26.13, Valkey 8.1, once with sign-in off and
 once signed in as an admin. Start time runs from launching the process until the queue list
@@ -434,7 +438,7 @@ quarter of 300 queues busy, about 75. With 4 queues (the big one and 3 others,
 | Queue list: cold refresh, median (ms) | 9 → 14 |
 | Queue list: Redis CPU per cold refresh, mean (ms) | 1.4 → 2.2 |
 | Redis commands per minute, polled | 243 → 4557 |
-| Redis commands per minute, nobody looking | 25 → 58 |
+| Redis commands per minute, nobody looking | being remeasured¹ |
 
 Memory stays flat under load. In a 40-round soak of the same traffic plus two unreachable Redis
 hosts polled every round, Bullship's heap stayed between 26 and 84 MB with no upward trend, RSS

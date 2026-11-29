@@ -464,13 +464,6 @@
         grid-template-columns: repeat(4, 1fr);
         margin-top: 16px;
       }
-      .bench.one {
-        grid-template-columns: 1fr;
-        margin-top: 16px;
-      }
-      .bench.one .row {
-        grid-template-columns: 220px 1fr 130px;
-      }
       .bench.four .row {
         grid-template-columns: 72px 1fr 74px;
         gap: 10px;
@@ -951,10 +944,6 @@
       }
 
       @media (max-width: 860px) {
-        .bench.one .row {
-          grid-template-columns: 110px 1fr 104px;
-          gap: 8px;
-        }
         .srow {
           grid-template-columns: 76px 1fr;
         }
@@ -1322,32 +1311,6 @@
               <span class="val">418 MB</span>
             </div>
             <p class="x">5 s after the last request</p>
-          </div>
-        </div>
-
-        <div class="bench one">
-          <div class="metric">
-            <h3>Redis commands a minute while nobody is looking</h3>
-            <div class="row us">
-              <span class="who">Bullship</span>
-              <div class="track"><div class="fill" data-w="46"></div></div>
-              <span class="val">46 / min</span>
-            </div>
-            <div class="row">
-              <span class="who">Bull Board</span>
-              <div class="track"><div class="fill" data-w="720"></div></div>
-              <span class="val">720 / min</span>
-            </div>
-            <div class="row">
-              <span class="who">Durabull, alerts on every queue</span>
-              <div class="track"><div class="fill" data-w="4818"></div></div>
-              <span class="val">4,818 / min</span>
-            </div>
-            <p class="x">
-              <b>100× fewer</b> while watching every queue. Bullship always keeps history and checks alerts for each
-              queue; Durabull reads queues in the background only for alert rules, so with none it sends 2 a minute and
-              watches nothing. Counted as per-command Redis billing counts them, without PING and INFO.
-            </p>
           </div>
         </div>
 

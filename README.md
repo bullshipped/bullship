@@ -103,19 +103,20 @@ claude mcp add --transport http bullship https://bullship.example.com/api/mcp \
 
 An agent gets the role of its token, never an admin's:
 
-| Token | MCP tools in 0.1.2 |
+| Token | MCP tools |
 | --- | --- |
-| Viewer | `list_connections`, `list_queues`, `get_queue`, `list_jobs`, `get_job`, `get_job_logs`, `list_errors` (failed jobs grouped by error), `list_workers`, `list_alerts` |
-| Operator | The viewer's, plus `retry_job`, `retry_failed_jobs`, `promote_job`, `pause_queue`, `resume_queue` |
+| Viewer | `list_connections`, `list_queues`, `get_queue`, `list_jobs` (by state, job name, error or text in the job data), `get_job`, `get_job_logs`, `list_errors` (failed jobs grouped by error), `get_run_times`, `list_workers`, `list_alerts` |
+| Operator | The viewer's, plus `retry_job`, `retry_failed_jobs`, `promote_job`, `change_job`, `pause_queue`, `resume_queue` |
+| Operator with **Can delete** | The operator's, plus `remove_jobs`: failed jobs with one exact name or error, removed only when a second call confirms the count the first one gave |
 
-In 0.1.2 no tool deletes anything. Redacted fields stay hidden from agents too, and every change
-made through a token is in the activity log, as "Ada via token “claude”".
+**Can delete** is off for new tokens, and nothing over MCP removes a queue or a job that hasn't
+failed. Redacted fields stay hidden from agents too, and every change made through a token is in
+the activity log, as "Ada via token “claude”".
 
-The same token calls the API, on every `/api` route its role allows. Cursor and Codex
-settings are in [MCP server](https://bullship.app/docs/mcp/). The next release adds
-`get_run_times`, `change_job` and `remove_jobs` (failed jobs only, behind a new **Can delete**
-option on tokens) and `BULLSHIP_API_TOKEN` for a token from the environment; they are on `main`
-and listed under Unreleased in the [changelog](https://github.com/bullshipped/bullship/blob/main/CHANGELOG.md).
+The same token calls the API, on every `/api` route its role allows. To give a script or an agent
+a token from the first start, before anyone signs in, set `BULLSHIP_API_TOKEN` (see
+[API tokens](https://bullship.app/docs/api-tokens/#a-token-from-the-environment)). Cursor and Codex
+settings are in [MCP server](https://bullship.app/docs/mcp/).
 
 ## Small on purpose
 

@@ -20,7 +20,7 @@ import type {
   SortDir,
 } from '@bullship/shared'
 import { JOB_SORTS, JOB_TABS } from '@bullship/shared'
-import { api, ApiError, apiStream, formatCount, formatTime, idParts } from './api.ts'
+import { api, ApiError, apiStream, bulkOf, formatCount, formatTime, idParts } from './api.ts'
 import { Dot, Elapsed, NewRowsPill, Skeleton, SortHeader, useAutoUpdate } from './components.tsx'
 import { FilterChips, FilterPopover } from './JobFilters.tsx'
 import { activeFields, filterBody, filterQuery, formatMs, hhmm, readFilters, type FilterField } from './jobFilters.ts'
@@ -411,7 +411,8 @@ export function JobsTab(props: {
   const shownCounts = counts ?? countsNow()
   const n = filtered ? total : (shownCounts?.[tab] ?? 0)
   const nText = formatCount(n)
-  const capped = n > 1000 ? ' Bulk actions change up to 1,000 jobs at a time.' : ''
+  // Retry and promote change at most 1,000 jobs a call.
+  const bulk = bulkOf(n)
   const onMatching = (action: 'retry' | 'promote' | 'remove', verb: string) =>
     run(async () => {
       const res = await postJson<{ done: number; skipped: string[] }>(`${base}/jobs-bulk/${action}`, {
@@ -423,19 +424,21 @@ export function JobsTab(props: {
   const onState = (action: 'retry' | 'promote' | 'clean' | 'drain', state: string, verb: string) =>
     run(async () => {
       const res = await api<{ removed?: number | null }>(`${base}/bulk/${action}?state=${state}`, { method: 'POST' })
-      return res.removed != null ? `Deleted ${formatCount(res.removed)} jobs.` : `${verb} ${nText} jobs.`
+      return res.removed != null
+        ? `Deleted ${formatCount(res.removed)} jobs.`
+        : `${verb} ${action === 'drain' ? nText : bulk.count} jobs.`
     })
   const retry = () =>
     ask({
-      title: `Retry ${nText} failed jobs?`,
-      body: <p>Moves them back to waiting.{capped}</p>,
-      confirmLabel: `Retry ${nText}`,
+      title: `Retry ${bulk.count} failed jobs?`,
+      body: <p>Moves them back to waiting.{bulk.note}</p>,
+      confirmLabel: `Retry ${bulk.count}`,
     }).then((ok) => void (ok && (filtered ? onMatching('retry', 'Retried') : onState('retry', 'failed', 'Retried'))))
   const promote = () =>
     ask({
-      title: `Promote ${nText} delayed jobs?`,
-      body: <p>Moves them to waiting now instead of at their scheduled time.{capped}</p>,
-      confirmLabel: `Promote ${nText}`,
+      title: `Promote ${bulk.count} delayed jobs?`,
+      body: <p>Moves them to waiting now instead of at their scheduled time.{bulk.note}</p>,
+      confirmLabel: `Promote ${bulk.count}`,
     }).then(
       (ok) => void (ok && (filtered ? onMatching('promote', 'Promoted') : onState('promote', 'delayed', 'Promoted')))
     )

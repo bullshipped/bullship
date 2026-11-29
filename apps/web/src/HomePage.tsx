@@ -11,7 +11,7 @@ import type {
 } from '@bullship/shared'
 import { QUEUE_FILTERS, QUEUE_SORTS } from '@bullship/shared'
 import { OTHER_GROUP, QUEUE_FILTER_MATCH, groupQueues, sortQueues, verdictOf, type QueueGroup } from '@bullship/shared'
-import { formatCount, post, usePolled } from './api.ts'
+import { bulkOf, formatCount, post, usePolled } from './api.ts'
 import {
   Dot,
   Frame,
@@ -538,21 +538,22 @@ function AttentionRow({ conn, summary }: { conn: string; summary: QueueSummary }
   const failed = (q ?? summary).counts.failed
 
   const retry = async () => {
+    const bulk = bulkOf(failed)
     const ok = await ask({
-      title: `Retry ${formatCount(failed)} failed jobs?`,
+      title: `Retry ${bulk.count} failed jobs?`,
       body: (
         <p>
-          Moves every failed job in <code>{summary.name}</code> back to waiting. Jobs that partly ran before failing
-          will run again.
+          Moves failed jobs in <code>{summary.name}</code> back to waiting. Jobs that partly ran before failing will run
+          again.{bulk.note}
         </p>
       ),
-      confirmLabel: `Retry ${formatCount(failed)} jobs`,
+      confirmLabel: `Retry ${bulk.count} jobs`,
     })
     if (!ok) return
     setBusy(true)
     try {
       await post(`${base}/bulk/retry?state=failed`)
-      setNote(`Moved ${formatCount(failed)} jobs back to waiting.`)
+      setNote(`Moved ${bulk.count} jobs back to waiting.`)
       reload()
     } catch (e) {
       setNote((e as Error).message)

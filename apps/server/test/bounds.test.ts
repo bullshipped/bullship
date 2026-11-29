@@ -231,18 +231,13 @@ test('bulk actions on chosen or matching jobs act on at most LIMITS.maxBulk jobs
   assert.equal(completed - (await redis.zcard(`${prefix}:big:completed`)), LIMITS.maxBulk)
 })
 
-// The docs, the MCP tool retry_failed_jobs and the route's comment say "up to 1,000 a call", but
-// BullMQ's Queue.retryJobs and promoteJobs call their script again until the state is empty, so one
-// request moves every failed or delayed job. Each script call is bounded; the request is not.
-test(
-  'retrying all failed jobs or promoting all delayed ones moves at most LIMITS.maxBulk a call',
-  { todo: 'Queue.retryJobs and promoteJobs loop until the state is empty' },
-  async () => {
-    await seed('many', LIMITS.maxBulk * 3, ['failed', 'delayed'])
-    const wait = () => redis.llen(`${prefix}:many:wait`)
-    await measure('POST', '/queues/many/bulk/retry?state=failed', {})
-    assert.equal(await wait(), LIMITS.maxBulk, 'retried')
-    await measure('POST', '/queues/many/bulk/promote', {})
-    assert.equal(await wait(), LIMITS.maxBulk * 2, 'promoted')
-  }
-)
+// The docs and the MCP tool retry_failed_jobs promise up to 1,000 a call. BullMQ's Queue.retryJobs
+// and promoteJobs run their script again until the state is empty, so the route must not use them.
+test('retrying all failed jobs or promoting all delayed ones moves at most LIMITS.maxBulk a call', async () => {
+  await seed('many', LIMITS.maxBulk * 3, ['failed', 'delayed'])
+  const wait = () => redis.llen(`${prefix}:many:wait`)
+  await measure('POST', '/queues/many/bulk/retry?state=failed', {})
+  assert.equal(await wait(), LIMITS.maxBulk, 'retried')
+  await measure('POST', '/queues/many/bulk/promote', {})
+  assert.equal(await wait(), LIMITS.maxBulk * 2, 'promoted')
+})

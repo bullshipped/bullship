@@ -3,7 +3,7 @@ import { Pause, Pin, Play, Plus, RotateCcw } from 'lucide-react'
 import { useState } from 'react'
 import type { ErrorTabResponse, QueueDetail, QueueErrorsResponse } from '@bullship/shared'
 import { verdictOf } from '@bullship/shared'
-import { formatCount, post, usePolled } from './api.ts'
+import { bulkOf, formatCount, post, usePolled } from './api.ts'
 import { Action, Frame, LoadError, NotFound, useConfirm, useHold } from './components.tsx'
 import { ErrorsTab } from './ErrorsTab.tsx'
 import { HistoryTab } from './HistoryTab.tsx'
@@ -76,20 +76,21 @@ export function QueuePage({
 
   const failedCount = detail?.counts.failed ?? 0
   const retryFailed = async () => {
+    const bulk = bulkOf(failedCount)
     const ok = await ask({
-      title: `Retry ${formatCount(failedCount)} failed jobs?`,
+      title: `Retry ${bulk.count} failed jobs?`,
       body: (
         <p>
-          Moves every failed job in <code>{queue}</code> back to waiting.
+          Moves failed jobs in <code>{queue}</code> back to waiting.{bulk.note}
         </p>
       ),
-      confirmLabel: `Retry ${formatCount(failedCount)} jobs`,
+      confirmLabel: `Retry ${bulk.count} jobs`,
     })
     if (!ok) return
     setBusy(true)
     try {
       await post(`${base}/bulk/retry?state=failed`)
-      setNote(`Moved ${formatCount(failedCount)} jobs from failed back to waiting.`)
+      setNote(`Moved ${bulk.count} jobs from failed back to waiting.`)
       reload()
     } catch (e) {
       setNote((e as Error).message)

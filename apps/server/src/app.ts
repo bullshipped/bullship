@@ -651,7 +651,11 @@ export function createApi(
     return c.json({ ok: true, done, skipped })
   })
 
-  /** Bulk retry/promote are batched inside BullMQ's scripts; clean is capped per call; drain empties the wait list. */
+  /**
+   * Retry, promote and clean act on at most LIMITS.maxBulk jobs a call; drain empties the wait list.
+   * Retry and promote run BullMQ's script once through the queue's backend: Queue.retryJobs and
+   * promoteJobs call it again until the state is empty, however many jobs that is.
+   */
   q.post('/:queue/bulk/:action{retry|promote|clean|drain}', async (c) => {
     const state = parseState(c.req.query('state'))
     const action = c.req.param('action')
@@ -663,11 +667,11 @@ export function createApi(
     const count = await service.mutate(c.req.param('conn')!, c.req.param('queue'), async (queue) => {
       if (action === 'retry') {
         if (!RETRYABLE.has(state)) throw new BadRequest('Only failed or completed jobs can be retried')
-        await queue.retryJobs({ state: state as 'failed' | 'completed', count: LIMITS.maxBulk })
+        await queue.backend.retryFinishedJobs(state as 'failed' | 'completed', LIMITS.maxBulk)
         return null
       }
       if (action === 'promote') {
-        await queue.promoteJobs({ count: LIMITS.maxBulk })
+        await queue.backend.promoteJobs(LIMITS.maxBulk)
         return null
       }
       if (action === 'drain') {

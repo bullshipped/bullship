@@ -11,6 +11,10 @@ Bullship's releases, newest first. Upgrading is described in the docs under
   The jobs list used to work it out only when a poll redrew the table, so it jumped by about 3 s
   at uneven moments, and its text changed width as it went from `946 ms` to `5.47 s` to `5.4 s`.
   Past a minute it moved in 6 s steps (`1.1 min`), and the Workers tab showed `1 min` for a minute.
+- Retry all failed and Promote all delayed change at most 1,000 jobs a call, as the docs and the
+  MCP tool `retry_failed_jobs` said. They used to keep going until every failed or delayed job had
+  moved, however many there were. The confirm dialog says when a queue has more than 1,000, and
+  running it again moves the next 1,000.
 
 ### Redaction
 - A secret in a URL's query string is hidden in errors, logs and error groups, such as the token

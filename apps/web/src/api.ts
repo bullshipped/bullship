@@ -292,3 +292,16 @@ export function formatBytes(n: number): string {
 export function formatCount(n: number): string {
   return n.toLocaleString()
 }
+
+/** Retry, promote and clean change at most this many jobs a call (LIMITS.maxBulk on the server). */
+export const MAX_BULK = 1000
+/** How many of n jobs one bulk call changes, and a sentence saying so when that is fewer than n. */
+export function bulkOf(n: number): { count: string; note: string } {
+  return {
+    count: formatCount(Math.min(n, MAX_BULK)),
+    note:
+      n > MAX_BULK
+        ? ` Up to ${formatCount(MAX_BULK)} at a time: the first ${formatCount(MAX_BULK)} of ${formatCount(n)} now; run it again for the rest.`
+        : '',
+  }
+}

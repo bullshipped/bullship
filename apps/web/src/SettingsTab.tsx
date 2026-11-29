@@ -6,7 +6,7 @@
 import { AlertTriangle, Copy } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import type { LimitRecord, QueueSettings } from '@bullship/shared'
-import { api, formatAgo, formatCount, post, usePolled } from './api.ts'
+import { api, bulkOf, formatAgo, formatCount, post, usePolled } from './api.ts'
 import { useDenied } from './auth.tsx'
 import { Skeleton } from './components.tsx'
 import { go, homeHref } from './router.ts'
@@ -192,11 +192,15 @@ export function SettingsTab(props: {
     })
 
   const retryAll = async () => {
-    const n = formatCount(counts.failed)
+    const { count: n, note } = bulkOf(counts.failed)
     if (
       !(await ask({
         title: `Retry ${n} failed jobs?`,
-        body: <p>Moves every failed job in {queue} back to waiting.</p>,
+        body: (
+          <p>
+            Moves failed jobs in {queue} back to waiting.{note}
+          </p>
+        ),
         confirmLabel: `Retry ${n}`,
       }))
     )
@@ -207,11 +211,15 @@ export function SettingsTab(props: {
     })
   }
   const promoteAll = async () => {
-    const n = formatCount(counts.delayed)
+    const { count: n, note } = bulkOf(counts.delayed)
     if (
       !(await ask({
         title: `Promote ${n} delayed jobs?`,
-        body: <p>Runs every delayed job in {queue} now instead of waiting for its delay.</p>,
+        body: (
+          <p>
+            Runs delayed jobs in {queue} now instead of waiting for their delay.{note}
+          </p>
+        ),
         confirmLabel: `Promote ${n}`,
       }))
     )

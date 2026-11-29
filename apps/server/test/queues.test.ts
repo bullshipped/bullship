@@ -392,7 +392,8 @@ describe('queue settings', () => {
     const name = 'limits'
     const queue = new Queue(name, { connection: { url }, prefix })
     try {
-      await queue.waitUntilReady()
+      // BullMQ writes the queue's meta hash just after waitUntilReady resolves, without waiting for it.
+      while (!(await redis.exists(`${prefix}:${name}:meta`))) await new Promise((r) => setTimeout(r, 10))
       let s = await service.queueSettings('t', name)
       assert.deepEqual([s.concurrency, s.rate, s.setFromBullship.concurrency], [null, null, undefined])
 

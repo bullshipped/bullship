@@ -18,10 +18,17 @@ export default defineConfig({
       customCss: ['./src/styles/bullship.css'],
       // Fetch Geist alongside the stylesheet, not after it, so the first paint already has it
       // instead of showing the fallback font and swapping.
-      head: ['Geist-Variable', 'GeistMono-Variable'].map((name) => ({
-        tag: 'link',
-        attrs: { rel: 'preload', href: `/docs/fonts/${name}.woff2`, as: 'font', type: 'font/woff2', crossorigin: '' },
-      })),
+      head: [
+        ...['Geist-Variable', 'GeistMono-Variable'].map((name) => ({
+          tag: 'link',
+          attrs: { rel: 'preload', href: `/docs/fonts/${name}.woff2`, as: 'font', type: 'font/woff2', crossorigin: '' },
+        })),
+        // The landing page's link preview, the logo and the headline, served from its public/.
+        { tag: 'meta', attrs: { property: 'og:image', content: 'https://bullship.app/social-preview.png' } },
+        { tag: 'meta', attrs: { name: 'twitter:image', content: 'https://bullship.app/social-preview.png' } },
+        { tag: 'meta', attrs: { property: 'og:image:width', content: '1280' } },
+        { tag: 'meta', attrs: { property: 'og:image:height', content: '640' } },
+      ],
       components: {
         SiteTitle: './src/components/SiteTitle.astro',
         SocialIcons: './src/components/SocialIcons.astro',

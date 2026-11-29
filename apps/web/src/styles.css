@@ -206,9 +206,28 @@ input, select { height: var(--control-h); padding: 0 10px; border: 0; border-rad
 .spark .ok { fill: var(--bar); }
 .spark .bad { fill: var(--red); }
 .spark .base { fill: var(--border); }
+/*
+ * The queue list's minute readout (SparkHover.tsx). Everything is placed with transforms and
+ * ignores the pointer, so nothing it draws moves the layout or steals a click from the row.
+ * The tooltip is inverted against the page, like the error and worker charts' tooltips.
+ */
+.qrow .spark { touch-action: pan-y; }
+.spark-band, .spark-cursor { position: absolute; top: 0; left: 0; pointer-events: none; }
+.spark-band { bottom: 0; background: color-mix(in oklab, var(--fg) 8%, transparent); }
+.spark-cursor { border-radius: 3px; box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--fg) 55%, transparent); background: color-mix(in oklab, var(--fg) 8%, transparent); }
+.spark-tip { position: fixed; z-index: 50; top: 0; left: 0; bottom: auto; display: grid; gap: 2px; min-width: 148px; padding: 6px 10px; border-radius: 6px; background: light-dark(#171717, #ededed); color: light-dark(#fff, #0a0a0a); font: 400 var(--text-sm)/16px var(--sans); font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: none; }
+.spark-tip b { font-weight: 500; color: inherit; }
+.spark-tip-head { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 2px; }
+.spark-tip-ago { opacity: 0.6; }
+.spark-tip-row { display: flex; align-items: center; gap: 6px; }
+.spark-tip-row .num { margin-left: auto; padding-left: 12px; }
+.spark-tip-row i { width: 8px; height: 8px; border-radius: 2px; }
+.spark-tip-row i.ok { background: var(--bar); }
+.spark-tip-row i.bad { background: var(--red); }
+.spark-tip-bad { color: light-dark(#ff8a8a, #c8102e); }
 
 /* Queue table: a listbox laid out as a grid, styled like .table */
-.qtable { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: clip; }
+.qtable { position: relative; display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: clip; }
 .qrow { all: unset; box-sizing: border-box; display: grid; grid-template-columns: minmax(200px, 1.2fr) 120px 80px 72px 120px 80px 80px minmax(140px, 1fr); gap: var(--space-4); align-items: center; min-height: 37px; padding: 0 var(--space-4); border-bottom: 1px solid var(--border); cursor: pointer; font-variant-numeric: tabular-nums; }
 .qrow:last-child { border-bottom: 0; }
 .qrow.head { cursor: default; min-height: 33px; background: var(--sidebar); }

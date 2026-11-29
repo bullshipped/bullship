@@ -26,6 +26,7 @@ import {
   useHold,
 } from './components.tsx'
 import { verdict } from './QueueHealth.tsx'
+import { SparkHover } from './SparkHover.tsx'
 import { go, homeHref, isTyping, queueHref, settingsHref, withParams } from './router.ts'
 
 const enc = encodeURIComponent
@@ -141,6 +142,7 @@ export function HomePage({
   const { data: attention } = usePolled<QueueListResponse>(attentionPath(conn), 5_000)
   const hold = useHold((!!data && !!attention) || !!error)
 
+  const tableRef = useRef<HTMLDivElement>(null)
   // "/" focuses the name filter.
   const filterRef = useRef<HTMLInputElement>(null)
   useEffect(() => {
@@ -239,7 +241,7 @@ export function HomePage({
             <kbd aria-hidden="true">/</kbd>
           </label>
         </div>
-        <div className="qtable" aria-label="Queues">
+        <div className="qtable" aria-label="Queues" ref={tableRef}>
           <div className="qrow head">
             {(
               [
@@ -296,6 +298,7 @@ export function HomePage({
                 )
               })
             : rows.map((q) => <QueueRow key={q.name} q={q} conn={conn} sel={sel} onSelect={(n) => set({ sel: n })} />)}
+          <SparkHover table={tableRef} rows={rows} generatedAt={data?.generatedAt} />
           {view && (groups ? groups.length === 0 : rows.length === 0) && (
             <p className="caption empty">
               {search
@@ -318,7 +321,8 @@ export function HomePage({
         ) : (
           <p className="caption hint">
             Click a column to sort. Completed counts the jobs Redis still keeps, which <code>removeOnComplete</code>{' '}
-            caps. <kbd>j</kbd> <kbd>k</kbd> move between queues, <kbd>Enter</kbd> opens one.
+            caps. <kbd>j</kbd> <kbd>k</kbd> move between queues, <kbd>←</kbd> <kbd>→</kbd> step through a queue's last
+            30 minutes, <kbd>Enter</kbd> opens one.
           </p>
         )}
       </div>

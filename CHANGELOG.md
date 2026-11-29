@@ -3,7 +3,7 @@
 Bullship's releases, newest first. Upgrading is described in the docs under
 [Upgrading](https://bullship.app/docs/upgrading/).
 
-## Unreleased
+## 0.2.1 (2026-11-29)
 
 ### Redis
 - Each queue's full reread every 5 minutes now comes at its own turn spread over the 5 minutes.

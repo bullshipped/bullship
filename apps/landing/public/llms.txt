@@ -10,6 +10,7 @@ Every docs page is also available as Markdown: add `.md` to its path, as in http
 
 - [Quick start](https://bullship.app/docs/quick-start.md): run Bullship against your Redis in a minute
 - [Install](https://bullship.app/docs/install.md): Docker, Compose, `npx bullship` and Node
+- [Set up with an agent](https://bullship.app/docs/agent-setup.md): steps for a coding agent that runs Bullship next to a project
 - [Configuration](https://bullship.app/docs/configuration.md): every environment variable
 - [Connections](https://bullship.app/docs/connections.md): several Redis, key prefixes and queue grouping
 

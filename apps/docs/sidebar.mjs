@@ -3,7 +3,7 @@
 export const sidebar = [
   {
     label: 'Start',
-    items: ['index', 'quick-start', 'install'],
+    items: ['index', 'quick-start', 'install', 'agent-setup'],
   },
   {
     label: 'Configure',

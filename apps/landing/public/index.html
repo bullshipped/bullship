@@ -325,6 +325,30 @@
         font-size: 11.5px;
         color: var(--fg);
       }
+      .cmd-tabs {
+        display: flex;
+        justify-content: center;
+        gap: 4px;
+        height: 28px;
+        margin: 24px auto -24px;
+      }
+      .cmd-tabs button {
+        border: 0;
+        border-radius: 6px;
+        padding: 0 10px;
+        background: none;
+        color: var(--muted);
+        font: 500 13px var(--sans);
+        cursor: pointer;
+      }
+      .cmd-tabs button[aria-selected='true'] {
+        background: var(--hover);
+        color: var(--fg);
+      }
+      .cmd[hidden],
+      .cmd-note[hidden] {
+        display: none;
+      }
       .ctas {
         display: flex;
         justify-content: center;
@@ -628,10 +652,6 @@
         align-items: flex-start;
         font-size: 13px;
         color: var(--muted);
-      }
-      .method p {
-        margin: 0;
-        max-width: 760px;
       }
       .method code {
         font-size: 12.5px;
@@ -1214,7 +1234,11 @@
           whether you have 3 queues or 300.
         </p>
 
-        <div class="cmd" role="group" aria-label="Install command">
+        <div class="cmd-tabs" role="tablist" aria-label="How to set it up">
+          <button role="tab" aria-selected="true" data-tab="docker">Docker</button>
+          <button role="tab" aria-selected="false" data-tab="agent">With your agent</button>
+        </div>
+        <div class="cmd" data-for="docker" role="group" aria-label="Install command">
           <span class="prompt">$</span>
           <code id="cmd-text"
             >docker run -p 3200:3200 -v bullship:/data
@@ -1227,16 +1251,30 @@
             Copy
           </button>
         </div>
-        <p class="cmd-note">
+        <div class="cmd" data-for="agent" role="group" aria-label="Prompt for your coding agent" hidden>
+          <span class="prompt">›</span>
+          <code
+            >Set up Bullship, the open-source BullMQ dashboard, for this project. Instructions:
+            https://bullship.app/docs/agent-setup.md</code
+          >
+          <button
+            class="copy"
+            data-copy="Set up Bullship, the open-source BullMQ dashboard, for this project. Instructions: https://bullship.app/docs/agent-setup.md"
+          >
+            Copy prompt
+          </button>
+        </div>
+        <p class="cmd-note" data-for="docker">
           Then open <code>http://localhost:3200</code> and create the admin account. Prefer Compose or Node?
           <a href="#self-host">See self-hosting</a>.
+        </p>
+        <p class="cmd-note" data-for="agent" hidden>
+          Paste it into Claude Code, Cursor or Codex. <a href="/docs/agent-setup/">What it tells the agent</a>.
         </p>
 
         <div class="ctas">
           <a class="btn primary" href="https://demo.bullship.app">Try the live demo →</a>
-          <a class="btn" href="https://github.com/bullshipped/bullship"
-            ><svg width="16" height="16"><use href="#gh" /></svg>View on GitHub</a
-          >
+          <a class="btn" href="/docs/quick-start/">Get started</a>
         </div>
 
         <div class="trust">
@@ -1463,15 +1501,6 @@
         </div>
 
         <div class="method">
-          <p>
-            301 queues, one holding 20,000 failed jobs with 10 KB payloads (264 MB in Redis), the small queues with 24
-            hours of worker metrics and connected workers; the small run keeps that queue and 3 others. Bullship built
-            from main (23895d3) with sign-in on, Bull Board CLI 9.14.0, Durabull v1.49.0. Linux x64, 4 vCPU, Node 26.13,
-            Bun 1.4.4, Valkey 8.1. Medians of three interleaved runs, 28 Nov 2026. Start ends when the queue list shows
-            every queue, as a first page load would; for Durabull that includes the queue discovery its UI starts.
-            Durabull's idle figure includes its embedded PGlite database. The two search cards come from a later run, 29
-            Nov 2026, on build 96f221d, whose filters read every job in the tab, 5,000 per Redis script.
-          </p>
           <a class="btn small" href="https://github.com/bullshipped/bullship/blob/main/bench/compare.ts"
             >Reproduce: <code>pnpm bench</code> →</a
           >
@@ -1929,6 +1958,15 @@ claude mcp add --transport http bullship \
         )
         fills.forEach((f) => io.observe(f))
       }
+      // The hero's Docker / With your agent tabs swap the command box and the note under it.
+      document.querySelectorAll('.cmd-tabs button').forEach((tab) =>
+        tab.addEventListener('click', () => {
+          document.querySelectorAll('.cmd-tabs button').forEach((t) => t.setAttribute('aria-selected', t === tab))
+          document
+            .querySelectorAll('.hero [data-for]')
+            .forEach((el) => (el.hidden = el.dataset.for !== tab.dataset.tab))
+        })
+      )
     </script>
   </body>
 </html>

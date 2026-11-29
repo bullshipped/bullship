@@ -2,8 +2,8 @@
 # version tag (v0.1.0) is pushed. The tag must match the version in apps/server/package.json.
 # Tags: 0.1.0, 0.1, and latest for releases without a prerelease suffix. CI (ci.yml) runs first,
 # so a tag whose checks fail publishes nothing. The npm job then publishes the package to npm, the
-# mcp-registry job publishes server.json to the MCP Registry and the demo job deploys the tag to
-# the live demo, each after a `release` reviewer approves it.
+# mcp-registry job publishes server.json to the MCP Registry, the demo job deploys the tag to the
+# live demo and the site job deploys it to bullship.app, each after a `release` reviewer approves it.
 name: Release image
 
 on:
@@ -258,3 +258,74 @@ jobs:
             echo "::error::https://$DEMO_HOST/api/health answers $code $redirect"
             exit 1
           fi
+
+  # Deploys bullship.app, the landing page and the docs at /docs, from the tagged commit, so the
+  # live site describes the release people install and never main's unreleased changes. It runs
+  # once the image and the npm package are out, and after a `release` reviewer approves it.
+  # CLOUDFLARE_API_TOKEN (Workers Scripts Write on the account) is stored only in the `release`
+  # environment. A prerelease tag doesn't move the site. RELEASING.md step 9.
+  site:
+    name: Deploy bullship.app
+    needs: [image, npm]
+    if: github.repository == 'bullshipped/bullship' && !contains(github.ref_name, '-')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: release
+      url: https://bullship.app/docs/
+    permissions:
+      contents: read
+    concurrency:
+      group: site-deploy
+      cancel-in-progress: false
+    env:
+      CLOUDFLARE_ACCOUNT_ID: 1f0b325ee68434d6003a0ba19d955076
+      WRANGLER_SEND_METRICS: 'false'
+      # Pinned like the actions; Dependabot doesn't see it, so move it by hand.
+      WRANGLER_VERSION: 4.169.0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the tag matches the package version
+        run: |
+          version=$(node -p "require('./apps/server/package.json').version")
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match apps/server/package.json version $version"
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+
+      - run: pnpm install --frozen-lockfile
+      # Into apps/landing/public/docs, which the deploy serves at /docs.
+      - run: pnpm --filter @bullship/docs build
+
+      - name: Deploy the bullship-landing Worker
+        working-directory: apps/landing
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: npx -y "wrangler@$WRANGLER_VERSION" deploy
+
+      # The Install page names the version, so it shows when the new docs are live.
+      - name: Check bullship.app/docs shows this release
+        run: |
+          for _ in 1 2 3 4 5 6; do
+            if curl -fsS "https://bullship.app/docs/install/?v=$GITHUB_RUN_ID" | grep -q "bullship@$VERSION"; then exit 0; fi
+            sleep 10
+          done
+          echo "::error::https://bullship.app/docs/install/ doesn't show bullship@$VERSION after the deploy"
+          exit 1
+
+      # Tells Bing and the other IndexNow engines which pages changed (apps/landing/README.md).
+      - name: Send the sitemaps' URLs to IndexNow
+        run: |
+          urls=$({ curl -fsS https://bullship.app/sitemap.xml; curl -fsS https://bullship.app/docs/sitemap-0.xml; } |
+            grep -o '<loc>[^<]*' | cut -c6- | jq -Rsc '{host: "bullship.app", key: "bd85b30f498e214c63be45ac78e85108", urlList: split("\n")[:-1]}')
+          code=$(curl -sS -o /dev/null -w '%{http_code}' https://api.indexnow.org/indexnow -H 'Content-Type: application/json' -d "$urls")
+          case "$code" in 200|202) ;; *) echo "::warning::IndexNow answered $code" ;; esac

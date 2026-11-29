@@ -3,7 +3,10 @@ title: Install
 description: Run Bullship from the Docker image, with Compose, from npm, or from source.
 ---
 
-import { Tabs, TabItem } from '@astrojs/starlight/components'
+import { Code, Tabs, TabItem } from '@astrojs/starlight/components'
+import { version } from '../../../../server/package.json'
+
+export const minor = version.split('.').slice(0, 2).join('.')
 
 Bullship is one Node server with the UI built in. Pick how you run it; the settings are the same
 [environment variables](/docs/configuration/) everywhere.
@@ -13,18 +16,16 @@ Bullship is one Node server with the UI built in. Pick how you run it; the setti
 The image is `ghcr.io/bullshipped/bullship`, for amd64 and arm64. Every release is tagged with its
 version, its minor version and `latest`:
 
-| Tag      | Follows                                        |
-| -------- | ---------------------------------------------- |
-| `0.1.2`  | That release only                              |
-| `0.1`    | The newest `0.1.x` release                     |
-| `latest` | The newest release without a prerelease suffix |
+| Tag                    | Follows                                        |
+| ---------------------- | ---------------------------------------------- |
+| <code>{version}</code> | That release only                              |
+| <code>{minor}</code>   | The newest <code>{minor}.x</code> release      |
+| `latest`               | The newest release without a prerelease suffix |
 
-```sh
-docker run -d --name bullship -p 3200:3200 \
-  -v bullship-data:/data \
-  -e REDIS_URL=redis://your-redis:6379 \
-  ghcr.io/bullshipped/bullship:0.1
-```
+<Code
+  lang="sh"
+  code={`docker run -d --name bullship -p 3200:3200 \\\n  -v bullship-data:/data \\\n  -e REDIS_URL=redis://your-redis:6379 \\\n  ghcr.io/bullshipped/bullship:${minor}`}
+/>
 
 The image is Node plus one bundled server file and the UI, with no `node_modules`. It runs as the
 non-root `node` user (uid 1000), keeps its data in `/data`, and has a health check on
@@ -94,9 +95,7 @@ git, so passwords in the URLs stay local.
 The `bullship` package is the bundled server and its UI with no dependencies, so it needs only
 Node 24 or newer. Run it without installing:
 
-```sh
-REDIS_URL=redis://localhost:6379 npx bullship@0.1.2          # http://localhost:3200
-```
+<Code lang="sh" code={`REDIS_URL=redis://localhost:6379 npx bullship@${version}          # http://localhost:3200`} />
 
 or install it once and run the `bullship` command:
 

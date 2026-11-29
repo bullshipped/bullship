@@ -37,8 +37,8 @@ See [Connections](/docs/connections/) for examples.
 | `BULLSHIP_ALLOWED_HOSTS` | | Host names people open Bullship at besides `BULLSHIP_URL`'s, comma-separated; `*` allows any (see [Security](/docs/security/#host-names)) |
 | `BULLSHIP_TRUSTED_PROXIES` | | Addresses or CIDRs of your reverse proxies, comma-separated, so sign-in rate limits count the client address they forward |
 | `BULLSHIP_METRICS_TOKEN` | | The bearer token Prometheus sends to [`/api/metrics`](/docs/prometheus/) |
-| `BULLSHIP_API_TOKEN` | | **Next release.** An [API token](/docs/api-tokens/#a-token-from-the-environment) from the environment, `bsk_` and 32 to 96 letters or digits, for the API and MCP before anyone signs in |
-| `BULLSHIP_API_TOKEN_ROLE` | `viewer` | **Next release.** `viewer` or `operator`: the role of `BULLSHIP_API_TOKEN` |
+| `BULLSHIP_API_TOKEN` | | An [API token](/docs/api-tokens/#a-token-from-the-environment) from the environment, `bsk_` and 32 to 96 letters or digits, for the API and MCP before anyone signs in |
+| `BULLSHIP_API_TOKEN_ROLE` | `viewer` | `viewer` or `operator`: the role of `BULLSHIP_API_TOKEN` |
 
 ## Email
 
@@ -53,7 +53,7 @@ See [Connections](/docs/connections/) for examples.
 | --- | --- | --- |
 | `BULLSHIP_DATA_DIR` | `~/.bullship`, `/data` in the image | Where accounts, saved connections, alerts, metrics history and the activity log are kept (see [Data and backups](/docs/data-and-backups/)) |
 | `BULLSHIP_HISTORY_DAYS` | `30` | Days of [metrics history](/docs/metrics-history/) to keep, 1 to 90 (90 adds a 90-day range); `0` turns it off |
-| `BULLSHIP_HISTORY_INTERVAL` | `15` | **Next release.** Seconds between [metrics history](/docs/metrics-history/) readings of each busy queue, 15 to 60. Longer sends Redis fewer commands, for Redis billed per command such as Upstash pay-as-you-go; wait and run times then come from fewer sampled jobs |
+| `BULLSHIP_HISTORY_INTERVAL` | `15` | Seconds between [metrics history](/docs/metrics-history/) readings of each busy queue, 15 to 60. Longer sends Redis fewer commands, for Redis billed per command such as Upstash pay-as-you-go; wait and run times then come from fewer sampled jobs |
 | `BULLSHIP_LOG` | | `requests` prints one line per request |
 | `PORT` | `3200` | The port to listen on |
 | `HOST` | `0.0.0.0` | The address to listen on |

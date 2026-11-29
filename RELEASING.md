@@ -2,7 +2,8 @@
 
 A release is a version in `apps/server/package.json`, a CHANGELOG entry, a git tag, the
 `bullship` package on npm and an image on GHCR. Pushing the tag publishes both from GitHub
-Actions; npm, the MCP Registry and the demo wait for a reviewer of the `release` environment.
+Actions; npm, the MCP Registry, the demo and bullship.app wait for a reviewer of the `release`
+environment.
 
 The short way, from an up-to-date, clean main, once the CHANGELOG's **Unreleased** section says
 what the release changes, and nothing still calls what ships in it "the next release": the
@@ -65,6 +66,21 @@ deployments** (steps 5 to 8). The steps in full:
    start, when the Box doesn't run the tagged commit afterwards, when Bullship answers anything
    but 200 for `Host: demo.bullship.app` (a 421 means `BULLSHIP_URL` or `BULLSHIP_ALLOWED_HOSTS`
    is wrong), and when the demo is public but `.amp/box.yaml` doesn't set `BULLSHIP_AUTH: viewer`.
+9. Site: the same workflow's `site` job deploys the tag's landing page and docs to
+   https://bullship.app once the image and npm jobs are done, so it shows up for approval after
+   them. It fails when https://bullship.app/docs/install/ doesn't show `bullship@<version>`
+   afterwards, and skips prerelease tags. It needs `CLOUDFLARE_API_TOKEN` in the `release`
+   environment: a Cloudflare API token with **Account › Workers Scripts › Edit** on the account
+   that holds bullship.app.
+
+## The site
+
+bullship.app moves only when a release is tagged, like the demo, so main can document what isn't
+released yet. The Install page takes its version from `apps/server/package.json`. To fix the live
+site between releases, cut a patch release, or deploy a branch made from the latest tag with the
+fix cherry-picked, by hand as in `apps/landing/README.md`. Tags up to v0.1.2 have no `site` job,
+and don't deploy v0.1.2's own docs: they still say Bullship sends 46 Redis commands a minute at
+idle, which is wrong.
 
 ## The demo
 

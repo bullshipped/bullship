@@ -3,12 +3,14 @@
 The page for bullship.app: one static HTML file with its fonts and screenshots in `public/`, and
 no build step. Open `public/index.html` in a browser to work on it.
 
-The docs at bullship.app/docs are built into `public/docs/` (ignored by git) from `apps/docs`, so
-build them first, then deploy with `npx wrangler deploy` from this directory, signed in to the
-Cloudflare account that holds the bullship.app zone:
+The docs at bullship.app/docs are built into `public/docs/` (ignored by git) from `apps/docs`.
+Each release deploys both from its tag: the `site` job in `.github/workflows/release-image.yml`
+(RELEASING.md step 9). Main runs ahead of the release, so to deploy by hand, build from the tag,
+signed in to the Cloudflare account that holds the bullship.app zone:
 
 ```sh
-pnpm --filter @bullship/docs build
+git worktree add /tmp/site "$(git tag --sort=-v:refname | head -1)" && cd /tmp/site
+pnpm install --frozen-lockfile && pnpm --filter @bullship/docs build
 cd apps/landing && npx wrangler deploy
 ```
 

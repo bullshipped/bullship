@@ -845,6 +845,148 @@
         color: var(--faint);
       }
 
+      /* Agents: setup on the left, an example agent session on the right */
+      .agents {
+        display: grid;
+        grid-template-columns: 5fr 7fr;
+        gap: 48px;
+        align-items: start;
+        margin-top: 56px;
+      }
+      .setup {
+        min-width: 0;
+      }
+      .setup ol {
+        list-style: none;
+        counter-reset: s;
+        padding: 0;
+        margin: 14px 0 22px;
+      }
+      .setup li {
+        position: relative;
+        padding: 0 0 22px 40px;
+        counter-increment: s;
+      }
+      .setup li::before {
+        content: counter(s);
+        position: absolute;
+        left: 0;
+        top: 0;
+        width: 26px;
+        height: 26px;
+        display: grid;
+        place-items: center;
+        border: 1px solid var(--border);
+        border-radius: 50%;
+        font: 500 13px var(--mono);
+        background: var(--bg);
+      }
+      .setup li:not(:last-child)::after {
+        content: '';
+        position: absolute;
+        left: 13px;
+        top: 30px;
+        bottom: 4px;
+        border-left: 1px solid var(--border);
+      }
+      .setup h4 {
+        margin: 2px 0 4px;
+        font-size: 16px;
+        font-weight: 600;
+      }
+      .setup p {
+        margin: 0 0 10px;
+        font-size: 14px;
+        color: var(--muted);
+      }
+      .setup a {
+        font-size: 14px;
+      }
+      .chat {
+        min-width: 0;
+        margin: 0;
+        background: var(--bg);
+      }
+      .chat-body {
+        padding: 20px 22px 8px;
+        font-size: 14px;
+      }
+      .chat .ask {
+        margin: 0 0 14px auto;
+        width: fit-content;
+        max-width: 80%;
+        padding: 8px 12px;
+        border-radius: 10px;
+        background: var(--sel);
+      }
+      .chat .say {
+        margin: 2px 0 16px;
+        line-height: 1.55;
+      }
+      .chat .call {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin: 0 0 6px;
+        font: 12.5px var(--mono);
+      }
+      .chat .call::before {
+        content: '';
+        flex: none;
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: var(--green);
+      }
+      .chat .call b {
+        font-weight: 500;
+      }
+      .chat .call .args {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        color: var(--faint);
+      }
+      .chat .out {
+        margin: 0 0 14px 17px;
+        padding: 8px 12px;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        background: var(--code);
+        font: 12px/1.7 var(--mono);
+        color: var(--muted);
+        white-space: pre;
+        overflow-x: auto;
+      }
+      .chat .out .q {
+        display: inline-block;
+        width: 18ch;
+        color: var(--fg);
+      }
+      .chat .out .n {
+        display: inline-block;
+        width: 6ch;
+        color: var(--fg);
+      }
+      .chat .out .bad {
+        color: var(--red);
+      }
+      .chat .out.ok {
+        color: var(--green);
+      }
+      .chat figcaption {
+        padding: 11px 22px;
+        border-top: 1px solid var(--border);
+        background: var(--sidebar);
+        font-size: 12.5px;
+        color: var(--muted);
+      }
+      .chat figcaption b {
+        color: var(--fg);
+        font-weight: 500;
+      }
+
       /* Built */
       .built {
         display: grid;
@@ -950,6 +1092,7 @@
         .bench,
         .bench.two,
         .steps,
+        .agents,
         .more {
           grid-template-columns: 1fr;
         }
@@ -1543,39 +1686,60 @@ reverse_proxy localhost:3200</pre>
             the job and its error, and retry or pause, as a token with its own role.
           </p>
         </div>
-        <div class="steps">
-          <div class="step">
-            <h4>Create an API token</h4>
-            <p>
-              In Settings › API tokens. A viewer token only reads; an operator token may also retry and pause, and
-              deletes only with Can delete on.
-            </p>
-            <pre class="snip">Authorization: Bearer bsk_…</pre>
-          </div>
-          <div class="step">
-            <h4>Connect your agent</h4>
-            <p>Streamable HTTP at <code>/api/mcp</code>. For Claude Code:</p>
-            <pre class="snip">
-claude mcp add \
-  --transport http bullship \
+        <div class="agents">
+          <div class="setup">
+            <div class="label">Connect in a minute</div>
+            <ol>
+              <li>
+                <h4>Make an API token</h4>
+                <p>
+                  In Settings › API tokens. A viewer token only reads; an operator token also retries and pauses, and
+                  deletes only with Can delete on.
+                </p>
+              </li>
+              <li>
+                <h4>Add the server</h4>
+                <p>Streamable HTTP at <code>/api/mcp</code>. For Claude Code:</p>
+                <pre class="snip">
+claude mcp add --transport http bullship \
   $BULLSHIP_URL/api/mcp \
   -H "Authorization: Bearer bsk_…"</pre>
+              </li>
+              <li>
+                <h4>Ask what's wrong</h4>
+                <p>Job data comes back with redacted fields hidden, and every change is in the activity log.</p>
+              </li>
+            </ol>
+            <a href="/docs/mcp/">Cursor, Codex and the full tool list →</a>
           </div>
-          <div class="step">
-            <h4>Ask what's wrong</h4>
-            <p>
-              Failed jobs come back grouped by error, with redacted fields hidden. Every action is in the activity log,
-              and the one tool that deletes removes only failed jobs, after you confirm how many.
-            </p>
-            <pre class="snip">
-<span class="c"># 17 tools, among them</span>
-list_queues  list_errors
-get_job  retry_failed_jobs
-pause_queue  resume_queue</pre>
-          </div>
-        </div>
-        <div class="center" style="margin-top: 28px">
-          <a href="/docs/mcp/">Cursor, Codex and the full tool list →</a>
+          <!-- An example session: the tool output uses the words Bullship's MCP tools answer with. -->
+          <figure
+            class="shot chat"
+            aria-label="An example session: an agent finds failing queues, groups their errors and retries them"
+          >
+            <div class="chrome"><i></i><i></i><i></i><span>claude — bullship</span></div>
+            <div class="chat-body">
+              <div class="ask">What's failing on production?</div>
+              <div class="call"><b>list_queues</b><span class="args">filter: "attention"</span></div>
+              <pre
+                class="out"
+              ><span class="q">email.send</span><span class="bad">Failure spike, 1,204 failed in 30 min</span>
+<span class="q">media.transcode</span><span class="bad">No workers, 312 waiting</span></pre>
+              <div class="call"><b>list_errors</b><span class="args">queue: "email.send"</span></div>
+              <pre class="out"><span class="n">1,117</span>SMTPError: 421 4.7.0 Too many concurrent connections
+<span class="n">87</span>SMTPError: 550 5.1.1 Recipient address rejected</pre>
+              <div class="say">
+                Nearly all of email.send's failures are a 421 from your mail server: too many connections at once. Lower
+                the worker's concurrency, then I can retry them. media.transcode has no worker running.
+              </div>
+              <div class="ask">Lowered it. Retry the 421s.</div>
+              <div class="call"><b>retry_failed_jobs</b><span class="args">error: "SMTPError: 421 …"</span></div>
+              <pre class="out ok">1,117 jobs moved to waiting</pre>
+            </div>
+            <figcaption>
+              Settings › Activity · <b>Ada via token “claude”</b> retried 1,117 failed jobs in email.send
+            </figcaption>
+          </figure>
         </div>
       </div>
     </section>

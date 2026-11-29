@@ -214,13 +214,6 @@
         padding: 0 12px;
         font-size: 13px;
       }
-      .btn .count {
-        color: var(--muted);
-        font-family: var(--mono);
-        font-size: 12px;
-        padding-left: 8px;
-        border-left: 1px solid var(--border);
-      }
       .dot {
         width: 8px;
         height: 8px;
@@ -1044,8 +1037,12 @@
               />
             </svg>
           </button>
+          <!-- A star count can go back after "GitHub" once it helps: write the number into the HTML at
+               release time (no client-side fetch, so nothing shifts on load), e.g. <span class="count">★ 1.2k</span>
+               with .btn .count { color: var(--muted); font-family: var(--mono); font-size: 12px;
+               padding-left: 8px; border-left: 1px solid var(--border) }. -->
           <a class="btn small" href="https://github.com/bullshipped/bullship"
-            ><svg width="15" height="15"><use href="#gh" /></svg>GitHub<span class="count">★ —</span></a
+            ><svg width="15" height="15"><use href="#gh" /></svg>GitHub</a
           >
         </div>
       </div>

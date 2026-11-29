@@ -39,6 +39,13 @@ export type ApiCall = (path: string, init?: { method?: string; body?: unknown })
 export class ToolError extends Error {}
 
 const PROTOCOLS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']
+// brand/bullship-avatar.png at 128 px, inline so clients show it without reaching GitHub or this
+// host's address; MCP 2025-11-25 allows data: URIs for icons.
+const ICON = {
+  src: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAIAAAACACAAAAADmVT4XAAAEo0lEQVR42u2aTYgcRRTH36vq2fnYndnNzkiS3dVNInhSUYMuiCjRLApKEBEREd3MGkEPHkRz0D2oIPgBXjyoOYggXpT4AUEPQkJwEokiggrREMSwioQYdzezM9PTVfWeh00kq2t31UwnDVJ1mGGGnq5f/+u9/3vV01iCbIcAD+ABPIAH8AAewAN4AA/gATyAB/ifAyBmC4BRlDCDzF1Qfdv3RL8XODsFkMUHo12RHQAFX17xVpRlDMj2sXsfWJYZBiGBeqqsMTMAKpabV93dEZkFoRpbZ+g+5KwABG8tc3vr5SFmlQVwp0ZVu1aLbADk8tTNTcnyashKAdhdJEDaApwJQK65c8eiBDRVSVkA5JamXlkWAMAFmUEWYG7pmvcLKxak6eIDBLy0fV+1IwCA5YK+yEGIgThDcx9V2hIAgOWJmGmCdGcGQETutuRdz0wtkjxbk4/GSeVw7tjBAADEZAzAxPYHb6I/grOXLZa/Q+obAI0W8Z0NAqDM5SuXXXnjDROq+feZqfjTjzFNkSUARuN7BijW9QLgIMgXhobzpv0nivMK4oFmRfcLINUj0y2ZtAYMRNRqojj/SNH5BGLQsWQnwMbGkEa7KFz9jak07shzv0Eo1ezEqR4TRu7RRdOnAhitPzRsI8C/h6kcvn2A++0JpZq9tIu9OYN5XvXdlmM4PtOUPc2vaq8frJh+AWS0czLsSQA1euC5oom/uuQYQFVrVFUvAGp4fvrXIvW7MZFRfVMvArCq/rLjRImgTwUwqh4adU8BpoGR/TPzMR5o6wNSPb5lscDsVrE4KJ589jVV1ok/SVIA9cjeSxTIfIIJw+oXcfqz946XBEHfAMC5AUIWucRafO6NAQCw2Q5KxkI2iyxgQpB2S7CqOmqyOc7C4DFA0+rBA4t2h1nUAtSV64xDGmiDQKZzjFNSAGTribllh1pIDEDFr28VaS1BZ3JmwckIEECXvggTPcASQKpHx52bAdn9FDidGMBorFF2dUIa/PY2uy2HsBLAuRmg/DthkE4W9CSAGfp+GwtORQGpdjkLwIhz7YBTWQLsTD58xrEbYl176fP4PsgewF0A1rD+jRcGtW3KxscAdjc4RQACiqHw5RdLaFs7EkJV6CcnwwAAV0o9x1dDAmbV+fDVbwbBunYlZQHfUiVkzg+sqKDWrnCKEBhJQRS1Th6HsrFfscQ0bDvfGsoDQYoAApFcTsiMTjGbaFeEppAndPCAboRpAqCqfezSFFPpoYNDlCKAbM1cv2BfCzlY+DnHKSqA4cbZJWN/RWbd/nmXJEgEkK36ZpdmAHmvY+uY4ISq2qgplwj4YZsbQNLfilF9s8u+kApvtoMUFXAVwFS+mpZpKiCjWRcBKOg+3XUECOJTYKzucGvEyOFdRyo6RQDZqk+esutsGJgr5rG3y47zx8YARhsOj64dAfjPjwJlcGR3w8kCEhUQ6v7Sb2sewKv3vawpCk/vezd01T8pC3jkPxobJsZVPKR1CMXA+fqT0lAn3wo514mhQGL3+ROs2OHpBiboaQRgcefjQg7/GI8H8AAewAN4AA/gATyAB/AAHsADeAAP4AEyB/gLBWGuhwBZWXEAAAAASUVORK5CYII=',
+  mimeType: 'image/png',
+  sizes: ['128x128'],
+}
 /** Tool calls one caller may have running at once; more wait for a free slot by being refused. */
 const MAX_IN_FLIGHT = 4
 /** Characters of job data, return values and traces a tool answer includes. */
@@ -622,7 +629,7 @@ async function answer(m: RpcRequest, role: Role, canDelete: boolean, caller: str
       return ok({
         protocolVersion: PROTOCOLS.includes(asked) ? asked : PROTOCOLS[0],
         capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: 'bullship', title: 'Bullship', version: bullshipPkg.version },
+        serverInfo: { name: 'bullship', title: 'Bullship', version: bullshipPkg.version, icons: [ICON] },
         instructions:
           'Bullship watches BullMQ queues in Redis. ' +
           where +

@@ -4,6 +4,13 @@
   "title": "Bullship",
   "description": "BullMQ queues, jobs and grouped errors from your self-hosted Bullship; retry and pause by role",
   "websiteUrl": "https://bullship.app/docs/mcp/",
+  "icons": [
+    {
+      "src": "https://raw.githubusercontent.com/bullshipped/bullship/main/brand/bullship-avatar.png",
+      "mimeType": "image/png",
+      "sizes": ["1024x1024"]
+    }
+  ],
   "repository": {
     "url": "https://github.com/bullshipped/bullship",
     "source": "github"

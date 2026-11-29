@@ -2,13 +2,14 @@
 // public/favicon.svg are the same path.
 // Next to text, the viewBox moves down so the three slabs, not the whole mark, sit in the middle of
 // the box: the slabs then line up with the text and only the horn rises above (overflowing the box
-// by a hair). `boxed` centres the whole mark instead, for a square tile such as an avatar.
+// by a hair). `boxed` centres the mark's weight in a square tile such as an avatar, like
+// public/favicon.svg: the viewBox moves down 4 so the slabs, not the thin horn tip, set the middle.
 export function Logo({ size = 18, boxed = false }: { size?: number; boxed?: boolean }) {
   return (
     <svg
       width={size}
       height={size}
-      viewBox={boxed ? '0 0 64 64' : '0 7.7 64 64'}
+      viewBox={boxed ? '0 4 64 64' : '0 7.7 64 64'}
       overflow="visible"
       fill="currentColor"
       aria-hidden="true"

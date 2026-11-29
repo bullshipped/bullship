@@ -52,6 +52,8 @@ See [Connections](/docs/connections/) for examples.
 | Variable | Default | What it does |
 | --- | --- | --- |
 | `BULLSHIP_DATA_DIR` | `~/.bullship`, `/data` in the image | Where accounts, saved connections, alerts, metrics history and the activity log are kept (see [Data and backups](/docs/data-and-backups/)) |
+| `DATABASE_URL` | | A PostgreSQL database (`postgres://user:pass@host:5432/db`) to keep all of that in instead, in a `bullship` schema, so Bullship runs without a disk and on several instances. Traces stay in the data directory (see [Data and backups](/docs/data-and-backups/#in-postgresql)) |
+| `BULLSHIP_ADMIN_EMAIL`, `BULLSHIP_ADMIN_PASSWORD`, `BULLSHIP_ADMIN_NAME` | | The first admin, made at start when there is no account yet, so an empty Bullship can't be claimed by its first visitor. The password needs at least 12 characters |
 | `BULLSHIP_HISTORY_DAYS` | `30` | Days of [metrics history](/docs/metrics-history/) to keep, 1 to 90 (90 adds a 90-day range); `0` turns it off |
 | `BULLSHIP_HISTORY_INTERVAL` | `15` | Seconds between [metrics history](/docs/metrics-history/) readings of each busy queue, 15 to 60. Longer sends Redis fewer commands, for Redis billed per command such as Upstash pay-as-you-go; wait and run times then come from fewer sampled jobs |
 | `BULLSHIP_TRACES_TOKEN` | | Turns on [traces](/docs/traces/): the bearer token apps send spans to `/otlp/v1/traces` with, 32 to 128 letters, digits, `-` or `_` |

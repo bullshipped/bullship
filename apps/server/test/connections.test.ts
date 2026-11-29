@@ -19,10 +19,10 @@ const dir = mkdtempSync(join(tmpdir(), 'bullship-conn-'))
 const dataDir = join(dir, 'data')
 const env = [{ id: 'staging', name: 'Staging', url: 'redis://staging.example:6379', prefix: 'bull' }]
 const pools: RedisPool[] = []
-const open = (opts: { secretKey?: string; editable?: boolean } = {}) => {
+const open = async (opts: { secretKey?: string; editable?: boolean } = {}) => {
   const pool = new RedisPool(env)
   pools.push(pool)
-  return { pool, store: new ConnectionStore(env, pool, { dataDir, editable: true, ...opts }) }
+  return { pool, store: await ConnectionStore.open(env, pool, { dataDir, editable: true, ...opts }) }
 }
 
 after(async () => {
@@ -31,7 +31,7 @@ after(async () => {
 })
 
 test('a Redis that does not answer is not saved, and the error says why', async () => {
-  const { store } = open()
+  const { store } = await open()
   await assert.rejects(store.add({ name: 'Down', url: 'redis://127.0.0.1:1' }), /ECONNREFUSED/)
   assert.deepEqual(
     store.list().map((c) => c.id),
@@ -40,14 +40,14 @@ test('a Redis that does not answer is not saved, and the error says why', async 
 })
 
 test('saved connections survive a restart, encrypted and readable only by the owner', async () => {
-  const first = open({ secretKey: 'k1' })
+  const first = await open({ secretKey: 'k1' })
   await first.store.add({ name: 'Prod EU', url, prefix: 'jobs' })
   const file = join(dataDir, 'connections.json')
   assert.equal(statSync(file).mode & 0o777, 0o600)
   assert.equal(statSync(dataDir).mode & 0o777, 0o700)
   assert.ok(!readFileSync(file, 'utf8').includes(new URL(url).host), 'URL is stored encrypted')
 
-  const restarted = open({ secretKey: 'k1' })
+  const restarted = await open({ secretKey: 'k1' })
   const prod = restarted.store.list().find((c) => c.id === 'prod-eu')
   assert.deepEqual(
     { ...prod, addedAt: undefined },
@@ -59,14 +59,14 @@ test('saved connections survive a restart, encrypted and readable only by the ow
   assert.equal(restarted.store.info(prod!).host, `${new URL(url).hostname}:${new URL(url).port || 6379}`)
 
   // Grouping is part of the saved connection; env connections can't change theirs here.
-  restarted.store.setGrouping('prod-eu', { on: true, sep: ':', depth: 2 })
-  assert.throws(
-    () => restarted.store.setGrouping('staging', { on: false, sep: '.', depth: 1 }),
+  await restarted.store.setGrouping('prod-eu', { on: true, sep: ':', depth: 2 })
+  await assert.rejects(
+    restarted.store.setGrouping('staging', { on: false, sep: '.', depth: 1 }),
     /environment variables/
   )
-  assert.deepEqual(open({ secretKey: 'k1' }).store.grouping('prod-eu'), { on: true, sep: ':', depth: 2 })
+  assert.deepEqual((await open({ secretKey: 'k1' })).store.grouping('prod-eu'), { on: true, sep: ':', depth: 2 })
 
-  const wrongKey = open({ secretKey: 'k2' })
+  const wrongKey = await open({ secretKey: 'k2' })
   assert.deepEqual(
     wrongKey.store.list().map((c) => c.id),
     ['staging']
@@ -74,24 +74,22 @@ test('saved connections survive a restart, encrypted and readable only by the ow
 })
 
 test('saved connections can be removed; environment ones cannot, and the lock blocks both', async () => {
-  const locked = open({ secretKey: 'k1', editable: false })
+  const locked = await open({ secretKey: 'k1', editable: false })
   await assert.rejects(locked.store.add({ name: 'Other', url }), (e: Error & { status?: number }) => e.status === 403)
   await assert.rejects(locked.store.remove('prod-eu'), (e: Error & { status?: number }) => e.status === 403)
 
-  const { store, pool } = open({ secretKey: 'k1' })
+  const { store, pool } = await open({ secretKey: 'k1' })
   await assert.rejects(store.remove('staging'), /environment variable/)
   await store.remove('prod-eu')
   assert.equal(pool.connection('prod-eu'), undefined)
   assert.deepEqual(
-    open({ secretKey: 'k1' })
-      .store.list()
-      .map((c) => c.id),
+    (await open({ secretKey: 'k1' })).store.list().map((c) => c.id),
     ['staging']
   )
 })
 
 test('editing keeps the saved password when the masked URL comes back, and info never carries it', async () => {
-  const { store } = open()
+  const { store } = await open()
   const withPassword = url.replace(/^(rediss?:\/\/)/, '$1:not-a-real-password@')
   // Redis without requirepass accepts AUTH-less clients only, so test the masking on a saved entry directly.
   const added = await store.add({ name: 'Masked', url })
@@ -124,7 +122,7 @@ test('each install seals URLs with its own salt, and URLs sealed by older versio
 
   const pool = new RedisPool([])
   pools.push(pool)
-  const store = new ConnectionStore([], pool, { dataDir: legacyDir, secretKey: 'k1', editable: true })
+  const store = await ConnectionStore.open([], pool, { dataDir: legacyDir, secretKey: 'k1', editable: true })
   assert.equal(store.list()[0]?.url, url)
   const resealed = JSON.parse(readFileSync(file, 'utf8')).connections[0].encryptedUrl as string
   assert.match(resealed, /^v2\./)
@@ -134,7 +132,7 @@ test('each install seals URLs with its own salt, and URLs sealed by older versio
   const otherDir = join(dir, 'other')
   mkdirSync(otherDir, { mode: 0o700 })
   writeFileSync(join(otherDir, 'connections.json'), readFileSync(file))
-  const other = new ConnectionStore([], pool, { dataDir: otherDir, secretKey: 'k1', editable: true })
+  const other = await ConnectionStore.open([], pool, { dataDir: otherDir, secretKey: 'k1', editable: true })
   assert.deepEqual(other.list(), [])
 })
 
@@ -162,7 +160,7 @@ test('BULLSHIP_BLOCK_PRIVATE_ADDRESSES keeps app-added connections and webhooks 
     assert.ok(isBlocked(a), a)
   for (const a of ['8.8.8.8', '1.1.1.1', '2606:4700:4700::1111', '172.32.0.1']) assert.ok(!isBlocked(a), a)
 
-  const { pool, store } = open()
+  const { pool, store } = await open()
   const alerts = await AlertService.open(pool, new QueueService(pool), { dataDir: join(dir, 'alerts') })
   blockPrivateAddresses(true)
   try {

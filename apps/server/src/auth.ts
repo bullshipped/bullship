@@ -3,12 +3,13 @@
 // <dataDir>/auth.db. The first account made on a new instance is the admin; after that only
 // admins add people (Settings › Users), so there is no public sign-up.
 import { randomBytes } from 'node:crypto'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import type { BetterAuthOptions } from 'better-auth'
 import type { Context, MiddlewareHandler } from 'hono'
 import { atLeast, ROLES, type MeResponse, type Role, type TokenRole } from '@bullship/shared'
 import { BoundedCache } from './cache.ts'
+import { dirFiles, sqliteDb, type Db, type Files } from './db.ts'
 import type { Mailer } from './mail.ts'
 import { TokenStore } from './tokens.ts'
 
@@ -28,13 +29,13 @@ export interface Auth {
   handler(request: Request, clientIp?: string): Promise<Response>
   user(headers: Headers): Promise<User | null>
   /** True until the first account exists. */
-  setup(): boolean
+  setup(): Promise<boolean>
   /** True when a forgotten password can be reset by email. */
   reset: boolean
   /** When each person was last active (their newest session) and who created this Bullship. */
-  activity(): { lastActive: Record<string, number>; firstUser?: string }
+  activity(): Promise<{ lastActive: Record<string, number>; firstUser?: string }>
   /** When the person last changed their password. */
-  passwordChangedAt(userId: string): number | undefined
+  passwordChangedAt(userId: string): Promise<number | undefined>
   /** API tokens; undefined with sign-in off, when the API needs none. */
   tokens?: TokenStore
 }
@@ -70,6 +71,10 @@ export async function createAuth(opts: {
   /** With sign-in off, everyone is a viewer instead of an admin (BULLSHIP_AUTH=viewer). */
   viewerOnly?: boolean
   dataDir: string
+  /** Postgres (DATABASE_URL): accounts live there instead of <dataDir>/auth.db. */
+  db?: Db & { pool: import('pg').Pool }
+  /** Where auth-secret is kept when BULLSHIP_AUTH_SECRET is unset; the data dir by default. */
+  files?: Files
   secret?: string
   url?: string
   /** Proxies whose X-Forwarded-For is believed (BULLSHIP_TRUSTED_PROXIES); without them it is ignored. */
@@ -78,16 +83,18 @@ export async function createAuth(opts: {
   mail?: Mailer
   /** BULLSHIP_API_TOKEN: a service token from the environment. Unused with sign-in off. */
   apiToken?: { token: string; role: TokenRole }
+  /** BULLSHIP_ADMIN_EMAIL and _PASSWORD: the first admin, made at start, so nobody can claim an empty Bullship. */
+  admin?: { email: string; password: string; name: string }
 }): Promise<Auth> {
   if (!opts.enabled) {
     return {
       enabled: false,
       handler: async () => Response.json({ error: 'Sign-in is off' }, { status: 404 }),
       user: async () => (opts.viewerOnly ? VIEWER : NOBODY),
-      setup: () => false,
+      setup: async () => false,
       reset: false,
-      activity: () => ({ lastActive: {} }),
-      passwordChangedAt: () => undefined,
+      activity: async () => ({ lastActive: {} }),
+      passwordChangedAt: async () => undefined,
     }
   }
   // Loaded only when sign-in is on, so BULLSHIP_AUTH=false costs no memory.
@@ -106,12 +113,21 @@ export async function createAuth(opts: {
     import('better-auth/plugins/admin'),
     import('better-auth/plugins/admin/access'),
   ])
-  mkdirSync(opts.dataDir, { recursive: true, mode: 0o700 })
-  const db = new DatabaseSync(join(opts.dataDir, 'auth.db'))
-  db.exec('PRAGMA journal_mode = WAL')
-  const userCount = () => {
+  let database: BetterAuthOptions['database']
+  let db: Db
+  if (opts.db) {
+    database = opts.db.pool
+    db = opts.db
+  } else {
+    mkdirSync(opts.dataDir, { recursive: true, mode: 0o700 })
+    const file = new DatabaseSync(join(opts.dataDir, 'auth.db'))
+    file.exec('PRAGMA journal_mode = WAL')
+    database = file
+    db = sqliteDb(file)
+  }
+  const userCount = async () => {
     try {
-      return Number((db.prepare('SELECT count(*) AS n FROM user').get() as { n: number }).n)
+      return Number((await db.get<{ n: number }>('SELECT count(*) AS n FROM "user"'))!.n)
     } catch {
       return 0
     }
@@ -127,8 +143,8 @@ export async function createAuth(opts: {
     admin: ac.newRole({ ...adminAc.statements, user: adminAc.statements.user.filter((p) => p !== 'impersonate') }),
   }
   const options = {
-    database: db,
-    secret: opts.secret ?? fileSecret(opts.dataDir),
+    database,
+    secret: opts.secret ?? (await fileSecret(opts.files ?? dirFiles(opts.dataDir))),
     // Unset, the URL comes from each request, so Bullship works on any host name without
     // configuration. Set it (BULLSHIP_URL=https://…) to pin the host and get Secure cookies.
     baseURL: opts.url,
@@ -166,7 +182,8 @@ export async function createAuth(opts: {
     },
     // Bullship sends no email, so accounts are never verified and people change their own email directly.
     user: { changeEmail: { enabled: true, updateEmailWithoutVerification: true } },
-    rateLimit: { enabled: true },
+    // In Postgres the counts are shared, so several instances don't each allow the full limit.
+    rateLimit: { enabled: true, ...(opts.db && { storage: 'database' as const }) },
     telemetry: { enabled: false },
     logger: { level: 'error' },
     plugins: [admin({ ac, roles, defaultRole: 'viewer', adminRoles: ['admin'] })],
@@ -175,7 +192,7 @@ export async function createAuth(opts: {
         create: {
           // The first account is the admin. Sign-up is closed after it (see handler below).
           before: async (user) => ({
-            data: { ...user, role: userCount() === 0 ? 'admin' : (user as { role?: string }).role },
+            data: { ...user, role: (await userCount()) === 0 ? 'admin' : (user as { role?: string }).role },
           }),
         },
       },
@@ -183,22 +200,53 @@ export async function createAuth(opts: {
   } satisfies BetterAuthOptions
   await (await getMigrations(options)).runMigrations()
   const auth = betterAuth(options)
-  const tokens = new TokenStore(db, opts.apiToken)
+  const tokens = await TokenStore.open(db, opts.apiToken)
   // When each person last used Bullship. Better Auth touches a session only when it refreshes it,
   // once a day, so session times say when someone signed in, not when they were last here.
-  db.exec('CREATE TABLE IF NOT EXISTS bullship_seen (userId TEXT PRIMARY KEY, at INTEGER NOT NULL)')
+  await db.exec('CREATE TABLE IF NOT EXISTS bullship_seen ("userId" TEXT PRIMARY KEY, at INTEGER NOT NULL)')
   const seenWritten = new Map<string, number>()
   const noteSeen = (userId: string) => {
     const now = Date.now()
     // At most one write a minute per person: the app polls every few seconds.
     if (now - (seenWritten.get(userId) ?? 0) < 60_000) return
     seenWritten.set(userId, now)
-    db.prepare(
-      'INSERT INTO bullship_seen (userId, at) VALUES (?, ?) ON CONFLICT(userId) DO UPDATE SET at = excluded.at'
-    ).run(userId, now)
+    void db
+      .run(
+        'INSERT INTO bullship_seen ("userId", at) VALUES (?, ?) ON CONFLICT ("userId") DO UPDATE SET at = excluded.at',
+        userId,
+        now
+      )
+      .catch((e: Error) => console.error(`Recording when ${userId} was last active failed: ${e.message}`))
   }
 
-  let signingUp = false
+  // The first account is claimed with a row, so two people creating it at once, on one instance or
+  // on two sharing Postgres, can't both become admin. A claim whose sign-up never finished (the
+  // process died) is taken over after a minute.
+  await db.exec('CREATE TABLE IF NOT EXISTS bullship_claim (name TEXT PRIMARY KEY, at INTEGER NOT NULL)')
+  const claimFirst = async () => {
+    const now = Date.now()
+    return (
+      (await db.run(
+        "INSERT INTO bullship_claim (name, at) VALUES ('first-account', ?) ON CONFLICT (name) DO NOTHING",
+        now
+      )) > 0 ||
+      (await db.run("UPDATE bullship_claim SET at = ? WHERE name = 'first-account' AND at < ?", now, now - 60_000)) > 0
+    )
+  }
+  /** Ends a claim whose sign-up didn't make the account, so someone can try again at once. */
+  const releaseFirst = async () => {
+    if ((await userCount()) === 0) await db.run("DELETE FROM bullship_claim WHERE name = 'first-account'")
+  }
+  if (opts.admin && (await userCount()) === 0 && (await claimFirst())) {
+    try {
+      await auth.api.signUpEmail({ body: opts.admin })
+    } catch (error) {
+      // Another instance starting at the same time may have made it.
+      if ((await userCount()) === 0) throw new Error(`BULLSHIP_ADMIN_EMAIL: ${(error as Error).message}`)
+    } finally {
+      await releaseFirst()
+    }
+  }
   // A page polls several lists at once, and each request checks its session: a signed cookie and
   // a SQLite read, about 1 ms. A verified session is reused for a few seconds, never past its
   // expiry, and forgotten on every write to /api/auth (see handler).
@@ -215,14 +263,13 @@ export async function createAuth(opts: {
     const request = withClientIp(original, clientIp, trusted.length > 0)
     const path = new URL(request.url).pathname
     if (path.startsWith('/api/auth/sign-up/')) {
-      // Only the first account signs itself up; one at a time, so two people opening a new
-      // instance at once cannot both become admin.
-      if (userCount() > 0 || signingUp) return Response.json({ error: 'Ask an admin to add you.' }, { status: 403 })
-      signingUp = true
+      // Only the first account signs itself up; one at a time (see claimFirst).
+      if ((await userCount()) > 0 || !(await claimFirst()))
+        return Response.json({ error: 'Ask an admin to add you.' }, { status: 403 })
       try {
         return await auth.handler(request)
       } finally {
-        signingUp = false
+        await releaseFirst()
       }
     }
     // Keep at least one admin: refuse to demote, ban or delete the last one.
@@ -231,9 +278,10 @@ export async function createAuth(opts: {
         .clone()
         .json()
         .catch(() => ({}))) as { userId?: string; role?: string }
-      const admins = db
-        .prepare("SELECT id FROM user WHERE role = 'admin' AND (banned IS NULL OR banned = 0)")
-        .all() as { id: string }[]
+      // banned is an integer in SQLite and a boolean in Postgres; NOT banned reads both.
+      const admins = await db.all<{ id: string }>(
+        `SELECT id FROM "user" WHERE role = 'admin' AND (banned IS NULL OR NOT banned)`
+      )
       const demotes = !path.endsWith('set-role') || body.role !== 'admin'
       if (demotes && admins.length === 1 && admins[0].id === body.userId) {
         return Response.json(
@@ -250,7 +298,7 @@ export async function createAuth(opts: {
         .json()
         .catch(() => ({}))) as { userId?: string }
       const res = await auth.handler(request)
-      if (res.ok && userId) db.prepare('DELETE FROM session WHERE userId = ?').run(userId)
+      if (res.ok && userId) await db.run('DELETE FROM "session" WHERE "userId" = ?', userId)
       return res
     }
     // A removed person's tokens go with them (verify refuses them anyway; this tidies up).
@@ -260,7 +308,7 @@ export async function createAuth(opts: {
         .json()
         .catch(() => ({}))) as { userId?: string }
       const res = await auth.handler(request)
-      if (res.ok && userId) tokens.revokeUser(userId)
+      if (res.ok && userId) await tokens.revokeUser(userId)
       return res
     }
     return auth.handler(request)
@@ -269,27 +317,27 @@ export async function createAuth(opts: {
   return {
     enabled: true,
     tokens,
-    setup: () => userCount() === 0,
+    setup: async () => (await userCount()) === 0,
     reset,
-    activity() {
-      const rows = db.prepare('SELECT userId, max(updatedAt) AS at FROM session GROUP BY userId').all() as Array<{
-        userId: string
-        at: unknown
-      }>
+    async activity() {
+      const rows = await db.all<{ userId: string; at: unknown }>(
+        'SELECT "userId", max("updatedAt") AS at FROM "session" GROUP BY "userId"'
+      )
       const lastActive: Record<string, number> = {}
       for (const r of rows) {
         const at = ms(r.at)
         if (at) lastActive[r.userId] = at
       }
-      for (const r of db.prepare('SELECT userId, at FROM bullship_seen').all() as Array<{ userId: string; at: number }>)
+      for (const r of await db.all<{ userId: string; at: number }>('SELECT "userId", at FROM bullship_seen'))
         lastActive[r.userId] = Math.max(lastActive[r.userId] ?? 0, r.at)
-      const first = db.prepare('SELECT id FROM user ORDER BY createdAt LIMIT 1').get() as { id: string } | undefined
+      const first = await db.get<{ id: string }>('SELECT id FROM "user" ORDER BY "createdAt" LIMIT 1')
       return { lastActive, ...(first && { firstUser: first.id }) }
     },
-    passwordChangedAt(userId) {
-      const row = db
-        .prepare("SELECT updatedAt FROM account WHERE userId = ? AND providerId = 'credential'")
-        .get(userId) as { updatedAt: unknown } | undefined
+    async passwordChangedAt(userId) {
+      const row = await db.get<{ updatedAt: unknown }>(
+        `SELECT "updatedAt" FROM "account" WHERE "userId" = ? AND "providerId" = 'credential'`,
+        userId
+      )
       return ms(row?.updatedAt)
     },
     async user(headers) {
@@ -384,7 +432,7 @@ export function requireRole(auth: Auth): MiddlewareHandler<AuthEnv> {
 export async function me(auth: Auth, c: Context): Promise<MeResponse> {
   return {
     auth: auth.enabled,
-    setup: auth.setup(),
+    setup: await auth.setup(),
     ...(auth.reset && { reset: true }),
     user: await auth.user(c.req.raw.headers),
   }
@@ -392,14 +440,9 @@ export async function me(auth: Auth, c: Context): Promise<MeResponse> {
 
 const article = (role: Role) => (role === 'viewer' ? 'a' : 'an')
 
-/** The signing secret: generated once into the data dir unless BULLSHIP_AUTH_SECRET is set. */
-function fileSecret(dataDir: string): string {
-  const file = join(dataDir, 'auth-secret')
-  try {
-    return readFileSync(file, 'utf8').trim()
-  } catch {
-    const secret = randomBytes(32).toString('base64url')
-    writeFileSync(file, `${secret}\n`, { mode: 0o600, flag: 'wx' })
-    return secret
-  }
+/** The signing secret: generated once into the data dir (or Postgres) unless BULLSHIP_AUTH_SECRET is set. */
+async function fileSecret(files: Files): Promise<string> {
+  const stored = await files.read('auth-secret')
+  if (stored) return stored.trim()
+  return (await files.create('auth-secret', `${randomBytes(32).toString('base64url')}\n`)).trim()
 }

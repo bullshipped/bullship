@@ -1,6 +1,5 @@
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes, scryptSync } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirFiles, type Files } from './db.ts'
 import { redisClient } from './net-guard.ts'
 import {
   DEFAULT_GROUPING,
@@ -34,7 +33,7 @@ interface SavedEntry {
 
 /**
  * Connections from the environment plus connections added in the app, which are saved to
- * <dataDir>/connections.json. The file is written atomically, readable only by its owner
+ * <dataDir>/connections.json, or to Postgres with DATABASE_URL. The file is written atomically, readable only by its owner
  * (0600, directory 0700), and its URLs, which can hold passwords, never leave the server: the
  * API reports host:port only. With BULLSHIP_SECRET_KEY set, URLs are encrypted with AES-256-GCM.
  */
@@ -42,23 +41,29 @@ export class ConnectionStore {
   private readonly env: ConnectionConfig[]
   private readonly saved: ConnectionConfig[] = []
   private readonly pool: RedisPool
-  private readonly file: string
-  private readonly dataDir: string
+  private readonly files: Files
   private readonly key?: SecretBox
   readonly editable: boolean
 
-  constructor(
-    env: ConnectionConfig[],
-    pool: RedisPool,
-    opts: { dataDir: string; secretKey?: string; editable: boolean }
-  ) {
+  private constructor(env: ConnectionConfig[], pool: RedisPool, files: Files, editable: boolean, key?: SecretBox) {
     this.env = env
     this.pool = pool
-    this.dataDir = opts.dataDir
-    this.file = join(opts.dataDir, 'connections.json')
-    this.key = opts.secretKey ? new SecretBox(opts.secretKey, opts.dataDir, 'connections') : undefined
-    this.editable = opts.editable
-    this.load()
+    this.files = files
+    this.key = key
+    this.editable = editable
+  }
+
+  /** Reads the saved connections from `files`, or from `dataDir` when no files are given. */
+  static async open(
+    env: ConnectionConfig[],
+    pool: RedisPool,
+    opts: { dataDir?: string; files?: Files; secretKey?: string; editable: boolean }
+  ): Promise<ConnectionStore> {
+    const files = opts.files ?? dirFiles(opts.dataDir!)
+    const key = opts.secretKey ? await SecretBox.make(opts.secretKey, files, 'connections') : undefined
+    const store = new ConnectionStore(env, pool, files, opts.editable, key)
+    await store.load()
+    return store
   }
 
   /** True when saved URLs are encrypted (BULLSHIP_SECRET_KEY is set). */
@@ -94,8 +99,9 @@ export class ConnectionStore {
   }
 
   /** Saves a saved connection's grouping; env connections set theirs with environment variables. */
-  setGrouping(id: string, input: unknown): GroupingSettings {
+  async setGrouping(id: string, input: unknown): Promise<GroupingSettings> {
     this.assertEditable()
+    await this.read(true)
     const config = this.saved.find((c) => c.id === id)
     if (!config) {
       if (this.env.some((c) => c.id === id)) {
@@ -106,13 +112,14 @@ export class ConnectionStore {
       throw new ConnectionInputError(`Unknown connection: ${id}`, 404)
     }
     config.grouping = groupingInput(input)
-    this.save()
+    await this.save()
     return config.grouping
   }
 
   /** Checks that the Redis answers, then saves the connection. */
   async add(input: NewConnection, by?: string): Promise<ConnectionConfig> {
     this.assertEditable()
+    await this.read(true)
     const name = connectionName(input.name)
     const id = name
       .toLowerCase()
@@ -134,7 +141,7 @@ export class ConnectionStore {
       addedAt: Date.now(),
     }
     this.saved.push(config)
-    this.save()
+    await this.save()
     this.pool.add(config)
     return config
   }
@@ -145,6 +152,7 @@ export class ConnectionStore {
    */
   async update(id: string, input: Partial<NewConnection>): Promise<ConnectionConfig> {
     this.assertEditable()
+    await this.read(true)
     const config = this.saved.find((c) => c.id === id)
     if (!config) {
       if (this.env.some((c) => c.id === id))
@@ -161,7 +169,7 @@ export class ConnectionStore {
     const grouping = input.grouping !== undefined ? groupingInput(input.grouping) : config.grouping
     const reconnect = url !== config.url
     Object.assign(config, { name, url, prefix, ...(grouping && { grouping }) })
-    this.save()
+    await this.save()
     // The pool keeps one client per connection: a new URL needs a new client.
     if (reconnect) await this.pool.remove(id)
     this.pool.add(config)
@@ -178,10 +186,11 @@ export class ConnectionStore {
   }
 
   async remove(id: string) {
+    await this.read(true)
     this.assertRemovable(id)
     const index = this.saved.findIndex((c) => c.id === id)
     this.saved.splice(index, 1)
-    this.save()
+    await this.save()
     await this.pool.remove(id)
   }
 
@@ -193,11 +202,34 @@ export class ConnectionStore {
       )
   }
 
-  private load() {
-    if (!existsSync(this.file)) return
-    const entries = (JSON.parse(readFileSync(this.file, 'utf8')) as { connections?: SavedEntry[] }).connections ?? []
+  /** The connections.json text last read or written, so refresh() only acts on a change. */
+  private raw?: string
+
+  private async load() {
+    const { plain, legacy } = await this.read()
+    // Encrypt entries saved before a key was set, and re-encrypt ones sealed with the old key.
+    if ((plain || legacy) && this.key) await this.save()
+    else if (plain)
+      console.warn('connections.json stores Redis URLs unencrypted; set BULLSHIP_SECRET_KEY to encrypt them.')
+  }
+
+  /**
+   * Reads the saved connections again, for when another instance sharing Postgres changed them.
+   * Answers the ids removed since, whose cached queues the caller forgets.
+   */
+  async refresh(): Promise<string[]> {
+    const before = new Set(this.saved.map((c) => c.id))
+    await this.read(true)
+    return [...before].filter((id) => !this.saved.some((c) => c.id === id))
+  }
+
+  private async read(quiet = false): Promise<{ plain: number; legacy: number }> {
+    const raw = await this.files.read('connections.json')
+    if (raw === this.raw) return { plain: 0, legacy: 0 }
+    const entries = raw === undefined ? [] : ((JSON.parse(raw) as { connections?: SavedEntry[] }).connections ?? [])
     let plain = 0
     let legacy = 0
+    const next: ConnectionConfig[] = []
     for (const entry of entries) {
       if (this.env.some((c) => c.id === entry.id)) continue
       let url = entry.url
@@ -205,14 +237,15 @@ export class ConnectionStore {
         url = this.key?.open(entry.encryptedUrl)
         if (url && SecretBox.legacy(entry.encryptedUrl)) legacy++
         if (!url) {
-          console.error(
-            `Saved connection "${entry.name}" is encrypted and BULLSHIP_SECRET_KEY is ${this.key ? 'wrong' : 'not set'}; skipping it.`
-          )
+          if (!quiet)
+            console.error(
+              `Saved connection "${entry.name}" is encrypted and BULLSHIP_SECRET_KEY is ${this.key ? 'wrong' : 'not set'}; skipping it.`
+            )
           continue
         }
       } else plain++
       const grouping = savedGrouping(entry)
-      const config: ConnectionConfig = {
+      next.push({
         id: entry.id,
         name: entry.name,
         prefix: entry.prefix,
@@ -220,25 +253,25 @@ export class ConnectionStore {
         ...(grouping && { grouping }),
         ...(entry.addedBy && { addedBy: entry.addedBy }),
         ...(entry.addedAt && { addedAt: entry.addedAt }),
-      }
-      this.saved.push(config)
-      this.pool.add(config)
+      })
     }
-    // Encrypt entries saved before a key was set, and re-encrypt ones sealed with the old key.
-    if ((plain || legacy) && this.key) this.save()
-    else if (plain) console.warn(`${this.file} stores Redis URLs unencrypted; set BULLSHIP_SECRET_KEY to encrypt them.`)
+    this.raw = raw
+    // A removed connection, or one with a new URL, loses its Redis client.
+    for (const old of this.saved) if (next.find((c) => c.id === old.id)?.url !== old.url) await this.pool.remove(old.id)
+    this.saved.splice(0, this.saved.length, ...next)
+    for (const c of next) this.pool.add(c)
+    return { plain, legacy }
   }
 
-  private save() {
+  private async save() {
     const entries: SavedEntry[] = this.saved.map(({ id, name, prefix, url, grouping, addedBy, addedAt }) =>
       this.key
         ? { id, name, prefix, encryptedUrl: this.key.seal(url), grouping, addedBy, addedAt }
         : { id, name, prefix, url, grouping, addedBy, addedAt }
     )
-    mkdirSync(this.dataDir, { recursive: true, mode: 0o700 })
-    const tmp = `${this.file}.${process.pid}.tmp`
-    writeFileSync(tmp, `${JSON.stringify({ version: 1, connections: entries }, null, 2)}\n`, { mode: 0o600 })
-    renameSync(tmp, this.file)
+    const raw = `${JSON.stringify({ version: 1, connections: entries }, null, 2)}\n`
+    await this.files.write('connections.json', raw)
+    this.raw = raw
   }
 }
 
@@ -344,7 +377,7 @@ async function ping(url: string) {
 /**
  * Encrypts saved secrets (connection URLs, alert destinations) with AES-256-GCM under a key derived
  * from BULLSHIP_SECRET_KEY. The derivation is scrypt with a raised cost and a random salt kept in
- * <dataDir>/secret-salt, so a weak passphrase has to be guessed again for every install's stolen
+ * secret-salt (in the data directory, or Postgres), so a weak passphrase has to be guessed again for every install's stolen
  * files. Values sealed by older versions (`v1.`, a fixed salt and the default cost) still open, and
  * their owners re-seal them on start.
  */
@@ -354,10 +387,19 @@ export class SecretBox {
   private readonly key: Buffer
   private oldKey?: Buffer
 
-  constructor(secret: string, dataDir: string, purpose: 'connections' | 'destinations') {
+  private constructor(secret: string, salt: string, purpose: 'connections' | 'destinations') {
     this.secret = secret
     this.purpose = purpose
-    this.key = Buffer.from(hkdfSync('sha256', masterKey(secret, dataDir), Buffer.alloc(0), `bullship-${purpose}`, 32))
+    this.key = Buffer.from(hkdfSync('sha256', masterKey(secret, salt), Buffer.alloc(0), `bullship-${purpose}`, 32))
+  }
+
+  /** A box keyed by the secret and this install's salt, which is made on first use. */
+  static async make(secret: string, files: Files, purpose: 'connections' | 'destinations'): Promise<SecretBox> {
+    const salt = (
+      (await files.read('secret-salt')) ?? (await files.create('secret-salt', `${randomBytes(16).toString('hex')}\n`))
+    ).trim()
+    if (!/^[0-9a-f]{32}$/.test(salt)) throw new Error('secret-salt is damaged; restore it from a backup')
+    return new SecretBox(secret, salt, purpose)
   }
 
   /** True for a value sealed by an older version, which its owner should seal again. */
@@ -385,21 +427,9 @@ export class SecretBox {
 const SCRYPT = { N: 2 ** 15, r: 8, p: 3, maxmem: 64 * 1024 * 1024 }
 const masterKeys = new Map<string, Buffer>()
 
-/** scrypt of the secret key with this data directory's salt, made on first use. Derived once per process. */
-function masterKey(secret: string, dataDir: string): Buffer {
-  const file = join(dataDir, 'secret-salt')
-  if (!existsSync(file)) {
-    mkdirSync(dataDir, { recursive: true, mode: 0o700 })
-    try {
-      writeFileSync(file, `${randomBytes(16).toString('hex')}\n`, { mode: 0o600, flag: 'wx' })
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
-    }
-  }
-  const salt = readFileSync(file, 'utf8').trim()
-  if (!/^[0-9a-f]{32}$/.test(salt))
-    throw new Error(`${file} is damaged; restore it from a backup of the data directory`)
-  const id = `${file}\0${salt}\0${secret}`
+/** scrypt of the secret key with this install's salt. Derived once per process. */
+function masterKey(secret: string, salt: string): Buffer {
+  const id = `${salt}\0${secret}`
   let key = masterKeys.get(id)
   if (!key) masterKeys.set(id, (key = scryptSync(secret, Buffer.from(salt, 'hex'), 32, SCRYPT)))
   return key

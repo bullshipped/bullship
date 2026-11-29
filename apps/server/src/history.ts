@@ -14,7 +14,7 @@
 // hours and hours into any range exactly, and a p95 is within about 7% of the true value.
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
-import type { DatabaseSync, StatementSync } from 'node:sqlite'
+import { openSqlite, type Db, type Lease } from './db.ts'
 import {
   HISTORY_RANGES,
   type ConnectionHistory,
@@ -153,8 +153,10 @@ type Row = {
 }
 
 export class HistoryService {
-  private readonly db: DatabaseSync
+  private readonly db: Db
   private readonly service: QueueService
+  /** With Postgres, only the instance holding this lease reads Redis. */
+  private readonly lease?: Lease
   private readonly keepMs: number
   private readonly intervalMs: number
   private readonly states = new Map<string, Map<string, QueueState>>()
@@ -163,46 +165,36 @@ export class HistoryService {
   private readonly busy = new Set<string>()
   private timer?: ReturnType<typeof setInterval>
   private connections: () => string[] = () => []
-  private readonly upsert: StatementSync
-  private readonly existing: StatementSync
   /** How long the last round took per connection, its queues and how many it read in full, for /api/health. */
   readonly lastRound = new Map<string, { ms: number; queues: number; read: number; at: number }>()
 
-  private constructor(db: DatabaseSync, service: QueueService, keepDays: number, intervalMs: number) {
+  private constructor(db: Db, service: QueueService, keepDays: number, intervalMs: number, lease?: Lease) {
     this.db = db
     this.service = service
     this.keepMs = keepDays * DAY
     this.intervalMs = intervalMs
-    this.existing = db.prepare(
-      'SELECT at, completed, failed, waiting, oldest, wait, run, exact FROM points WHERE conn = ? AND queue = ? AND res = ? AND at = ?'
-    )
-    this.upsert = db.prepare(
-      `INSERT INTO points (conn, queue, res, at, completed, failed, waiting, oldest, wait, run, exact)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT (conn, queue, res, at) DO UPDATE SET completed = excluded.completed, failed = excluded.failed,
-         waiting = excluded.waiting, oldest = excluded.oldest, wait = excluded.wait, run = excluded.run, exact = excluded.exact`
-    )
+    this.lease = lease
   }
 
+  /** In <dataDir>/history.db, or in `db` (Postgres) when given. */
   static async open(
     service: QueueService,
-    opts: { dataDir: string; keepDays?: number; intervalMs?: number }
+    opts: { dataDir: string; db?: Db; lease?: Lease; keepDays?: number; intervalMs?: number }
   ): Promise<HistoryService> {
-    const { DatabaseSync } = await import('node:sqlite')
-    mkdirSync(opts.dataDir, { recursive: true, mode: 0o700 })
-    const db = new DatabaseSync(join(opts.dataDir, 'history.db'))
-    db.exec(`
-      PRAGMA journal_mode = WAL;
-      PRAGMA synchronous = NORMAL;
-      PRAGMA cache_size = -1024;
+    if (!opts.db) mkdirSync(opts.dataDir, { recursive: true, mode: 0o700 })
+    const db =
+      opts.db ??
+      (await openSqlite(join(opts.dataDir, 'history.db'), 'PRAGMA synchronous = NORMAL; PRAGMA cache_size = -1024;'))
+    // "end" is quoted: it is a keyword in Postgres.
+    await db.exec(`
       CREATE TABLE IF NOT EXISTS points (conn TEXT NOT NULL, queue TEXT NOT NULL, res INTEGER NOT NULL, at INTEGER NOT NULL,
         completed REAL NOT NULL, failed REAL NOT NULL, waiting INTEGER, oldest INTEGER, wait TEXT, run TEXT, exact INTEGER NOT NULL,
         PRIMARY KEY (conn, queue, res, at)) WITHOUT ROWID;
       CREATE INDEX IF NOT EXISTS points_at ON points (conn, res, at);
-      CREATE TABLE IF NOT EXISTS coverage (id INTEGER PRIMARY KEY AUTOINCREMENT, conn TEXT NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS coverage (id INTEGER PRIMARY KEY AUTOINCREMENT, conn TEXT NOT NULL, start INTEGER NOT NULL, "end" INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS rolled (conn TEXT PRIMARY KEY, upto INTEGER NOT NULL);
     `)
-    return new HistoryService(db, service, opts.keepDays ?? 30, opts.intervalMs ?? READ_INTERVAL_MS)
+    return new HistoryService(db, service, opts.keepDays ?? 30, opts.intervalMs ?? READ_INTERVAL_MS, opts.lease)
   }
 
   start(connections: () => string[]) {
@@ -212,21 +204,31 @@ export class HistoryService {
     void this.tick()
   }
 
-  stop() {
+  async stop() {
     clearInterval(this.timer)
     // Keep the minute in progress, so a restart loses at most the time since the last reading.
-    for (const [conn, queues] of this.states) for (const [queue, s] of queues) this.flush(conn, queue, s, Infinity)
+    for (const [conn, queues] of this.states)
+      for (const [queue, s] of queues) await this.flush(this.db, conn, queue, s, Infinity)
   }
 
   /** Forgets a removed connection's history. */
-  removeConnection(conn: string) {
+  async removeConnection(conn: string) {
     this.states.delete(conn)
     this.runs.delete(conn)
-    for (const t of ['points', 'coverage', 'rolled']) this.db.prepare(`DELETE FROM ${t} WHERE conn = ?`).run(conn)
+    for (const t of ['points', 'coverage', 'rolled']) await this.db.run(`DELETE FROM ${t} WHERE conn = ?`, conn)
   }
 
-  /** One reading of every connection; a connection still reading from the last tick is skipped. */
+  /**
+   * One reading of every connection; a connection still reading from the last tick is skipped.
+   * With Postgres, an instance that doesn't hold the lease reads nothing and forgets what it read,
+   * so it starts clean if it takes over later.
+   */
   async tick(now = Date.now(), connections = this.connections()) {
+    if (this.lease && !(await this.lease.held('history', now).catch(() => false))) {
+      this.states.clear()
+      this.runs.clear()
+      return
+    }
     await Promise.all(
       connections.map(async (conn) => {
         if (this.busy.has(conn)) return
@@ -240,7 +242,7 @@ export class HistoryService {
         }
       })
     )
-    this.prune(now)
+    await this.prune(now).catch(() => {})
   }
 
   private async read(conn: string, to: number) {
@@ -259,22 +261,26 @@ export class HistoryService {
     const changed = quiet.length ? await this.service.changedQueues(conn, quiet) : new Set<string>()
     const same = new Set(quiet.filter((q) => !changed.has(q.name)).map((q) => q.name))
     const toRead = names.filter((name) => !same.has(name))
-    if (same.size) {
-      this.db.exec('BEGIN')
-      try {
+    if (same.size)
+      await this.db.tx(async (db) => {
         for (const name of same) {
           const s = states.get(name)!
           // What a full reading would find: nothing finished, the same counters, backlog and oldest job.
           const values = s.head.slice()
           for (const st of [0, 6]) values[st] = values[st + 1] = values[st + 5] = 0
-          this.apply(conn, name, states, { values, eventId: s.eventId }, s.to, to, edge > s.to ? edge : 0, false)
+          await this.apply(
+            db,
+            conn,
+            name,
+            states,
+            { values, eventId: s.eventId },
+            s.to,
+            to,
+            edge > s.to ? edge : 0,
+            false
+          )
         }
-        this.db.exec('COMMIT')
-      } catch (e) {
-        this.db.exec('ROLLBACK')
-        throw e
-      }
-    }
+      })
     for (let i = 0; i < toRead.length; i += BATCH) {
       const batch = toRead.slice(i, i + BATCH).map((name) => {
         const prev = states.get(name)
@@ -283,27 +289,22 @@ export class HistoryService {
         return { name, from, edge: edge > from ? edge : 0 }
       })
       const rows = await this.service.historyReadings(conn, batch, to, SAMPLE)
-      this.db.exec('BEGIN')
-      try {
-        batch.forEach((q, j) => {
+      await this.db.tx(async (db) => {
+        for (const [j, q] of batch.entries()) {
           const row = rows[j]
-          if (row) this.apply(conn, q.name, states, row, q.from, to, q.edge, true)
-        })
-        this.db.exec('COMMIT')
-      } catch (e) {
-        this.db.exec('ROLLBACK')
-        throw e
-      }
+          if (row) await this.apply(db, conn, q.name, states, row, q.from, to, q.edge, true)
+        }
+      })
     }
     // Queues that went away keep their rows; only their state in memory goes.
     const live = new Set(names)
     for (const [name, s] of states)
       if (!live.has(name)) {
-        this.flush(conn, name, s, Infinity)
+        await this.flush(this.db, conn, name, s, Infinity)
         states.delete(name)
       }
-    this.cover(conn, to)
-    this.rollup(conn, to)
+    await this.cover(conn, to)
+    await this.rollup(conn, to)
     this.lastRound.set(conn, {
       ms: Math.round(performance.now() - started),
       queues: names.length,
@@ -312,7 +313,8 @@ export class HistoryService {
     })
   }
 
-  private apply(
+  private async apply(
+    db: Db,
     conn: string,
     queue: string,
     states: Map<string, QueueState>,
@@ -393,24 +395,34 @@ export class HistoryService {
       s.head = row.slice(0, 14)
     }
     states.set(queue, s)
-    this.flush(conn, queue, s, minuteOf(to))
+    await this.flush(db, conn, queue, s, minuteOf(to))
   }
 
   /** Writes the minutes before `before`. Quiet minutes (nothing finished, nothing waiting) write nothing. */
-  private flush(conn: string, queue: string, s: QueueState, before: number) {
+  private async flush(db: Db, conn: string, queue: string, s: QueueState, before: number) {
     for (const [m, p] of s.points) {
       if (m >= before) continue
       s.points.delete(m)
-      this.write(conn, queue, MINUTE, p)
+      await this.write(db, conn, queue, MINUTE, p)
     }
   }
 
   /** Adds a point to the row already stored for its minute or hour, if any (after a restart, say). */
-  private write(conn: string, queue: string, res: number, p: Point) {
+  private async write(db: Db, conn: string, queue: string, res: number, p: Point) {
     if (!p.completed && !p.failed && !p.waiting && !p.wait.b.size && !p.run.b.size) return
-    const old = this.existing.get(conn, queue, res, p.at) as Row | undefined
+    const old = await db.get<Row>(
+      'SELECT at, completed, failed, waiting, oldest, wait, run, exact FROM points WHERE conn = ? AND queue = ? AND res = ? AND at = ?',
+      conn,
+      queue,
+      res,
+      p.at
+    )
     if (old) fold(p, old)
-    this.upsert.run(
+    await db.run(
+      `INSERT INTO points (conn, queue, res, at, completed, failed, waiting, oldest, wait, run, exact)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (conn, queue, res, at) DO UPDATE SET completed = excluded.completed, failed = excluded.failed,
+         waiting = excluded.waiting, oldest = excluded.oldest, wait = excluded.wait, run = excluded.run, exact = excluded.exact`,
       conn,
       queue,
       res,
@@ -426,37 +438,43 @@ export class HistoryService {
   }
 
   /** Records that Bullship was reading at `to`, so a chart tells a quiet minute from one it missed. */
-  private cover(conn: string, to: number) {
+  private async cover(conn: string, to: number) {
     let run = this.runs.get(conn)
     if (!run) {
-      const last = this.db
-        .prepare('SELECT id, end FROM coverage WHERE conn = ? ORDER BY end DESC LIMIT 1')
-        .get(conn) as { id: number; end: number } | undefined
+      const last = await this.db.get<{ id: number; end: number }>(
+        'SELECT id, "end" FROM coverage WHERE conn = ? ORDER BY "end" DESC LIMIT 1',
+        conn
+      )
       if (last) run = { id: Number(last.id), end: Number(last.end) }
     }
     if (run && to - run.end <= 2 * this.intervalMs + 5_000) {
-      this.db.prepare('UPDATE coverage SET end = ? WHERE id = ?').run(to, run.id)
+      await this.db.run('UPDATE coverage SET "end" = ? WHERE id = ?', to, run.id)
       run.end = to
     } else {
-      const r = this.db
-        .prepare('INSERT INTO coverage (conn, start, end) VALUES (?, ?, ?)')
-        .run(conn, to - this.intervalMs, to)
-      run = { id: Number(r.lastInsertRowid), end: to }
+      const r = await this.db.get<{ id: number }>(
+        'INSERT INTO coverage (conn, start, "end") VALUES (?, ?, ?) RETURNING id',
+        conn,
+        to - this.intervalMs,
+        to
+      )
+      run = { id: Number(r!.id), end: to }
     }
     this.runs.set(conn, run)
   }
 
   /** Sums each finished hour's minute rows into one hour row. */
-  private rollup(conn: string, now: number) {
+  private async rollup(conn: string, now: number) {
     const hour = Math.floor(now / HOUR) * HOUR
-    const row = this.db.prepare('SELECT upto FROM rolled WHERE conn = ?').get(conn) as { upto: number } | undefined
+    const row = await this.db.get<{ upto: number }>('SELECT upto FROM rolled WHERE conn = ?', conn)
     const from = row ? Number(row.upto) : hour - KEEP_MINUTES_MS
     if (from >= hour) return
-    const rows = this.db
-      .prepare(
-        'SELECT queue, at, completed, failed, waiting, oldest, wait, run, exact FROM points WHERE conn = ? AND res = ? AND at >= ? AND at < ?'
-      )
-      .all(conn, MINUTE, from, hour) as unknown as Row[]
+    const rows = await this.db.all<Row>(
+      'SELECT queue, at, completed, failed, waiting, oldest, wait, run, exact FROM points WHERE conn = ? AND res = ? AND at >= ? AND at < ?',
+      conn,
+      MINUTE,
+      from,
+      hour
+    )
     const hours = new Map<string, Point>()
     for (const r of rows) {
       const at = Math.floor(r.at / HOUR) * HOUR
@@ -465,26 +483,23 @@ export class HistoryService {
       if (!p) hours.set(key, (p = newPoint(at)))
       fold(p, r)
     }
-    this.db.exec('BEGIN')
-    try {
-      for (const [key, p] of hours) this.write(conn, key.split('\u0000')[0], HOUR, p)
-      this.db
-        .prepare('INSERT INTO rolled (conn, upto) VALUES (?, ?) ON CONFLICT (conn) DO UPDATE SET upto = excluded.upto')
-        .run(conn, hour)
-      this.db.exec('COMMIT')
-    } catch (e) {
-      this.db.exec('ROLLBACK')
-      throw e
-    }
+    await this.db.tx(async (db) => {
+      for (const [key, p] of hours) await this.write(db, conn, key.split('\u0000')[0], HOUR, p)
+      await db.run(
+        'INSERT INTO rolled (conn, upto) VALUES (?, ?) ON CONFLICT (conn) DO UPDATE SET upto = excluded.upto',
+        conn,
+        hour
+      )
+    })
   }
 
   private prunedAt = 0
-  private prune(now: number) {
+  private async prune(now: number) {
     if (now - this.prunedAt < HOUR) return
     this.prunedAt = now
-    this.db.prepare('DELETE FROM points WHERE res = ? AND at < ?').run(MINUTE, now - KEEP_MINUTES_MS)
-    this.db.prepare('DELETE FROM points WHERE res = ? AND at < ?').run(HOUR, now - this.keepMs - DAY)
-    this.db.prepare('DELETE FROM coverage WHERE end < ?').run(now - this.keepMs - DAY)
+    await this.db.run('DELETE FROM points WHERE res = ? AND at < ?', MINUTE, now - KEEP_MINUTES_MS)
+    await this.db.run('DELETE FROM points WHERE res = ? AND at < ?', HOUR, now - this.keepMs - DAY)
+    await this.db.run('DELETE FROM coverage WHERE "end" < ?', now - this.keepMs - DAY)
   }
 
   // Reading back
@@ -496,31 +511,44 @@ export class HistoryService {
 
   /**
    * Rows of one queue (or all, with queue undefined) between from and to, minutes or hours. Streamed
-   * from SQLite one at a time, so a 30-day read over thousands of queues never holds them all.
+   * from SQLite one at a time, so a 30-day read over thousands of queues never holds them all
+   * (Postgres reads each query's rows at once).
    */
-  private *rows(conn: string, queue: string | undefined, from: number, to: number, fine: boolean): Generator<Row> {
+  private async *rows(
+    conn: string,
+    queue: string | undefined,
+    from: number,
+    to: number,
+    fine: boolean
+  ): AsyncGenerator<Row> {
     const q = queue === undefined ? '' : 'AND queue = ?'
     const args = queue === undefined ? [] : [queue]
     const read = (res: number, a: number, b: number) =>
-      this.db
-        .prepare(
-          `SELECT queue, at, completed, failed, waiting, oldest, wait, run, exact FROM points WHERE conn = ? AND res = ? AND at >= ? AND at < ? ${q}`
-        )
-        .iterate(conn, res, a, b, ...args) as unknown as Iterable<Row>
+      this.db.iterate<Row>(
+        `SELECT queue, at, completed, failed, waiting, oldest, wait, run, exact FROM points WHERE conn = ? AND res = ? AND at >= ? AND at < ? ${q}`,
+        conn,
+        res,
+        a,
+        b,
+        ...args
+      )
     if (fine) return yield* read(MINUTE, from, to)
     // Whole hours from the rollup, and the minutes of the hours not rolled up yet.
     const upto = Number(
-      (this.db.prepare('SELECT upto FROM rolled WHERE conn = ?').get(conn) as { upto: number } | undefined)?.upto ?? 0
+      (await this.db.get<{ upto: number }>('SELECT upto FROM rolled WHERE conn = ?', conn))?.upto ?? 0
     )
     yield* read(HOUR, Math.floor(from / HOUR) * HOUR, Math.min(to, upto))
     yield* read(MINUTE, Math.max(from, upto), to)
   }
 
-  private coverage(conn: string, from: number, to: number): Array<[number, number]> {
+  private async coverage(conn: string, from: number, to: number): Promise<Array<[number, number]>> {
     return (
-      this.db
-        .prepare('SELECT start, end FROM coverage WHERE conn = ? AND end > ? AND start < ? ORDER BY start')
-        .all(conn, from, to) as Array<{ start: number; end: number }>
+      await this.db.all<{ start: number; end: number }>(
+        'SELECT start, "end" FROM coverage WHERE conn = ? AND "end" > ? AND start < ? ORDER BY start',
+        conn,
+        from,
+        to
+      )
     ).map((r) => [Number(r.start), Number(r.end)])
   }
 
@@ -535,26 +563,28 @@ export class HistoryService {
     return { ms, stepMs, end, steps, start, fine: stepMs < HOUR }
   }
 
-  queue(conn: string, queue: string, range: HistoryRange, now = Date.now()): QueueHistory {
+  async queue(conn: string, queue: string, range: HistoryRange, now = Date.now()): Promise<QueueHistory> {
     const f = this.frame(range, now)
     const points = Array.from({ length: f.steps }, (_, i) => newPoint(f.start + i * f.stepMs))
     const all = newPoint(f.start)
-    const rows = this.rows(conn, queue, f.start, f.end, f.fine)
-    for (const r of rows) {
+    for await (const r of this.rows(conn, queue, f.start, f.end, f.fine)) {
       const i = Math.floor((r.at - f.start) / f.stepMs)
       if (i < 0 || i >= f.steps) continue
       fold(points[i], r)
       fold(all, r)
     }
-    const covered = this.coveredSteps(conn, f)
+    const covered = await this.coveredSteps(conn, f)
     const prev = newPoint(f.start - f.ms)
-    for (const r of this.rows(conn, queue, f.start - f.ms, f.start, f.fine)) fold(prev, r)
-    const first = this.db.prepare('SELECT min(at) AS at FROM points WHERE conn = ? AND queue = ?').get(conn, queue) as {
-      at: number | null
-    }
-    const firstCover = this.db.prepare('SELECT min(start) AS at FROM coverage WHERE conn = ?').get(conn) as {
-      at: number | null
-    }
+    for await (const r of this.rows(conn, queue, f.start - f.ms, f.start, f.fine)) fold(prev, r)
+    const first = (await this.db.get<{ at: number | null }>(
+      'SELECT min(at) AS at FROM points WHERE conn = ? AND queue = ?',
+      conn,
+      queue
+    ))!
+    const firstCover = (await this.db.get<{ at: number | null }>(
+      'SELECT min(start) AS at FROM coverage WHERE conn = ?',
+      conn
+    ))!
     const since = firstCover.at ?? first.at
     const perMin = f.stepMs / MINUTE
     return {
@@ -593,16 +623,16 @@ export class HistoryService {
    * queue compared with the range before. Rows are sorted and paged here; only the page's queues get
    * a per-step run time trend, so the response and the work stay small with thousands of queues.
    */
-  connection(
+  async connection(
     conn: string,
     range: HistoryRange,
     opts: { sort: HistorySort; dir: 'asc' | 'desc'; search?: string; page: number; pageSize: number },
     now = Date.now()
-  ): ConnectionHistory {
+  ): Promise<ConnectionHistory> {
     const f = this.frame(range, now)
     const totals = Array.from({ length: f.steps }, () => ({ completed: 0, failed: 0 }))
     const byQueue = new Map<string, Point>()
-    for (const r of this.rows(conn, undefined, f.start, f.end, f.fine)) {
+    for await (const r of this.rows(conn, undefined, f.start, f.end, f.fine)) {
       const i = Math.floor((r.at - f.start) / f.stepMs)
       if (i < 0 || i >= f.steps) continue
       totals[i].completed += r.completed
@@ -613,7 +643,7 @@ export class HistoryService {
     }
     // The range before, run times only, for each queue's change.
     const before = new Map<string, Hist>()
-    for (const r of this.rows(conn, undefined, f.start - f.ms, f.start, f.fine)) {
+    for await (const r of this.rows(conn, undefined, f.start - f.ms, f.start, f.fine)) {
       if (!r.run || !byQueue.has(r.queue!)) continue
       let h = before.get(r.queue!)
       if (!h) before.set(r.queue!, (h = newHist()))
@@ -655,17 +685,18 @@ export class HistoryService {
     rows = rows.slice((page - 1) * pageSize, page * pageSize)
     for (const row of rows) {
       const steps = Array.from({ length: f.steps }, newHist)
-      for (const r of this.rows(conn, row.queue, f.start, f.end, f.fine)) {
+      for await (const r of this.rows(conn, row.queue, f.start, f.end, f.fine)) {
         const i = Math.floor((r.at - f.start) / f.stepMs)
         if (i >= 0 && i < f.steps) decodeInto(steps[i], r.run)
       }
       row.runP95 = steps.map((h) => percentiles(h)?.p95 ?? null)
     }
-    const covered = this.coveredSteps(conn, f)
+    const covered = await this.coveredSteps(conn, f)
     const perMin = f.stepMs / MINUTE
-    const firstCover = this.db.prepare('SELECT min(start) AS at FROM coverage WHERE conn = ?').get(conn) as {
-      at: number | null
-    }
+    const firstCover = (await this.db.get<{ at: number | null }>(
+      'SELECT min(start) AS at FROM coverage WHERE conn = ?',
+      conn
+    ))!
     let completed = 0
     let failed = 0
     for (const t of totals) {
@@ -691,9 +722,12 @@ export class HistoryService {
   }
 
   /** Which steps Bullship was reading during, at least partly. */
-  private coveredSteps(conn: string, f: { start: number; end: number; stepMs: number; steps: number }): boolean[] {
+  private async coveredSteps(
+    conn: string,
+    f: { start: number; end: number; stepMs: number; steps: number }
+  ): Promise<boolean[]> {
     const out = Array<boolean>(f.steps).fill(false)
-    for (const [a, b] of this.coverage(conn, f.start, f.end)) {
+    for (const [a, b] of await this.coverage(conn, f.start, f.end)) {
       const i0 = Math.max(0, Math.floor((a - f.start) / f.stepMs))
       const i1 = Math.min(f.steps - 1, Math.floor((b - 1 - f.start) / f.stepMs))
       for (let i = i0; i <= i1; i++) out[i] = true
@@ -701,11 +735,17 @@ export class HistoryService {
     return out
   }
 
-  /** Rows on disk and the file's size, for /api/health. */
-  size(): { rows: number; bytes: number } {
-    const rows = this.db.prepare('SELECT count(*) AS n FROM points').get() as { n: number }
-    const pages = this.db.prepare('PRAGMA page_count').get() as { page_count: number }
-    const size = this.db.prepare('PRAGMA page_size').get() as { page_size: number }
+  /** Rows stored and their size on disk, for /api/health. */
+  async size(): Promise<{ rows: number; bytes: number }> {
+    const rows = (await this.db.get<{ n: number }>('SELECT count(*) AS n FROM points'))!
+    if (this.db.kind === 'postgres') {
+      const size = await this.db.get<{ bytes: number }>(
+        "SELECT pg_total_relation_size('points') + pg_total_relation_size('coverage') AS bytes"
+      )
+      return { rows: Number(rows.n), bytes: Number(size!.bytes) }
+    }
+    const pages = (await this.db.get<{ page_count: number }>('PRAGMA page_count'))!
+    const size = (await this.db.get<{ page_size: number }>('PRAGMA page_size'))!
     return { rows: Number(rows.n), bytes: Number(pages.page_count) * Number(size.page_size) }
   }
 }

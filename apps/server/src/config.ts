@@ -23,6 +23,8 @@ export interface Config {
   connections: ConnectionConfig[]
   /** Where connections added in the app are saved (connections.json). */
   dataDir: string
+  /** DATABASE_URL: a PostgreSQL database for accounts, alerts, history and the rest, instead of the data dir. */
+  databaseUrl?: string
   /** Encrypts saved connection URLs when set. */
   secretKey?: string
   /** False locks connections to the environment: the app cannot add or remove any. */
@@ -55,6 +57,8 @@ export interface Config {
    * signs in to make one.
    */
   apiToken?: { token: string; role: TokenRole }
+  /** BULLSHIP_ADMIN_EMAIL, _PASSWORD and _NAME: the first admin, made at start when there is no account yet. */
+  admin?: { email: string; password: string; name: string }
   /** BULLSHIP_HISTORY_DAYS: how long metrics history is kept, 1 to 90 days; 0 turns it off. */
   historyDays: number
   /** BULLSHIP_HISTORY_INTERVAL: seconds between history readings, 15 to 60 (default 15). */
@@ -112,6 +116,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     host: env.HOST || '0.0.0.0',
     connections,
     dataDir: env.BULLSHIP_DATA_DIR || join(homedir(), '.bullship'),
+    databaseUrl: databaseUrl(env.DATABASE_URL),
     secretKey: env.BULLSHIP_SECRET_KEY || undefined,
     // Only admins change connections, so with BULLSHIP_AUTH=viewer nobody could; lock them regardless.
     connectionsEditable: env.BULLSHIP_CONNECTIONS_EDITABLE !== 'false' && env.BULLSHIP_AUTH !== 'viewer',
@@ -127,6 +132,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     smtpFrom: env.BULLSHIP_SMTP_FROM || undefined,
     metricsToken: env.BULLSHIP_METRICS_TOKEN || undefined,
     apiToken: apiToken(env.BULLSHIP_API_TOKEN, env.BULLSHIP_API_TOKEN_ROLE),
+    admin: firstAdmin(env.BULLSHIP_ADMIN_EMAIL, env.BULLSHIP_ADMIN_PASSWORD, env.BULLSHIP_ADMIN_NAME),
     historyDays: historyDays(env.BULLSHIP_HISTORY_DAYS),
     historyIntervalSec: historyInterval(env.BULLSHIP_HISTORY_INTERVAL),
     tracesToken: tracesToken(env.BULLSHIP_TRACES_TOKEN),
@@ -171,6 +177,24 @@ function apiToken(token: string | undefined, role: string | undefined): Config['
   if (!(TOKEN_ROLES as readonly string[]).includes(r))
     throw new Error('BULLSHIP_API_TOKEN_ROLE is viewer or operator, as for any API token')
   return { token, role: r as TokenRole }
+}
+
+function databaseUrl(url: string | undefined): string | undefined {
+  if (!url) return undefined
+  // Only the scheme is shown: the rest holds the password.
+  if (!/^postgres(ql)?:\/\//.test(url))
+    throw new Error(
+      `DATABASE_URL must be a PostgreSQL URL, postgres://user:password@host:5432/db, not ${url.split(':')[0]}:`
+    )
+  return url
+}
+
+function firstAdmin(email?: string, password?: string, name?: string): Config['admin'] {
+  if (!email && !password) return undefined
+  if (!email || !password) throw new Error('Set BULLSHIP_ADMIN_EMAIL and BULLSHIP_ADMIN_PASSWORD together')
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('BULLSHIP_ADMIN_EMAIL must be an email address')
+  if (password.length < 12) throw new Error('BULLSHIP_ADMIN_PASSWORD must be at least 12 characters')
+  return { email, password, name: name || 'Admin' }
 }
 
 function historyDays(value: string | undefined): number {

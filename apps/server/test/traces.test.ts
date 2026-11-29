@@ -49,7 +49,7 @@ app.route(
   createApi(
     pool,
     service,
-    new ConnectionStore(conns, pool, { dataDir, editable: false }),
+    await ConnectionStore.open(conns, pool, { dataDir, editable: false }),
     await createAuth({ enabled: false, dataDir }),
     await AlertService.open(pool, service, { dataDir }),
     new ConnectionMonitor(pool, service),

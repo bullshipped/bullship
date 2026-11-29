@@ -56,12 +56,12 @@ test('a rule over every queue fires on the queue over its threshold only, remind
   await failures('b', 1, now - 10_000)
   // Old failures outside the 5-minute window don't count.
   await failures('b', 9, now - 20 * 60_000)
-  const hook = alerts.addDestination({
+  const hook = await alerts.addDestination({
     kind: 'webhook',
     target: `http://127.0.0.1:${(sink.address() as AddressInfo).port}/`,
     secret: SECRET,
   })
-  const rule = alerts.create(
+  const rule = await alerts.create(
     't',
     {
       name: 'Failures',
@@ -77,7 +77,7 @@ test('a rule over every queue fires on the queue over its threshold only, remind
   )
 
   await alerts.tick()
-  let view = alerts.list('t').rules.find((r) => r.id === rule.id)!
+  let view = (await alerts.list('t')).rules.find((r) => r.id === rule.id)!
   assert.equal(view.status, 'firing')
   assert.deepEqual(view.firingOn, ['a'])
   assert.equal(view.value, 5)
@@ -98,11 +98,11 @@ test('a rule over every queue fires on the queue over its threshold only, remind
   // The failures age out of the window: it resolves and says so once.
   t.mock.timers.setTime(Date.now() + 10 * 60_000)
   await alerts.tick()
-  view = alerts.list('t').rules.find((r) => r.id === rule.id)!
+  view = (await alerts.list('t')).rules.find((r) => r.id === rule.id)!
   assert.equal(view.status, 'ok')
   assert.equal(received.length, 3)
   assert.equal(received[2].event, 'alert.resolved')
-  const events = alerts.detail('t', rule.id).events.map((e) => e.kind)
+  const events = (await alerts.detail('t', rule.id)).events.map((e) => e.kind)
   assert.deepEqual(events, ['resolved', 'fired'])
   t.mock.timers.reset()
 })
@@ -127,13 +127,13 @@ test('a notice that could not be sent is sent again later; a rule whose queues w
   })
   await new Promise<void>((resolve) => flaky.listen(0, '127.0.0.1', resolve))
   t.after(() => flaky.close())
-  const hook = alerts.addDestination({
+  const hook = await alerts.addDestination({
     kind: 'webhook',
     target: `http://127.0.0.1:${(flaky.address() as AddressInfo).port}/`,
   })
   await redis.hset(`${prefix}:p.x:meta`, 'opts.maxLenEvents', '10000')
   await redis.rpush(`${prefix}:p.x:wait`, '1', '2', '3')
-  const rule = alerts.create(
+  const rule = await alerts.create(
     't',
     {
       name: 'Backlog',
@@ -147,13 +147,13 @@ test('a notice that could not be sent is sent again later; a rule whose queues w
     },
     'tester'
   )
-  const kinds = () => alerts.detail('t', rule.id).events.map((e) => e.kind)
+  const kinds = async () => (await alerts.detail('t', rule.id)).events.map((e) => e.kind)
 
   // Past the clock the test above left behind, so its cached queue list has expired.
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 60 * 60_000 })
   await alerts.tick()
-  assert.deepEqual(kinds(), ['fired'])
-  assert.equal(alerts.detail('t', rule.id).events[0].failed.length, 1)
+  assert.deepEqual(await kinds(), ['fired'])
+  assert.equal((await alerts.detail('t', rule.id)).events[0].failed.length, 1)
 
   // The endpoint recovers. The retry waits for its backoff (30 s), then goes out once.
   failing = false
@@ -165,7 +165,7 @@ test('a notice that could not be sent is sent again later; a rule whose queues w
     got.map((b) => [b.event, b.queue]),
     [['alert.fired', 'p.x']]
   )
-  assert.deepEqual(kinds(), ['delivered', 'fired'])
+  assert.deepEqual(await kinds(), ['delivered', 'fired'])
   await alerts.tick()
   assert.equal(got.length, 1)
 
@@ -173,20 +173,20 @@ test('a notice that could not be sent is sent again later; a rule whose queues w
   await redis.del(`${prefix}:p.x:meta`, `${prefix}:p.x:wait`)
   t.mock.timers.setTime(Date.now() + 15_000)
   await alerts.tick()
-  assert.equal(alerts.list('t').rules.find((r) => r.id === rule.id)!.status, 'ok')
+  assert.equal((await alerts.list('t')).rules.find((r) => r.id === rule.id)!.status, 'ok')
   assert.deepEqual(
     got.map((b) => b.event),
     ['alert.fired', 'alert.resolved']
   )
-  assert.equal(kinds()[0], 'resolved')
+  assert.equal((await kinds())[0], 'resolved')
   t.mock.timers.reset()
-  alerts.remove('t', rule.id)
+  await alerts.remove('t', rule.id)
 })
 
 test('a Redis that does not answer fires the unreachable rule', async () => {
   pool.add({ id: 'gone', name: 'Gone', url: 'redis://127.0.0.1:1', prefix })
-  const hook = alerts.addDestination({ kind: 'webhook', target: 'http://127.0.0.1:1/', label: 'nowhere' })
-  const rule = alerts.create(
+  const hook = await alerts.addDestination({ kind: 'webhook', target: 'http://127.0.0.1:1/', label: 'nowhere' })
+  const rule = await alerts.create(
     'gone',
     {
       name: 'Down',
@@ -201,9 +201,9 @@ test('a Redis that does not answer fires the unreachable rule', async () => {
     'tester'
   )
   await alerts.tick()
-  const view = alerts.list('gone').rules.find((r) => r.id === rule.id)!
+  const view = (await alerts.list('gone')).rules.find((r) => r.id === rule.id)!
   assert.deepEqual([view.status, view.value], ['firing', 1])
-  alerts.remove('gone', rule.id)
+  await alerts.remove('gone', rule.id)
   await pool.remove('gone')
 })
 
@@ -235,33 +235,32 @@ test('email destinations send through BULLSHIP_SMTP_URL, and are refused without
   const mail = createMailer(`smtp://127.0.0.1:${(smtp.address() as AddressInfo).port}`, 'Bullship <alerts@example.com>')
   const withMail = await AlertService.open(pool, new QueueService(pool), { dataDir, mail })
 
-  const dest = withMail.addDestination({ kind: 'email', target: 'oncall@example.com', label: 'On-call' })
+  const dest = await withMail.addDestination({ kind: 'email', target: 'oncall@example.com', label: 'On-call' })
   const res = await withMail.testDestination(dest.id)
   assert.deepEqual(res.sent, ['On-call'])
   assert.match(mails[0], /^To: oncall@example\.com$/m)
   assert.match(mails[0], /^Subject: Test from Bullship$/m)
 
   // The same Bullship without SMTP neither adds email destinations nor lets rules use one.
-  assert.throws(() => alerts.addDestination({ kind: 'email', target: 'a@example.com' }), /BULLSHIP_SMTP_URL/)
-  assert.throws(
-    () =>
-      alerts.create(
-        't',
-        {
-          name: 'Mail me',
-          metric: 'waiting',
-          scope: { kind: 'all' },
-          op: 'above',
-          threshold: 1,
-          windowMs: 0,
-          destinations: [dest.id],
-          repeatMs: 0,
-        },
-        'tester'
-      ),
+  await assert.rejects(alerts.addDestination({ kind: 'email', target: 'a@example.com' }), /BULLSHIP_SMTP_URL/)
+  await assert.rejects(
+    alerts.create(
+      't',
+      {
+        name: 'Mail me',
+        metric: 'waiting',
+        scope: { kind: 'all' },
+        op: 'above',
+        threshold: 1,
+        windowMs: 0,
+        destinations: [dest.id],
+        repeatMs: 0,
+      },
+      'tester'
+    ),
     /BULLSHIP_SMTP_URL/
   )
-  withMail.removeDestination(dest.id)
+  await withMail.removeDestination(dest.id)
 })
 
 test('a notice owed to a destination taken off the rule is not sent to it', async (t) => {
@@ -278,8 +277,8 @@ test('a notice owed to a destination taken off the rule is not sent to it', asyn
   await new Promise<void>((resolve) => hooks.listen(0, '127.0.0.1', resolve))
   t.after(() => hooks.close())
   const at = `http://127.0.0.1:${(hooks.address() as AddressInfo).port}`
-  const a = alerts.addDestination({ kind: 'webhook', target: `${at}/a`, label: 'A' })
-  const b = alerts.addDestination({ kind: 'webhook', target: `${at}/b`, label: 'B' })
+  const a = await alerts.addDestination({ kind: 'webhook', target: `${at}/a`, label: 'A' })
+  const b = await alerts.addDestination({ kind: 'webhook', target: `${at}/b`, label: 'B' })
   await redis.hset(`${prefix}:o.x:meta`, 'opts.maxLenEvents', '10000')
   await redis.rpush(`${prefix}:o.x:wait`, '1')
   const input = {
@@ -292,19 +291,19 @@ test('a notice owed to a destination taken off the rule is not sent to it', asyn
     destinations: [a.id, b.id],
     repeatMs: 0,
   }
-  const rule = alerts.create('t', input, 'tester')
+  const rule = await alerts.create('t', input, 'tester')
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 2 * 60 * 60_000 })
   await alerts.tick()
   assert.deepEqual(got, ['/b'])
 
   // A is taken off the rule (same condition, so it keeps firing), then starts answering.
-  alerts.update('t', rule.id, { ...input, destinations: [b.id] })
+  await alerts.update('t', rule.id, { ...input, destinations: [b.id] })
   failing = false
   t.mock.timers.setTime(Date.now() + 31_000)
   await alerts.tick()
   assert.deepEqual(got, ['/b'])
   t.mock.timers.reset()
-  alerts.remove('t', rule.id)
+  await alerts.remove('t', rule.id)
 })
 
 test('a quiet queue is not read again until it has an event, and its rule fires at the next check after one', async () => {
@@ -323,7 +322,7 @@ test('a quiet queue is not read again until it has an event, and its rule fires 
   await redis.xadd(`${base}events`, '*', 'event', 'added', 'jobId', 'j1')
   await redis.hset(`${base}j1`, 'timestamp', String(Date.now()))
   await redis.lpush(`${base}wait`, 'j1')
-  const hook = own2.addDestination({
+  const hook = await own2.addDestination({
     kind: 'webhook',
     target: `http://127.0.0.1:${(sink.address() as AddressInfo).port}/`,
     secret: SECRET,
@@ -343,9 +342,9 @@ test('a quiet queue is not read again until it has an event, and its rule fires 
       },
       'tester'
     )
-  const waiting = rule('waiting')
-  const failed = rule('failed')
-  const value = (id: string) => own2.list('w').rules.find((r) => r.id === id)!.value
+  const waiting = await rule('waiting')
+  const failed = await rule('failed')
+  const value = async (id: string) => (await own2.list('w')).rules.find((r) => r.id === id)!.value
   try {
     await own2.tick()
     await own2.tick()
@@ -354,8 +353,8 @@ test('a quiet queue is not read again until it has an event, and its rule fires 
     await own2.tick()
     await own2.tick()
     assert.equal(asked.length, 4)
-    assert.equal(value(waiting.id), 1)
-    assert.equal(value(failed.id), 0)
+    assert.equal(await value(waiting.id), 1)
+    assert.equal(await value(failed.id), 0)
 
     // Two more jobs and three failures, with their events: both fire at the next check.
     for (const id of ['j2', 'j3']) {
@@ -367,8 +366,8 @@ test('a quiet queue is not read again until it has an event, and its rule fires 
     const before = received.length
     await own2.tick()
     assert.equal(asked.length, 6)
-    assert.equal(value(waiting.id), 3)
-    assert.equal(value(failed.id), 3)
+    assert.equal(await value(waiting.id), 3)
+    assert.equal(await value(failed.id), 3)
     const sent = received.slice(before).filter((b) => b.event === 'alert.fired')
     assert.deepEqual(sent.map((b) => b.rule).sort(), ['Quiet failed', 'Quiet waiting'])
   } finally {

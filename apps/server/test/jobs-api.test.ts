@@ -31,7 +31,7 @@ app.route(
   createApi(
     pool,
     service,
-    new ConnectionStore(conns, pool, { dataDir, editable: false }),
+    await ConnectionStore.open(conns, pool, { dataDir, editable: false }),
     await createAuth({ enabled: false, dataDir }),
     await AlertService.open(pool, service, { dataDir }),
     new ConnectionMonitor(pool, service),
@@ -88,7 +88,7 @@ test('adds a delayed job, then moves its run time from now and changes its prior
 
   // Newest first; refused requests are not logged.
   assert.deepEqual(
-    audit.list().entries.map((e) => [e.action, e.queue, e.detail]),
+    (await audit.list()).entries.map((e) => [e.action, e.queue, e.detail]),
     [
       ['change job', 'q', `job ${waiting}, priority 1`],
       ['add job', 'q', 'send, priority 9'],

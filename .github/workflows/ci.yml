@@ -34,8 +34,17 @@ jobs:
         ports: ["6379:6379"]
         options: >-
           --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 2s --health-retries 15
+      # test/postgres.test.ts: Bullship's own data in PostgreSQL (DATABASE_URL).
+      postgres:
+        image: postgres:17-alpine
+        ports: ["5432:5432"]
+        env:
+          POSTGRES_PASSWORD: postgres
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 2s --health-retries 15
     env:
       REDIS_URL: redis://localhost:6379
+      BULLSHIP_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Installs the pnpm version in package.json's packageManager.
@@ -46,6 +55,11 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
+      # The permission suite again with accounts, tokens and alerts in PostgreSQL (DATABASE_URL).
+      - run: node --test test/permissions.test.ts
+        working-directory: apps/server
+        env:
+          BULLSHIP_TEST_STORE: postgres
       - run: pnpm build
       # RELEASING.md step 3: install the packed tarball as people get it from npm and start it.
       - name: Smoke-test the npm package

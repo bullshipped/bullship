@@ -4,7 +4,7 @@
 // stops working when the owner is removed or banned. A service token belongs to the instance.
 // BULLSHIP_API_TOKEN adds one service token from the environment, which lives only there.
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
-import type { DatabaseSync } from 'node:sqlite'
+import type { Db } from './db.ts'
 import {
   ROLES,
   TOKEN_EXPIRY_DAYS,
@@ -49,33 +49,37 @@ interface Row {
 export const ENV_TOKEN = { id: 'env', name: 'BULLSHIP_API_TOKEN' } as const
 
 export class TokenStore {
-  private readonly db: DatabaseSync
+  private readonly db: Db
   private readonly envToken?: { hash: Buffer; role: TokenRole }
 
   /** `envToken` is BULLSHIP_API_TOKEN: a service token that isn't stored, so it can't be listed or revoked here. */
-  constructor(db: DatabaseSync, envToken?: { token: string; role: TokenRole }) {
+  private constructor(db: Db, envToken?: { token: string; role: TokenRole }) {
     this.db = db
     if (envToken) this.envToken = { hash: digest(envToken.token), role: envToken.role }
-    db.exec(`
+  }
+
+  // camelCase names are quoted, so Postgres keeps their case as SQLite does.
+  static async open(db: Db, envToken?: { token: string; role: TokenRole }): Promise<TokenStore> {
+    await db.exec(`
       CREATE TABLE IF NOT EXISTS bullship_token (
         id TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, start TEXT NOT NULL, name TEXT NOT NULL,
-        role TEXT NOT NULL, userId TEXT, createdBy TEXT NOT NULL, createdAt INTEGER NOT NULL,
-        expiresAt INTEGER, lastUsedAt INTEGER
+        role TEXT NOT NULL, "userId" TEXT, "createdBy" TEXT NOT NULL, "createdAt" INTEGER NOT NULL,
+        "expiresAt" INTEGER, "lastUsedAt" INTEGER
       );
-      CREATE INDEX IF NOT EXISTS bullship_token_user ON bullship_token (userId);
+      CREATE INDEX IF NOT EXISTS bullship_token_user ON bullship_token ("userId");
     `)
     // Tokens made before tokens could be kept from deleting keep deleting, as they always could.
-    const columns = db.prepare('PRAGMA table_info(bullship_token)').all() as Array<{ name: string }>
-    if (!columns.some((c) => c.name === 'canDelete'))
-      db.exec('ALTER TABLE bullship_token ADD COLUMN canDelete INTEGER NOT NULL DEFAULT 1')
+    if (!(await db.columns('bullship_token')).includes('canDelete'))
+      await db.exec('ALTER TABLE bullship_token ADD COLUMN "canDelete" INTEGER NOT NULL DEFAULT 1')
+    return new TokenStore(db, envToken)
   }
 
   /** Makes a token for `owner` (null: a service token). The secret is returned once and never stored. */
-  create(
+  async create(
     input: Partial<NewApiToken>,
     owner: { id: string; name: string; role: Role } | null,
     createdBy: string
-  ): { token: string; info: ApiTokenInfo } {
+  ): Promise<{ token: string; info: ApiTokenInfo }> {
     const name = typeof input.name === 'string' ? input.name.trim() : ''
     if (!name || name.length > 60) throw new TokenInputError('Give the token a name of up to 60 characters')
     if (!(TOKEN_ROLES as readonly string[]).includes(input.role ?? ''))
@@ -93,11 +97,11 @@ export class TokenStore {
     if (!(TOKEN_EXPIRY_DAYS as readonly (number | null)[]).includes(days))
       throw new TokenInputError(`Expiry is one of ${TOKEN_EXPIRY_DAYS.map((d) => d ?? 'never').join(', ')} days`)
     // Expired tokens are cleared out here rather than counted against the limit.
-    this.db.prepare('DELETE FROM bullship_token WHERE expiresAt IS NOT NULL AND expiresAt <= ?').run(Date.now())
+    await this.db.run('DELETE FROM bullship_token WHERE "expiresAt" IS NOT NULL AND "expiresAt" <= ?', Date.now())
     const count = owner
-      ? this.db.prepare('SELECT count(*) AS n FROM bullship_token WHERE userId = ?').get(owner.id)
-      : this.db.prepare('SELECT count(*) AS n FROM bullship_token WHERE userId IS NULL').get()
-    if (Number((count as { n: number }).n) >= MAX_TOKENS)
+      ? await this.db.get<{ n: number }>('SELECT count(*) AS n FROM bullship_token WHERE "userId" = ?', owner.id)
+      : await this.db.get<{ n: number }>('SELECT count(*) AS n FROM bullship_token WHERE "userId" IS NULL')
+    if (Number(count!.n) >= MAX_TOKENS)
       throw new TokenInputError(`At most ${MAX_TOKENS} tokens each; revoke one you no longer use`)
 
     const token = `bsk_${randomBytes(32).toString('base64url')}`
@@ -114,42 +118,49 @@ export class TokenStore {
       start: token.slice(0, 8),
       canDelete,
     }
-    this.db
-      .prepare(
-        'INSERT INTO bullship_token (id, hash, start, name, role, userId, createdBy, createdAt, expiresAt, canDelete) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-      )
-      .run(row.id, hash(token), row.start, name, role, row.userId, createdBy, now, row.expiresAt, canDelete)
+    await this.db.run(
+      'INSERT INTO bullship_token (id, hash, start, name, role, "userId", "createdBy", "createdAt", "expiresAt", "canDelete") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      row.id,
+      hash(token),
+      row.start,
+      name,
+      role,
+      row.userId,
+      createdBy,
+      now,
+      row.expiresAt,
+      canDelete
+    )
     return { token, info: this.info(row, owner?.name) }
   }
 
   /** One person's tokens, or every token (for admins), newest first. */
-  list(userId?: string): ApiTokenInfo[] {
-    const rows = (userId
-      ? this.db.prepare(`${SELECT} WHERE t.userId = ? ORDER BY t.createdAt DESC`).all(userId)
-      : this.db.prepare(`${SELECT} ORDER BY t.createdAt DESC`).all()) as unknown as Array<
-      Row & { ownerName: string | null }
-    >
+  async list(userId?: string): Promise<ApiTokenInfo[]> {
+    const rows = userId
+      ? await this.db.all<Row & { ownerName: string | null }>(
+          `${SELECT} WHERE t."userId" = ? ORDER BY t."createdAt" DESC`,
+          userId
+        )
+      : await this.db.all<Row & { ownerName: string | null }>(`${SELECT} ORDER BY t."createdAt" DESC`)
     return rows.map((r) => this.info(r, r.ownerName))
   }
 
-  get(id: string): ApiTokenInfo | undefined {
-    const r = this.db.prepare(`${SELECT} WHERE t.id = ?`).get(id) as unknown as
-      | (Row & { ownerName: string | null })
-      | undefined
+  async get(id: string): Promise<ApiTokenInfo | undefined> {
+    const r = await this.db.get<Row & { ownerName: string | null }>(`${SELECT} WHERE t.id = ?`, id)
     return r && this.info(r, r.ownerName)
   }
 
-  revoke(id: string): boolean {
-    return Number(this.db.prepare('DELETE FROM bullship_token WHERE id = ?').run(id).changes) > 0
+  async revoke(id: string): Promise<boolean> {
+    return (await this.db.run('DELETE FROM bullship_token WHERE id = ?', id)) > 0
   }
 
   /** A removed person's tokens go with them. */
-  revokeUser(userId: string) {
-    this.db.prepare('DELETE FROM bullship_token WHERE userId = ?').run(userId)
+  async revokeUser(userId: string) {
+    await this.db.run('DELETE FROM bullship_token WHERE "userId" = ?', userId)
   }
 
   /** Who the token acts as, or null when it is unknown, expired, or its owner is gone or banned. */
-  verify(token: string): TokenCaller | null {
+  async verify(token: string): Promise<TokenCaller | null> {
     if (!token.startsWith('bsk_') || token.length > 100) return null
     if (this.envToken && timingSafeEqual(digest(token), this.envToken.hash))
       return {
@@ -160,22 +171,26 @@ export class TokenStore {
         // Like a new token, it can't delete: deleting needs a token made in the app with Can delete.
         token: { ...ENV_TOKEN, canDelete: false },
       }
-    const r = this.db
-      .prepare('SELECT id, name, role, userId, expiresAt, lastUsedAt, canDelete FROM bullship_token WHERE hash = ?')
-      .get(hash(token)) as
-      | Pick<Row, 'id' | 'name' | 'role' | 'userId' | 'expiresAt' | 'lastUsedAt' | 'canDelete'>
-      | undefined
+    const r = await this.db.get<
+      Pick<Row, 'id' | 'name' | 'role' | 'userId' | 'expiresAt' | 'lastUsedAt' | 'canDelete'>
+    >(
+      'SELECT id, name, role, "userId", "expiresAt", "lastUsedAt", "canDelete" FROM bullship_token WHERE hash = ?',
+      hash(token)
+    )
     const now = Date.now()
     if (!r || (r.expiresAt !== null && r.expiresAt <= now)) return null
     let caller: TokenCaller
     if (r.userId) {
-      const u = this.db
-        .prepare('SELECT id, name, email, role, banned, banExpires FROM user WHERE id = ?')
-        .get(r.userId) as
-        | { id: string; name: string; email: string; role: string | null; banned: unknown; banExpires: unknown }
-        | undefined
+      const u = await this.db.get<{
+        id: string
+        name: string
+        email: string
+        role: string | null
+        banned: unknown
+        banExpires: unknown
+      }>('SELECT id, name, email, role, banned, "banExpires" FROM "user" WHERE id = ?', r.userId)
       if (!u) return null
-      const until = u.banExpires == null ? undefined : new Date(u.banExpires as string | number).getTime()
+      const until = u.banExpires == null ? undefined : new Date(u.banExpires as string | number | Date).getTime()
       if (u.banned && (until === undefined || until > now)) return null
       const own = (ROLES as readonly string[]).includes(u.role ?? '') ? (u.role as Role) : 'viewer'
       caller = {
@@ -196,7 +211,7 @@ export class TokenStore {
       }
     }
     if (!r.lastUsedAt || now - r.lastUsedAt > TOUCH_MS)
-      this.db.prepare('UPDATE bullship_token SET lastUsedAt = ? WHERE id = ?').run(now, r.id)
+      await this.db.run('UPDATE bullship_token SET "lastUsedAt" = ? WHERE id = ?', now, r.id)
     return caller
   }
 
@@ -216,8 +231,8 @@ export class TokenStore {
   }
 }
 
-const SELECT = `SELECT t.id, t.name, t.role, t.userId, t.createdBy, t.createdAt, t.expiresAt, t.lastUsedAt, t.start, t.canDelete,
-  coalesce(nullif(u.name, ''), u.email) AS ownerName FROM bullship_token t LEFT JOIN user u ON u.id = t.userId`
+const SELECT = `SELECT t.id, t.name, t.role, t."userId", t."createdBy", t."createdAt", t."expiresAt", t."lastUsedAt", t.start, t."canDelete",
+  coalesce(nullif(u.name, ''), u.email) AS "ownerName" FROM bullship_token t LEFT JOIN "user" u ON u.id = t."userId"`
 
 const digest = (token: string) => createHash('sha256').update(token).digest()
 const hash = (token: string) => digest(token).toString('hex')

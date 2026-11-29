@@ -3,6 +3,8 @@
 // itself, so a new route fails here until it is given a row. Routes are called on a connection that
 // doesn't exist, so nothing allowed reaches Redis; MCP tools run on a real one (REDIS_URL) under a
 // prefix of their own, so a tool that calls a route above its role is caught too.
+// With BULLSHIP_TEST_STORE=postgres, accounts, tokens and alerts are kept in the PostgreSQL database
+// BULLSHIP_TEST_DATABASE_URL (in schemas of this test's own, dropped first) instead of SQLite.
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -15,6 +17,7 @@ import { createApi } from '../src/app.ts'
 import { ConnectionMonitor } from '../src/connection-health.ts'
 import { createAuth } from '../src/auth.ts'
 import { ConnectionStore } from '../src/connections.ts'
+import { dbFiles, openPostgres, type Db } from '../src/db.ts'
 import { QueueService } from '../src/queues.ts'
 import { RedisPool } from '../src/redis-pool.ts'
 
@@ -173,15 +176,30 @@ const pool = new RedisPool(conns)
 const service = new QueueService(pool)
 const dirs: string[] = []
 
+const pgUrl = process.env.BULLSHIP_TEST_STORE === 'postgres' ? process.env.BULLSHIP_TEST_DATABASE_URL : undefined
+if (process.env.BULLSHIP_TEST_STORE === 'postgres' && !pgUrl)
+  throw new Error('BULLSHIP_TEST_STORE=postgres needs BULLSHIP_TEST_DATABASE_URL')
+const dbs: Db[] = []
+
 async function makeApp(viewerOnly: boolean) {
   const dataDir = mkdtempSync(join(tmpdir(), 'bullship-perm-'))
   dirs.push(dataDir)
+  let db: Awaited<ReturnType<typeof openPostgres>> | undefined
+  if (pgUrl) {
+    const schema = `bullship_perm_${viewerOnly ? 'visitors' : 'signed_in'}`
+    const reset = await openPostgres(pgUrl, 'public')
+    await reset.exec(`DROP SCHEMA IF EXISTS ${schema} CASCADE`)
+    await reset.close()
+    db = await openPostgres(pgUrl, schema)
+    dbs.push(db)
+  }
+  const files = db ? await dbFiles(db) : undefined
   const api = createApi(
     pool,
     service,
-    new ConnectionStore(conns, pool, { dataDir, editable: !viewerOnly }),
-    await createAuth({ enabled: !viewerOnly, viewerOnly, dataDir }),
-    await AlertService.open(pool, service, { dataDir }),
+    await ConnectionStore.open(conns, pool, { dataDir, files, editable: !viewerOnly }),
+    await createAuth({ enabled: !viewerOnly, viewerOnly, dataDir, db, files }),
+    await AlertService.open(pool, service, { dataDir, db, files }),
     new ConnectionMonitor(pool, service),
     { dataDir }
   )
@@ -196,6 +214,7 @@ after(async () => {
   await pool.close()
   await redis.quit()
   for (const dir of dirs) rmSync(dir, { recursive: true, force: true })
+  for (const db of dbs) await db.close()
 })
 
 const base = 'http://bullship.test'

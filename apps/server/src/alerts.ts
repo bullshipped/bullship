@@ -10,7 +10,7 @@ import { request as httpsRequest } from 'node:https'
 import { createHmac, randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
-import type { DatabaseSync } from 'node:sqlite'
+import { dirFiles, openSqlite, type Db, type Files, type Lease } from './db.ts'
 import {
   ALERT_INTERVAL_MS,
   ALERT_METRICS,
@@ -119,10 +119,12 @@ export function seriesKey(rule: Pick<AlertRuleInput, 'metric' | 'scope' | 'windo
 }
 
 export class AlertService {
-  private readonly db: DatabaseSync
+  private readonly db: Db
   private readonly pool: RedisPool
   private readonly service: QueueService
   private readonly key?: SecretBox
+  /** With Postgres, only the instance holding this lease checks the rules. */
+  private readonly lease?: Lease
   /** BULLSHIP_URL, when set; links in alerts then always use it. */
   private readonly envUrl?: string
   /** The origin of the latest signed-in request, saved so the evaluator has a link without BULLSHIP_URL. */
@@ -143,20 +145,19 @@ export class AlertService {
   private readonly carried = new Map<string, Map<string, { value: number; at: number }>>()
 
   private constructor(
-    db: DatabaseSync,
+    db: Db,
     pool: RedisPool,
     service: QueueService,
-    opts: { dataDir: string; secretKey?: string; url?: string; mail?: Mailer }
+    opts: { key?: SecretBox; url?: string; mail?: Mailer; lease?: Lease; origin?: string }
   ) {
     this.db = db
     this.pool = pool
     this.service = service
-    this.key = opts.secretKey ? new SecretBox(opts.secretKey, opts.dataDir, 'destinations') : undefined
-    if (this.key) this.reseal(this.key)
+    this.key = opts.key
+    this.lease = opts.lease
     this.envUrl = opts.url
     this.mail = opts.mail
-    const row = db.prepare("SELECT value FROM meta WHERE key = 'origin'").get() as { value: string } | undefined
-    this.visitUrl = row?.value
+    this.visitUrl = opts.origin
   }
 
   /** The base URL alert links use: BULLSHIP_URL, else the origin of the last visit. */
@@ -171,26 +172,32 @@ export class AlertService {
   }
 
   /** Remembers the origin a signed-in person reached Bullship at; writes only when it changes. */
-  noteOrigin(origin: string) {
+  async noteOrigin(origin: string) {
     if (this.envUrl || origin === this.visitUrl) return
     this.visitUrl = origin
-    this.db
-      .prepare(
-        "INSERT INTO meta (key, value) VALUES ('origin', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value"
-      )
-      .run(origin)
+    await this.db.run(
+      "INSERT INTO meta (key, value) VALUES ('origin', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+      origin
+    )
   }
 
+  /** In <dataDir>/alerts.db, or in `db` (Postgres) when given, with `files` for secret-salt. */
   static async open(
     pool: RedisPool,
     service: QueueService,
-    opts: { dataDir: string; secretKey?: string; url?: string; mail?: Mailer }
+    opts: {
+      dataDir: string
+      db?: Db
+      files?: Files
+      lease?: Lease
+      secretKey?: string
+      url?: string
+      mail?: Mailer
+    }
   ): Promise<AlertService> {
-    const { DatabaseSync } = await import('node:sqlite')
-    mkdirSync(opts.dataDir, { recursive: true, mode: 0o700 })
-    const db = new DatabaseSync(join(opts.dataDir, 'alerts.db'))
-    db.exec(`
-      PRAGMA journal_mode = WAL;
+    if (!opts.db) mkdirSync(opts.dataDir, { recursive: true, mode: 0o700 })
+    const db = opts.db ?? (await openSqlite(join(opts.dataDir, 'alerts.db')))
+    await db.exec(`
       CREATE TABLE IF NOT EXISTS rules (id TEXT PRIMARY KEY, conn TEXT NOT NULL, json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS state (rule TEXT NOT NULL, target TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (rule, target));
       CREATE TABLE IF NOT EXISTS samples (conn TEXT NOT NULL, series TEXT NOT NULL, bucket INTEGER NOT NULL, hi REAL NOT NULL, lo REAL NOT NULL, PRIMARY KEY (conn, series, bucket));
@@ -200,10 +207,15 @@ export class AlertService {
       CREATE TABLE IF NOT EXISTS destinations (id TEXT PRIMARY KEY, kind TEXT NOT NULL, label TEXT NOT NULL, target TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     `)
-    const cols = db.prepare('PRAGMA table_info(destinations)').all() as Array<{ name: string }>
-    if (!cols.some((c) => c.name === 'extra'))
-      db.exec("ALTER TABLE destinations ADD COLUMN extra TEXT NOT NULL DEFAULT '{}'")
-    return new AlertService(db, pool, service, opts)
+    if (!(await db.columns('destinations')).includes('extra'))
+      await db.exec("ALTER TABLE destinations ADD COLUMN extra TEXT NOT NULL DEFAULT '{}'")
+    const key = opts.secretKey
+      ? await SecretBox.make(opts.secretKey, opts.files ?? dirFiles(opts.dataDir), 'destinations')
+      : undefined
+    const origin = await db.get<{ value: string }>("SELECT value FROM meta WHERE key = 'origin'")
+    const alerts = new AlertService(db, pool, service, { ...opts, key, origin: origin?.value })
+    if (key) await alerts.reseal(key)
+    return alerts
   }
 
   /** Starts the 30-second evaluator. A check that runs long skips the next tick instead of piling up. */
@@ -219,12 +231,12 @@ export class AlertService {
 
   // Destinations
 
-  destinations(): Destination[] {
-    const rows = this.db
-      .prepare('SELECT id, kind, label, target, extra FROM destinations ORDER BY kind, label')
-      .all() as unknown as Array<Destination & { target: string; extra: string }>
+  async destinations(): Promise<Destination[]> {
+    const rows = await this.db.all<Destination & { target: string; extra: string }>(
+      'SELECT id, kind, label, target, extra FROM destinations ORDER BY kind, label'
+    )
     const used = new Map<string, number>()
-    for (const rule of this.allRules()) for (const d of rule.destinations) used.set(d, (used.get(d) ?? 0) + 1)
+    for (const rule of await this.allRules()) for (const d of rule.destinations) used.set(d, (used.get(d) ?? 0) + 1)
     return rows.map(({ target, extra, ...d }) => {
       const x = JSON.parse(extra) as Extra
       return {
@@ -248,13 +260,10 @@ export class AlertService {
   }
 
   /** Seals again, with the current key derivation, the targets and webhook secrets older versions sealed. */
-  private reseal(key: SecretBox) {
-    const rows = this.db.prepare('SELECT id, target, extra FROM destinations').all() as Array<{
-      id: string
-      target: string
-      extra: string
-    }>
-    const update = this.db.prepare('UPDATE destinations SET target = ?, extra = ? WHERE id = ?')
+  private async reseal(key: SecretBox) {
+    const rows = await this.db.all<{ id: string; target: string; extra: string }>(
+      'SELECT id, target, extra FROM destinations'
+    )
     for (const row of rows) {
       const extra = JSON.parse(row.extra) as Extra
       if (!SecretBox.legacy(row.target) && !(extra.secret && SecretBox.legacy(extra.secret))) continue
@@ -262,7 +271,8 @@ export class AlertService {
       const secret = extra.secret === undefined ? undefined : key.open(extra.secret)
       // A wrong key opens nothing; leave the row as it is, and sending says the key changed.
       if (target === undefined || (extra.secret !== undefined && secret === undefined)) continue
-      update.run(
+      await this.db.run(
+        'UPDATE destinations SET target = ?, extra = ? WHERE id = ?',
         key.seal(target),
         JSON.stringify(secret === undefined ? extra : { ...extra, secret: key.seal(secret) }),
         row.id
@@ -271,10 +281,11 @@ export class AlertService {
   }
 
   /** Changes a destination's name or settings, or its target when a new one is given. */
-  updateDestination(id: string, input: Partial<NewDestination>): Destination {
-    const row = this.db.prepare('SELECT kind, label, target, extra FROM destinations WHERE id = ?').get(id) as
-      | { kind: DestinationKind; label: string; target: string; extra: string }
-      | undefined
+  async updateDestination(id: string, input: Partial<NewDestination>): Promise<Destination> {
+    const row = await this.db.get<{ kind: DestinationKind; label: string; target: string; extra: string }>(
+      'SELECT kind, label, target, extra FROM destinations WHERE id = ?',
+      id
+    )
     if (!row) throw new ConnectionInputError('No such destination', 404)
     const old = JSON.parse(row.extra) as Extra
     const checked = this.checkDestination({
@@ -285,10 +296,14 @@ export class AlertService {
       severity: input.severity ?? old.severity,
       secret: input.secret ?? (old.secret ? this.plain(old.secret) : undefined),
     })
-    this.db
-      .prepare('UPDATE destinations SET label = ?, target = ?, extra = ? WHERE id = ?')
-      .run(checked.label, this.seal(checked.target), JSON.stringify(this.sealExtra(checked.extra)), id)
-    return this.destinations().find((d) => d.id === id)!
+    await this.db.run(
+      'UPDATE destinations SET label = ?, target = ?, extra = ? WHERE id = ?',
+      checked.label,
+      this.seal(checked.target),
+      JSON.stringify(this.sealExtra(checked.extra)),
+      id
+    )
+    return (await this.destinations()).find((d) => d.id === id)!
   }
 
   /** Sends a sample message to one saved destination. */
@@ -330,13 +345,18 @@ export class AlertService {
     }
   }
 
-  addDestination(input: NewDestination): Destination {
+  async addDestination(input: NewDestination): Promise<Destination> {
     const { label, target, extra } = this.checkDestination(input)
     const id = randomUUID().slice(0, 8)
-    this.db
-      .prepare('INSERT INTO destinations (id, kind, label, target, extra) VALUES (?, ?, ?, ?, ?)')
-      .run(id, input.kind, label, this.seal(target), JSON.stringify(this.sealExtra(extra)))
-    return this.destinations().find((x) => x.id === id)!
+    await this.db.run(
+      'INSERT INTO destinations (id, kind, label, target, extra) VALUES (?, ?, ?, ?, ?)',
+      id,
+      input.kind,
+      label,
+      this.seal(target),
+      JSON.stringify(this.sealExtra(extra))
+    )
+    return (await this.destinations()).find((x) => x.id === id)!
   }
 
   private sealExtra(x: Extra): Extra {
@@ -387,61 +407,53 @@ export class AlertService {
   }
 
   /** Forgets a removed connection: its rules, their state and history, and its recorded readings. */
-  removeConnection(conn: string) {
-    this.db.exec('BEGIN')
-    try {
-      for (const r of this.db.prepare('SELECT id FROM rules WHERE conn = ?').all(conn) as Array<{ id: string }>) {
-        this.db.prepare('DELETE FROM state WHERE rule = ?').run(r.id)
+  async removeConnection(conn: string) {
+    await this.db.tx(async (db) => {
+      for (const r of await db.all<{ id: string }>('SELECT id FROM rules WHERE conn = ?', conn)) {
+        await db.run('DELETE FROM state WHERE rule = ?', r.id)
         this.latest.delete(r.id)
         this.carried.delete(r.id)
       }
-      for (const t of ['rules', 'events', 'samples']) this.db.prepare(`DELETE FROM ${t} WHERE conn = ?`).run(conn)
-      this.db.exec('COMMIT')
-    } catch (e) {
-      this.db.exec('ROLLBACK')
-      throw e
-    }
+      for (const t of ['rules', 'events', 'samples']) await db.run(`DELETE FROM ${t} WHERE conn = ?`, conn)
+    })
   }
 
-  removeDestination(id: string) {
-    this.db.prepare('DELETE FROM destinations WHERE id = ?').run(id)
+  async removeDestination(id: string) {
+    await this.db.run('DELETE FROM destinations WHERE id = ?', id)
     // Rules keep their other destinations.
-    for (const rule of this.allRules()) {
+    for (const rule of await this.allRules()) {
       if (!rule.destinations.includes(id)) continue
       rule.destinations = rule.destinations.filter((d) => d !== id)
-      this.saveRule(rule)
+      await this.saveRule(rule)
     }
   }
 
   // Rules
 
-  private allRules(conn?: string): Array<AlertRule & { conn: string }> {
-    const rows = (
-      conn
-        ? this.db.prepare('SELECT conn, json FROM rules WHERE conn = ?').all(conn)
-        : this.db.prepare('SELECT conn, json FROM rules').all()
-    ) as Array<{ conn: string; json: string }>
+  private async allRules(conn?: string): Promise<Array<AlertRule & { conn: string }>> {
+    const rows = conn
+      ? await this.db.all<{ conn: string; json: string }>('SELECT conn, json FROM rules WHERE conn = ?', conn)
+      : await this.db.all<{ conn: string; json: string }>('SELECT conn, json FROM rules')
     return rows.map((r) => ({ ...(JSON.parse(r.json) as AlertRule), conn: r.conn }))
   }
 
-  private rule(conn: string, id: string): AlertRule {
-    const row = this.db.prepare('SELECT json FROM rules WHERE conn = ? AND id = ?').get(conn, id) as
-      | { json: string }
-      | undefined
+  private async rule(conn: string, id: string): Promise<AlertRule> {
+    const row = await this.db.get<{ json: string }>('SELECT json FROM rules WHERE conn = ? AND id = ?', conn, id)
     if (!row) throw new ConnectionInputError(`No alert rule ${id} on this connection`, 404)
     return JSON.parse(row.json) as AlertRule
   }
 
-  private saveRule(rule: AlertRule & { conn?: string }, conn?: string) {
+  private async saveRule(rule: AlertRule & { conn?: string }, conn?: string) {
     const { conn: c, ...plain } = rule
-    this.db
-      .prepare(
-        'INSERT INTO rules (id, conn, json) VALUES (?, ?, ?) ON CONFLICT (id) DO UPDATE SET json = excluded.json'
-      )
-      .run(plain.id, conn ?? c!, JSON.stringify(plain))
+    await this.db.run(
+      'INSERT INTO rules (id, conn, json) VALUES (?, ?, ?) ON CONFLICT (id) DO UPDATE SET json = excluded.json',
+      plain.id,
+      conn ?? c!,
+      JSON.stringify(plain)
+    )
   }
 
-  private check(input: AlertRuleInput): AlertRuleInput {
+  private async check(input: AlertRuleInput): Promise<AlertRuleInput> {
     const metric = ALERT_METRIC_IDS.find((m) => m === input?.metric)
     if (!metric) throw new ConnectionInputError('Pick what to watch')
     const def = ALERT_METRICS[metric]
@@ -462,12 +474,13 @@ export class AlertService {
     if (!Number.isFinite(threshold) || threshold < 0) throw new ConnectionInputError('The threshold must be a number')
     const windowMs = Number(input.windowMs)
     if (!def.windows.some((w) => w.ms === windowMs)) throw new ConnectionInputError('Pick a window from the list')
-    const known = new Set(this.destinations().map((d) => d.id))
+    const saved = await this.destinations()
+    const known = new Set(saved.map((d) => d.id))
     const destinations = [...new Set(Array.isArray(input.destinations) ? input.destinations.map(String) : [])]
     if (!destinations.length) throw new ConnectionInputError('Pick at least one destination')
     if (destinations.some((d) => !known.has(d)))
       throw new ConnectionInputError('One of the destinations no longer exists')
-    const email = this.destinations().filter((d) => d.kind === 'email' && destinations.includes(d.id))
+    const email = saved.filter((d) => d.kind === 'email' && destinations.includes(d.id))
     if (email.length && !this.mail)
       throw new ConnectionInputError(`${email[0].label} is an email destination. ${NO_SMTP}`)
     const repeatMs = Number(input.repeatMs)
@@ -475,61 +488,66 @@ export class AlertService {
     return { name, metric, scope, op: def.threshold ? op : 'above', threshold, windowMs, destinations, repeatMs }
   }
 
-  create(conn: string, input: AlertRuleInput, by: string): AlertRule {
+  async create(conn: string, input: AlertRuleInput, by: string): Promise<AlertRule> {
     // Every rule is read on every 30 s tick, so their number bounds the evaluator's Redis work.
-    const n = Number((this.db.prepare('SELECT count(*) AS n FROM rules WHERE conn = ?').get(conn) as { n: number }).n)
+    const n = Number((await this.db.get<{ n: number }>('SELECT count(*) AS n FROM rules WHERE conn = ?', conn))!.n)
     if (n >= MAX_RULES)
       throw new ConnectionInputError(`A connection has at most ${MAX_RULES} alert rules; remove one you no longer need`)
-    const rule: AlertRule = { ...this.check(input), id: randomUUID().slice(0, 8), createdAt: Date.now(), createdBy: by }
-    this.saveRule(rule, conn)
+    const rule: AlertRule = {
+      ...(await this.check(input)),
+      id: randomUUID().slice(0, 8),
+      createdAt: Date.now(),
+      createdBy: by,
+    }
+    await this.saveRule(rule, conn)
     return rule
   }
 
-  update(conn: string, id: string, input: AlertRuleInput): AlertRule {
-    const old = this.rule(conn, id)
-    const rule: AlertRule = { ...old, ...this.check(input) }
+  async update(conn: string, id: string, input: AlertRuleInput): Promise<AlertRule> {
+    const old = await this.rule(conn, id)
+    const rule: AlertRule = { ...old, ...(await this.check(input)) }
     // A different condition starts over: it fires again, and notifies, when the new one holds.
     if (seriesKey(old) !== seriesKey(rule) || old.op !== rule.op || old.threshold !== rule.threshold) {
-      this.db.prepare('DELETE FROM state WHERE rule = ?').run(id)
+      await this.db.run('DELETE FROM state WHERE rule = ?', id)
       this.latest.delete(id)
     }
     this.carried.delete(id)
-    this.saveRule(rule, conn)
+    await this.saveRule(rule, conn)
     return rule
   }
 
-  remove(conn: string, id: string) {
-    this.rule(conn, id)
-    this.db.prepare('DELETE FROM rules WHERE id = ?').run(id)
-    this.db.prepare('DELETE FROM state WHERE rule = ?').run(id)
-    this.db.prepare('DELETE FROM events WHERE rule = ?').run(id)
+  async remove(conn: string, id: string) {
+    await this.rule(conn, id)
+    await this.db.run('DELETE FROM rules WHERE id = ?', id)
+    await this.db.run('DELETE FROM state WHERE rule = ?', id)
+    await this.db.run('DELETE FROM events WHERE rule = ?', id)
     this.latest.delete(id)
     this.carried.delete(id)
   }
 
   /** Mutes until `until` (ms), or unmutes with null. Muted rules are still checked but notify nobody. */
-  mute(conn: string, id: string, until: number | null, by: string): AlertRule {
-    const rule = this.rule(conn, id)
+  async mute(conn: string, id: string, until: number | null, by: string): Promise<AlertRule> {
+    const rule = await this.rule(conn, id)
     const now = Date.now()
     if (until && until > now) {
       rule.mutedUntil = until
       rule.mutedBy = by
-      this.event(conn, id, { at: now, kind: 'muted', target: '', until, by, sent: [], failed: [] })
+      await this.event(conn, id, { at: now, kind: 'muted', target: '', until, by, sent: [], failed: [] })
     } else {
       if (!rule.mutedUntil || rule.mutedUntil <= now) return rule
       delete rule.mutedUntil
       delete rule.mutedBy
-      this.event(conn, id, { at: now, kind: 'unmuted', target: '', by, sent: [], failed: [] })
+      await this.event(conn, id, { at: now, kind: 'unmuted', target: '', by, sent: [], failed: [] })
     }
-    this.saveRule(rule, conn)
+    await this.saveRule(rule, conn)
     return rule
   }
 
   // Views
 
-  list(conn: string): AlertsResponse {
+  async list(conn: string): Promise<AlertsResponse> {
     const now = Date.now()
-    const rules = this.allRules(conn).map((r) => this.view(conn, r, now))
+    const rules = await Promise.all((await this.allRules(conn)).map((r) => this.view(conn, r, now)))
     const fired = rules.reduce((sum, r) => sum + r.fired7d, 0)
     const noisiest = [...rules].sort((a, b) => b.fired7d - a.fired7d)[0]
     const config = this.pool.connection(conn)
@@ -537,47 +555,50 @@ export class AlertService {
       now,
       host: config ? hostOf(config.url) : '',
       rules,
-      destinations: this.destinations(),
+      destinations: await this.destinations(),
       fired7d: fired,
       ...(noisiest?.fired7d && { noisiest: { name: noisiest.name, count: noisiest.fired7d } }),
     }
   }
 
   /** How many rules fire now, for the sidebar. */
-  firingCount(conn: string): number {
-    return this.allRules(conn).filter((r) => this.targetStates(r.id).some((t) => t.firing)).length
+  async firingCount(conn: string): Promise<number> {
+    let n = 0
+    for (const r of await this.allRules(conn)) if ((await this.targetStates(r.id)).some((t) => t.firing)) n++
+    return n
   }
 
-  detail(conn: string, id: string): AlertDetail {
-    const rule = this.view(conn, { ...this.rule(conn, id), conn }, Date.now())
+  async detail(conn: string, id: string): Promise<AlertDetail> {
+    const rule = await this.view(conn, { ...(await this.rule(conn, id)), conn }, Date.now())
     const events = (
-      this.db.prepare('SELECT json FROM events WHERE rule = ? ORDER BY at DESC, id DESC LIMIT 50').all(id) as Array<{
-        json: string
-      }>
+      await this.db.all<{ json: string }>(
+        'SELECT json FROM events WHERE rule = ? ORDER BY at DESC, id DESC LIMIT 50',
+        id
+      )
     ).map((e) => JSON.parse(e.json) as AlertEvent)
     return { rule, events }
   }
 
-  private targetStates(ruleId: string): Array<TargetState & { target: string }> {
+  private async targetStates(ruleId: string): Promise<Array<TargetState & { target: string }>> {
     return (
-      this.db.prepare('SELECT target, json FROM state WHERE rule = ?').all(ruleId) as Array<{
-        target: string
-        json: string
-      }>
+      await this.db.all<{ target: string; json: string }>('SELECT target, json FROM state WHERE rule = ?', ruleId)
     ).map((r) => ({ ...(JSON.parse(r.json) as TargetState), target: r.target }))
   }
 
-  private view(conn: string, rule: AlertRule & { conn?: string }, now: number): AlertRuleView {
+  private async view(conn: string, rule: AlertRule & { conn?: string }, now: number): Promise<AlertRuleView> {
     const { conn: _conn, ...plain } = rule
-    const states = this.targetStates(rule.id)
+    const states = await this.targetStates(rule.id)
     const on = states.filter((t) => t.firing)
     const muted = !!rule.mutedUntil && rule.mutedUntil > now
-    const stats = this.db
-      .prepare("SELECT count(*) AS n, max(at) AS last FROM events WHERE rule = ? AND kind = 'fired' AND at > ?")
-      .get(rule.id, now - 7 * DAY) as { n: number; last: number | null }
-    const last = this.db
-      .prepare("SELECT max(at) AS last FROM events WHERE rule = ? AND kind = 'fired'")
-      .get(rule.id) as { last: number | null }
+    const stats = (await this.db.get<{ n: number; last: number | null }>(
+      "SELECT count(*) AS n, max(at) AS last FROM events WHERE rule = ? AND kind = 'fired' AND at > ?",
+      rule.id,
+      now - 7 * DAY
+    ))!
+    const last = (await this.db.get<{ last: number | null }>(
+      "SELECT max(at) AS last FROM events WHERE rule = ? AND kind = 'fired'",
+      rule.id
+    ))!
     const reading = this.latest.get(rule.id)
     return {
       ...plain,
@@ -591,17 +612,20 @@ export class AlertService {
       ...(reading?.problem && { problem: reading.problem }),
       ...(last.last && { lastFired: last.last }),
       fired7d: Number(stats.n),
-      series: this.series(conn, seriesKey(rule), now),
+      series: await this.series(conn, seriesKey(rule), now),
     }
   }
 
-  private series(conn: string, key: string, now: number): AlertSeries {
+  private async series(conn: string, key: string, now: number): Promise<AlertSeries> {
     const start = Math.floor(now / ALERT_STEP_MS) * ALERT_STEP_MS - (ALERT_POINTS - 1) * ALERT_STEP_MS
     const hi: Array<number | null> = Array(ALERT_POINTS).fill(null)
     const lo: Array<number | null> = Array(ALERT_POINTS).fill(null)
-    const rows = this.db
-      .prepare('SELECT bucket, hi, lo FROM samples WHERE conn = ? AND series = ? AND bucket >= ?')
-      .all(conn, key, start) as Array<{ bucket: number; hi: number; lo: number }>
+    const rows = await this.db.all<{ bucket: number; hi: number; lo: number }>(
+      'SELECT bucket, hi, lo FROM samples WHERE conn = ? AND series = ? AND bucket >= ?',
+      conn,
+      key,
+      start
+    )
     for (const r of rows) {
       const i = Math.round((r.bucket - start) / ALERT_STEP_MS)
       if (i >= 0 && i < ALERT_POINTS) {
@@ -630,7 +654,7 @@ export class AlertService {
     // Failed and stalled jobs read back from BullMQ cover the whole 24 h; Bullship's own readings
     // only start when a rule first watched this, so they are the fallback.
     const rebuilt = await this.service.alertHistory(conn, metric, targets, input.windowMs)
-    const stored = this.series(conn, seriesKey({ metric, scope, windowMs: input.windowMs }), now)
+    const stored = await this.series(conn, seriesKey({ metric, scope, windowMs: input.windowMs }), now)
     const series = rebuilt ?? stored
     const history: AlertPreview['history'] = rebuilt ? 'rebuilt' : stored.hi.some((v) => v !== null) ? 'stored' : 'none'
     return {
@@ -697,10 +721,21 @@ export class AlertService {
    */
   async tick() {
     const now = Date.now()
+    // With Postgres, another instance may hold the lease; this one then checks nothing and keeps
+    // no readings, so its state can't go stale for when it takes over.
+    if (this.lease && !(await this.lease.held('alerts', now).catch(() => false))) {
+      this.latest.clear()
+      this.seen.clear()
+      this.carried.clear()
+      return
+    }
+    if (this.db.kind === 'postgres' && !this.envUrl)
+      this.visitUrl =
+        (await this.db.get<{ value: string }>("SELECT value FROM meta WHERE key = 'origin'"))?.value ?? this.visitUrl
     const byConn = new Map<string, Array<AlertRule & { conn: string }>>()
-    for (const rule of this.allRules()) byConn.set(rule.conn, [...(byConn.get(rule.conn) ?? []), rule])
-    this.db.prepare('DELETE FROM samples WHERE bucket < ?').run(now - DAY - ALERT_STEP_MS)
-    this.db.prepare('DELETE FROM events WHERE at < ?').run(now - KEEP_EVENTS_MS)
+    for (const rule of await this.allRules()) byConn.set(rule.conn, [...(byConn.get(rule.conn) ?? []), rule])
+    await this.db.run('DELETE FROM samples WHERE bucket < ?', now - DAY - ALERT_STEP_MS)
+    await this.db.run('DELETE FROM events WHERE at < ?', now - KEEP_EVENTS_MS)
     await Promise.all(
       [...byConn].map(async ([conn, rules]) => {
         if (this.busy.has(conn) || !this.pool.connection(conn)) return
@@ -760,12 +795,17 @@ export class AlertService {
     this.latest.set(rule.id, { at: now, value, problem: r.problem })
     if (r.hi !== undefined && r.lo !== undefined) {
       const bucket = Math.floor(now / ALERT_STEP_MS) * ALERT_STEP_MS
-      this.db
-        .prepare(
-          `INSERT INTO samples (conn, series, bucket, hi, lo) VALUES (?, ?, ?, ?, ?)
-           ON CONFLICT (conn, series, bucket) DO UPDATE SET hi = max(hi, excluded.hi), lo = min(lo, excluded.lo)`
-        )
-        .run(conn, seriesKey(rule), bucket, r.hi, r.lo)
+      // SQLite's two-argument max and min are Postgres's greatest and least.
+      const [max, min] = this.db.kind === 'postgres' ? ['greatest', 'least'] : ['max', 'min']
+      await this.db.run(
+        `INSERT INTO samples (conn, series, bucket, hi, lo) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (conn, series, bucket) DO UPDATE SET hi = ${max}(samples.hi, excluded.hi), lo = ${min}(samples.lo, excluded.lo)`,
+        conn,
+        seriesKey(rule),
+        bucket,
+        r.hi,
+        r.lo
+      )
     }
     // A metric that can't be read leaves things as they are. No targets at all (a pattern that
     // matches nothing now) is a reading: every queue it fired on went away.
@@ -776,19 +816,20 @@ export class AlertService {
       // The mute ran out.
       delete rule.mutedUntil
       delete rule.mutedBy
-      this.saveRule(rule)
-      this.event(conn, rule.id, { at: now, kind: 'unmuted', target: '', sent: [], failed: [] })
+      await this.saveRule(rule)
+      await this.event(conn, rule.id, { at: now, kind: 'unmuted', target: '', sent: [], failed: [] })
     }
     const hold = ALERT_METRICS[rule.metric].kind === 'level' ? rule.windowMs : 0
-    const states = new Map(this.targetStates(rule.id).map((t) => [t.target, t]))
-    const save = (target: string, s: TargetState) => {
+    const states = new Map((await this.targetStates(rule.id)).map((t) => [t.target, t]))
+    const save = async (target: string, s: TargetState) => {
       if (s.firing || s.since !== undefined || s.owed)
-        this.db
-          .prepare(
-            'INSERT INTO state (rule, target, json) VALUES (?, ?, ?) ON CONFLICT (rule, target) DO UPDATE SET json = excluded.json'
-          )
-          .run(rule.id, target, JSON.stringify(s))
-      else this.db.prepare('DELETE FROM state WHERE rule = ? AND target = ?').run(rule.id, target)
+        await this.db.run(
+          'INSERT INTO state (rule, target, json) VALUES (?, ?, ?) ON CONFLICT (rule, target) DO UPDATE SET json = excluded.json',
+          rule.id,
+          target,
+          JSON.stringify(s)
+        )
+      else await this.db.run('DELETE FROM state WHERE rule = ? AND target = ?', rule.id, target)
     }
     /** Remembers the destinations a notice didn't reach, to try again later with backoff. */
     const owe = (s: TargetState, action: 'fired' | 'resolved', ids: string[]) => {
@@ -808,14 +849,21 @@ export class AlertService {
         ? await this.send(rule, conn, target, o.action, value ?? s.value ?? 0, s.firedAt, ids)
         : NOT_SENT
       if (res.sent.length)
-        this.event(conn, rule.id, { at: now, kind: 'delivered', target, value, sent: res.sent, failed: res.failed })
+        await this.event(conn, rule.id, {
+          at: now,
+          kind: 'delivered',
+          target,
+          value,
+          sent: res.sent,
+          failed: res.failed,
+        })
       owe(s, o.action, res.failedIds)
     }
     const resolve = async (target: string, s: TargetState, v: number | undefined) => {
       if (s.firing) {
         const told = s.notifiedAt !== undefined && !muted
         const res = told ? await this.send(rule, conn, target, 'resolved', v ?? 0, s.firedAt) : NOT_SENT
-        this.event(conn, rule.id, {
+        await this.event(conn, rule.id, {
           at: now,
           kind: 'resolved',
           target,
@@ -849,7 +897,14 @@ export class AlertService {
             s.notifiedAt = now
             owe(s, 'fired', res.failedIds)
           }
-          this.event(conn, rule.id, { at: now, kind: 'fired', target, value: v, sent: res.sent, failed: res.failed })
+          await this.event(conn, rule.id, {
+            at: now,
+            kind: 'fired',
+            target,
+            value: v,
+            sent: res.sent,
+            failed: res.failed,
+          })
         } else if (
           s.firing &&
           !muted &&
@@ -861,7 +916,7 @@ export class AlertService {
           owe(s, 'fired', res.failedIds)
         } else if (s.firing) await retry(target, s, v)
       } else await resolve(target, s, v)
-      save(target, s)
+      await save(target, s)
     }
     // Queues that went away (obliterated, or no longer matching): what fired there resolves. When
     // the connection has more queues than Bullship lists, a missing queue may just be unlisted.
@@ -870,14 +925,19 @@ export class AlertService {
     if (!partial)
       for (const [target, s] of states) {
         await resolve(target, s, undefined)
-        save(target, s)
+        await save(target, s)
       }
   }
 
-  private event(conn: string, rule: string, e: AlertEvent) {
-    this.db
-      .prepare('INSERT INTO events (conn, rule, at, kind, json) VALUES (?, ?, ?, ?, ?)')
-      .run(conn, rule, e.at, e.kind, JSON.stringify(e))
+  private async event(conn: string, rule: string, e: AlertEvent) {
+    await this.db.run(
+      'INSERT INTO events (conn, rule, at, kind, json) VALUES (?, ?, ?, ?, ?)',
+      conn,
+      rule,
+      e.at,
+      e.kind,
+      JSON.stringify(e)
+    )
   }
 
   // Sending
@@ -941,14 +1001,16 @@ export class AlertService {
     ids: string[],
     msg: Message
   ): Promise<{ sent: string[]; failed: Array<{ label: string; error: string }>; failedIds: string[] }> {
-    const rows = ids
-      .map(
-        (id) =>
-          this.db.prepare('SELECT id, kind, label, target, extra FROM destinations WHERE id = ?').get(id) as
-            | (Destination & { target: string; extra: string })
-            | undefined
+    const rows = (
+      await Promise.all(
+        ids.map((id) =>
+          this.db.get<Destination & { target: string; extra: string }>(
+            'SELECT id, kind, label, target, extra FROM destinations WHERE id = ?',
+            id
+          )
+        )
       )
-      .filter((d) => !!d)
+    ).filter((d) => !!d)
     const results = await Promise.all(
       rows.map(async (d) => {
         try {

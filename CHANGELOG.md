@@ -5,6 +5,21 @@ Bullship's releases, newest first. Upgrading is described in the docs under
 
 ## Unreleased
 
+### Storage
+- With `DATABASE_URL` set, Bullship keeps accounts, sessions, API tokens, alert rules and
+  destinations, metrics history, the activity log, saved connections and redaction settings in
+  PostgreSQL, in a `bullship` schema, instead of its data directory. It then runs where a container
+  has no lasting disk, such as Scaleway Serverless Containers or Cloud Run, and on several
+  instances at once: one of them, holding a lease in the database, reads Redis for history and
+  alerts, and another takes over when it stops. Traces stay in the data directory. Without
+  `DATABASE_URL` nothing changes: Bullship keeps its SQLite files, and existing data isn't moved.
+- Several instances on one database share the sign-in rate limit, and a change to connections or
+  redaction in the app reaches the others within 2 seconds.
+- `BULLSHIP_ADMIN_EMAIL` and `BULLSHIP_ADMIN_PASSWORD` make the first admin at start, so nobody can
+  claim a new Bullship by opening it first. Two people creating the first account at the same
+  moment, even on two instances, no longer can both become admin.
+- `DATABASE_URL` must be a `postgres://` URL, and its password never appears in errors or logs.
+
 ### Jobs
 - An active job's running time counts up once a second, as a stopwatch (`running 0:42`,
   `running 12:06`, `running 1:02:09`), in the jobs list, on the job page and on the Workers tab.

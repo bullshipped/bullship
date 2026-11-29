@@ -51,6 +51,7 @@ import { caller, LIMITS, NotFoundError, TooBusyError, type JobFilter, type Queue
 import { mcp, ToolError, type ApiCall } from './mcp.ts'
 import { TokenInputError } from './tokens.ts'
 import { RedactionError } from './redaction.ts'
+import { DatabaseError } from './db.ts'
 import { RedisUnavailableError, UnknownConnectionError, type RedisPool } from './redis-pool.ts'
 
 const RETRYABLE = new Set<JobState>(['failed', 'completed'])
@@ -97,6 +98,10 @@ export function createApi(
     if (error instanceof TooBusyError) {
       c.header('Retry-After', '2')
       return c.json({ error: error.message }, 429)
+    }
+    if (error instanceof DatabaseError) {
+      c.header('Retry-After', '5')
+      return c.json({ error: error.message }, 503)
     }
     if (error instanceof RedisUnavailableError) {
       c.header('Retry-After', String(Math.max(1, Math.ceil((error.retryAt - Date.now()) / 1000))))
@@ -147,7 +152,7 @@ export function createApi(
     }
     const res = await auth.handler(c.req.raw, clientIp(c))
     const what = logged && res.ok ? describeWrite('POST', c.req.path, input) : undefined
-    if (what && user) general.audit!.record({ ...actor(user), ...what })
+    if (what && user) await general.audit!.record({ ...actor(user), ...what })
     return res
   })
 
@@ -163,7 +168,7 @@ export function createApi(
       redisClients: pool.openClients(),
       caches: service.cacheSizes(),
       ...(general.history && {
-        history: { ...general.history.size(), rounds: Object.fromEntries(general.history.lastRound) },
+        history: { ...(await general.history.size()), rounds: Object.fromEntries(general.history.lastRound) },
       }),
       ...(general.traces && { traces: general.traces.size() }),
     }
@@ -214,7 +219,7 @@ export function createApi(
       const first = (name: string) => (forwarded ? c.req.header(name)?.split(',')[0]?.trim() : undefined)
       const proto = first('x-forwarded-proto') || url.protocol.slice(0, -1)
       const host = first('x-forwarded-host') || c.req.header('host') || url.host
-      alerts.noteOrigin(`${proto}://${host}`)
+      await alerts.noteOrigin(`${proto}://${host}`)
     }
     await next()
   })
@@ -229,7 +234,7 @@ export function createApi(
     if (!write || c.res.status >= 400) return
     const what = describeWrite(c.req.method, c.req.path, input)
     const user = c.get('user')
-    if (what) general.audit!.record({ ...actor(user), ...what })
+    if (what) await general.audit!.record({ ...actor(user), ...what })
   })
 
   api.get('/connections', (c) =>
@@ -284,8 +289,8 @@ export function createApi(
     const id = c.req.param('id')
     // Alert data first: if removing the connection then fails, it still works, minus its alerts.
     store.assertRemovable(id)
-    alerts.removeConnection(id)
-    general.history?.removeConnection(id)
+    await alerts.removeConnection(id)
+    await general.history?.removeConnection(id)
     await store.remove(id)
     service.forgetQueues(id)
     monitor.forget(id)
@@ -323,11 +328,11 @@ export function createApi(
       throw new BadRequest(`This server keeps history for ${general.history.ranges().at(-1)}; pick a shorter range`)
     return { history: general.history, range }
   }
-  api.get('/c/:conn/history', (c) => {
+  api.get('/c/:conn/history', async (c) => {
     service.assertConnection(c.req.param('conn'))
     const { history, range } = historyOf(c)
     return c.json(
-      history.connection(c.req.param('conn'), range, {
+      await history.connection(c.req.param('conn'), range, {
         sort: oneOf(c.req.query('sort'), HISTORY_SORTS, 'sort') ?? 'change',
         dir: oneOf(c.req.query('dir'), ['asc', 'desc'] as const, 'dir') ?? 'desc',
         search: c.req.query('search') || undefined,
@@ -336,9 +341,9 @@ export function createApi(
       })
     )
   })
-  q.get('/:queue/history', (c) => {
+  q.get('/:queue/history', async (c) => {
     const { history, range } = historyOf(c)
-    return c.json(history.queue(c.req.param('conn')!, c.req.param('queue'), range))
+    return c.json(await history.queue(c.req.param('conn')!, c.req.param('queue'), range))
   })
 
   q.get('/:queue', async (c) => c.json(await service.queueDetail(c.req.param('conn')!, c.req.param('queue'))))
@@ -712,31 +717,31 @@ export function createApi(
   const redaction = (): RedactionResponse => ({ ...service.redaction.get(), defaultFields: DEFAULT_REDACTED_FIELDS })
   api.get('/settings/redaction', (c) => c.json(redaction()))
   api.put('/settings/redaction', async (c) => {
-    service.redaction.set(await c.req.json().catch(() => undefined))
+    await service.redaction.set(await c.req.json().catch(() => undefined))
     // Searches and sorts share results for 2 s; none may outlive the old rules.
     for (const conn of store.list()) service.forgetQueues(conn.id)
     return c.json(redaction())
   })
   /** Settings › Members: last active per person, for admins (it reads every session). */
-  api.get('/members/activity', (c) => {
+  api.get('/members/activity', async (c) => {
     if (!atLeast(c.get('user').role, 'admin')) return c.json({ error: 'This needs the admin role' }, 403)
-    return c.json<MembersActivity>(auth.activity())
+    return c.json<MembersActivity>(await auth.activity())
   })
   /** Settings › Activity: the writes people made, newest first, for admins. */
-  api.get('/activity', (c) => {
+  api.get('/activity', async (c) => {
     if (!atLeast(c.get('user').role, 'admin')) return c.json({ error: 'This needs the admin role' }, 403)
     return c.json<ActivityResponse>(
-      general.audit?.list(num(c, 'before', 0) || undefined) ?? { entries: [], more: false }
+      (await general.audit?.list(num(c, 'before', 0) || undefined)) ?? { entries: [], more: false }
     )
   })
   // API tokens: everyone has their own, at most their role; admins also see everyone's and make
   // service tokens. A token can't make or revoke tokens, so a leaked one can't outlive its revocation.
-  api.get('/tokens', (c) => {
+  api.get('/tokens', async (c) => {
     const user = c.get('user')
     const tokens = auth.tokens
     return c.json<ApiTokensResponse>({
       enabled: !!tokens,
-      tokens: !tokens ? [] : atLeast(user.role, 'admin') ? tokens.list() : tokens.list(user.id),
+      tokens: !tokens ? [] : atLeast(user.role, 'admin') ? await tokens.list() : await tokens.list(user.id),
     })
   })
   api.post('/tokens', async (c) => {
@@ -749,16 +754,16 @@ export function createApi(
       throw new BadRequest('service is true or false')
     if (input.service && !atLeast(user.role, 'admin')) return c.json({ error: 'Only admins make service tokens' }, 403)
     const owner = input.service ? null : { id: user.id, name: user.name || user.email, role: user.role }
-    return c.json(auth.tokens.create(input, owner, user.name || user.email), 201)
+    return c.json(await auth.tokens.create(input, owner, user.name || user.email), 201)
   })
-  api.delete('/tokens/:id', (c) => {
+  api.delete('/tokens/:id', async (c) => {
     const user = c.get('user')
-    const found = auth.tokens?.get(c.req.param('id'))
+    const found = await auth.tokens?.get(c.req.param('id'))
     if (user.token) return c.json({ error: 'Revoke tokens signed in, not with another token' }, 403)
     if (!found || (found.owner?.id !== user.id && !atLeast(user.role, 'admin')))
       throw new NotFoundError(`Unknown token: ${c.req.param('id')}`)
-    auth.tokens!.revoke(found.id)
-    general.audit?.record({
+    await auth.tokens!.revoke(found.id)
+    await general.audit?.record({
       ...actor(user),
       action: found.owner ? 'revoke API token' : 'revoke service token',
       detail: found.owner && found.owner.id !== user.id ? `${found.name}, ${found.owner.name}'s` : found.name,
@@ -795,30 +800,32 @@ export function createApi(
     return c.json({ error: 'Send MCP messages with POST' }, 405)
   })
   /** Settings › Your account: what Better Auth's session doesn't say. */
-  api.get('/account', (c) => c.json({ passwordChangedAt: auth.passwordChangedAt(c.get('user').id) ?? null }))
+  api.get('/account', async (c) =>
+    c.json({ passwordChangedAt: (await auth.passwordChangedAt(c.get('user').id)) ?? null })
+  )
 
   // Alerts: rules per connection, and the destinations every connection's rules send to.
-  api.get('/destinations', (c) => c.json(alerts.destinations()))
+  api.get('/destinations', async (c) => c.json(await alerts.destinations()))
   api.put('/destinations/:id', async (c) =>
-    c.json(alerts.updateDestination(c.req.param('id'), await body<Partial<NewDestination>>(c)))
+    c.json(await alerts.updateDestination(c.req.param('id'), await body<Partial<NewDestination>>(c)))
   )
   api.post('/destinations/:id/test', async (c) => c.json(await alerts.testDestination(c.req.param('id'))))
   /** Tests a destination before it is saved; the add dialog enables Add only after this passes. */
   api.post('/alert-destinations/test', async (c) => c.json(await alerts.testUnsaved(await body<NewDestination>(c))))
-  api.post('/destinations', async (c) => c.json(alerts.addDestination(await body<NewDestination>(c)), 201))
-  api.delete('/destinations/:id', (c) => {
-    alerts.removeDestination(c.req.param('id'))
+  api.post('/destinations', async (c) => c.json(await alerts.addDestination(await body<NewDestination>(c)), 201))
+  api.delete('/destinations/:id', async (c) => {
+    await alerts.removeDestination(c.req.param('id'))
     return c.json({ ok: true })
   })
   const by = (c: Context<AuthEnv>) => c.get('user').name || c.get('user').email
-  api.get('/c/:conn/alerts', (c) => {
+  api.get('/c/:conn/alerts', async (c) => {
     service.assertConnection(c.req.param('conn'))
-    if (c.req.query('summary')) return c.json({ firing: alerts.firingCount(c.req.param('conn')) })
-    return c.json(alerts.list(c.req.param('conn')))
+    if (c.req.query('summary')) return c.json({ firing: await alerts.firingCount(c.req.param('conn')) })
+    return c.json(await alerts.list(c.req.param('conn')))
   })
   api.post('/c/:conn/alerts', async (c) => {
     service.assertConnection(c.req.param('conn'))
-    return c.json(alerts.create(c.req.param('conn'), await body<AlertRuleInput>(c), by(c)), 201)
+    return c.json(await alerts.create(c.req.param('conn'), await body<AlertRuleInput>(c), by(c)), 201)
   })
   /** ?metric&op&window, and the scope as ?scope=queue&queue= | scope=match&pattern= | scope=all. */
   api.get('/c/:conn/alerts/preview', async (c) => {
@@ -845,18 +852,18 @@ export function createApi(
     service.assertConnection(c.req.param('conn'))
     return c.json(await alerts.test(c.req.param('conn'), await body<{ name?: string; destinations?: string[] }>(c)))
   })
-  api.get('/c/:conn/alerts/:id', (c) => c.json(alerts.detail(c.req.param('conn'), c.req.param('id'))))
+  api.get('/c/:conn/alerts/:id', async (c) => c.json(await alerts.detail(c.req.param('conn'), c.req.param('id'))))
   api.put('/c/:conn/alerts/:id', async (c) =>
-    c.json(alerts.update(c.req.param('conn'), c.req.param('id'), await body<AlertRuleInput>(c)))
+    c.json(await alerts.update(c.req.param('conn'), c.req.param('id'), await body<AlertRuleInput>(c)))
   )
-  api.delete('/c/:conn/alerts/:id', (c) => {
-    alerts.remove(c.req.param('conn'), c.req.param('id'))
+  api.delete('/c/:conn/alerts/:id', async (c) => {
+    await alerts.remove(c.req.param('conn'), c.req.param('id'))
     return c.json({ ok: true })
   })
   /** Body { until: ms } mutes until then; { until: null } unmutes. */
   api.post('/c/:conn/alerts/:id/mute', async (c) => {
     const { until } = await body<{ until?: number | null }>(c)
-    return c.json(alerts.mute(c.req.param('conn'), c.req.param('id'), until ? Number(until) : null, by(c)))
+    return c.json(await alerts.mute(c.req.param('conn'), c.req.param('id'), until ? Number(until) : null, by(c)))
   })
   api.get('/c/:conn/run-times', async (c) => c.json(await service.runTimes(c.req.param('conn'))))
   api.get('/c/:conn/schedulers', async (c) => c.json(await service.allSchedulers(c.req.param('conn'))))
@@ -870,7 +877,7 @@ export function createApi(
     const body = await c.req.json().catch(() => {
       throw new BadRequest('Expected a JSON body')
     })
-    return c.json(store.setGrouping(c.req.param('conn'), body))
+    return c.json(await store.setGrouping(c.req.param('conn'), body))
   })
   return api
 }

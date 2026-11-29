@@ -64,7 +64,7 @@ test('counts each minute, keeps wait and run percentiles, and tells a quiet minu
   for (let i = 0; i < 8; i++) await done('h', m0 + minute + 5_000 + i * 6_000, 4_000, 2_000)
   for (let t = m0 + 15_000; t <= m0 + 3 * minute + 15_000; t += 15_000) await history.tick(t, ['t'])
 
-  const h = history.queue('t', 'h', '1h', m0 + 4 * minute)
+  const h = await history.queue('t', 'h', '1h', m0 + 4 * minute)
   const at = (t: number) => Math.round((t - h.start) / h.stepMs)
   assert.equal(h.completedPerMin[at(m0)], 21)
   assert.equal(h.completedPerMin[at(m0 + minute)], 8)
@@ -109,7 +109,7 @@ test('the Metrics page puts the queue that got slower first, ignores changes on 
   const own = await HistoryService.open(new QueueService(pool), { dataDir: join(dataDir, 'metrics') })
   for (let at = before; at <= t; at += 15_000) await own.tick(at, ['t'])
 
-  const page = own.connection('t', '1h', { sort: 'change', dir: 'desc', page: 1, pageSize: 2, search: 'm-' }, t)
+  const page = await own.connection('t', '1h', { sort: 'change', dir: 'desc', page: 1, pageSize: 2, search: 'm-' }, t)
   assert.equal(page.total, 3)
   assert.deepEqual(
     page.queues.map((q) => q.queue),
@@ -119,7 +119,7 @@ test('the Metrics page puts the queue that got slower first, ignores changes on 
   assert.ok(Math.abs(slower.runChange! - 2) < 0.2, `change ${slower.runChange}`)
   assert.equal(slower.runP95.length, 60)
   // 3 jobs a range is too few to call a change, so m-few, 10× slower, sorts after the others.
-  const last = own.connection('t', '1h', { sort: 'change', dir: 'desc', page: 2, pageSize: 2, search: 'm-' }, t)
+  const last = await own.connection('t', '1h', { sort: 'change', dir: 'desc', page: 2, pageSize: 2, search: 'm-' }, t)
   assert.deepEqual(
     last.queues.map((q) => [q.queue, q.runChange]),
     [['m-few', null]]
@@ -186,7 +186,7 @@ test('a quiet queue is read again only after an event, keeps its backlog meanwhi
     assert.equal(reads.slice(before).filter(Boolean).length, 1)
     assert.equal(reads[before + (5 * minute - 2 * minute - 45_000) / 15_000], 1)
 
-    const h = sampler.queue('q', 'z', '1h', m0 + 10 * minute)
+    const h = await sampler.queue('q', 'z', '1h', m0 + 10 * minute)
     const at = (t: number) => Math.floor((t - h.start) / h.stepMs)
     assert.equal(h.completedPerMin[at(m0 + 2 * minute + 5_000)], 1)
     // The minutes it wasn't read still show the backlog, until the full read after the drain.
@@ -213,7 +213,7 @@ test('with readings 60 s apart every minute still counts all its jobs and has no
   for (const [m, n] of [6, 0, 9].entries())
     for (let i = 0; i < n; i++) await done('slow', m0 + m * minute + 2_000 + i * 6_000, 300, 20)
   for (let t = m0 + 20_000; t <= m0 + 4 * minute + 20_000; t += minute) await sampler.tick(t, ['t'])
-  const h = sampler.queue('t', 'slow', '1h', m0 + 5 * minute)
+  const h = await sampler.queue('t', 'slow', '1h', m0 + 5 * minute)
   const at = (t: number) => Math.floor((t - h.start) / h.stepMs)
   assert.deepEqual(
     [0, 1, 2].map((m) => h.completedPerMin[at(m0 + m * minute)]),

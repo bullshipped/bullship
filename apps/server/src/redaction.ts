@@ -1,8 +1,7 @@
 // Settings › Redaction: job fields nobody sees in Bullship. QueueService applies the rules where it
 // reads jobs, so the browser, the API and MCP (which calls the API) all get the same hidden copy,
 // and the payload searches in Redis skip hidden fields (see HIDE_LUA in scripts.ts).
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import type { Files } from './db.ts'
 import { DEFAULT_REDACTED_FIELDS, REDACTED, type RedactionSettings, type TextField } from '@bullship/shared'
 
 export interface Rules {
@@ -161,26 +160,34 @@ export function redactionInput(input: unknown): RedactionSettings {
 }
 
 /**
- * The saved settings, in <dataDir>/redaction.json (written atomically, readable only by its
- * owner). Without the file the defaults are on and no fields are added. Without a dataDir (tests)
- * they live in memory.
+ * The saved settings, in redaction.json in the data directory or Postgres (written atomically,
+ * readable only by its owner). Without the file the defaults are on and no fields are added. Made
+ * with `new` (tests), they live in memory.
  */
 export class RedactionStore {
   private settings: RedactionSettings = { defaults: true, fields: [] }
   private compiled = compile(this.settings)
-  private readonly file?: string
+  private files?: Files
 
-  constructor(dataDir?: string) {
-    if (!dataDir) return
-    this.file = join(dataDir, 'redaction.json')
-    let raw: string
-    try {
-      raw = readFileSync(this.file, 'utf8')
-    } catch {
-      return
-    }
+  static async open(files: Files): Promise<RedactionStore> {
+    const store = new RedactionStore()
+    store.files = files
+    const raw = await files.read('redaction.json')
     // A hand-edited bad file must not turn redaction off: refuse to start instead.
-    this.apply(redactionInput(JSON.parse(raw)))
+    if (raw !== undefined) store.apply(redactionInput(JSON.parse(raw)))
+    store.raw = raw
+    return store
+  }
+
+  private raw?: string
+
+  /** Reads the settings again, for when another instance sharing Postgres changed them. True when they changed. */
+  async refresh(): Promise<boolean> {
+    const raw = await this.files?.read('redaction.json')
+    if (raw === this.raw) return false
+    this.raw = raw
+    this.apply(raw === undefined ? { defaults: true, fields: [] } : redactionInput(JSON.parse(raw)))
+    return true
   }
 
   get(): RedactionSettings {
@@ -191,14 +198,11 @@ export class RedactionStore {
     return this.compiled
   }
 
-  set(input: unknown): RedactionSettings {
+  async set(input: unknown): Promise<RedactionSettings> {
     const next = redactionInput(input)
-    if (this.file) {
-      mkdirSync(join(this.file, '..'), { recursive: true, mode: 0o700 })
-      const tmp = `${this.file}.tmp`
-      writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 })
-      renameSync(tmp, this.file)
-    }
+    const raw = `${JSON.stringify(next, null, 2)}\n`
+    await this.files?.write('redaction.json', raw)
+    this.raw = raw
     this.apply(next)
     return next
   }

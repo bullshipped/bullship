@@ -30,6 +30,34 @@ Bullship also writes two small hashes per queue into your Redis, shared by every
 connection: `bullship:errors:<prefix>:<queue>` for resolved and muted error types, and
 `bullship:settings:<prefix>:<queue>` for who set a global limit from Bullship and when.
 
+## In PostgreSQL
+
+Set `DATABASE_URL` and Bullship keeps everything in the table above in PostgreSQL instead, in its
+own `bullship` schema, so the database can be one your apps use too. Use it where a container has
+no disk that outlives it, such as Scaleway Serverless Containers, Cloud Run or Kubernetes without a
+volume, and to run more than one Bullship. Traces still go to `traces.db` in the data directory:
+they are recent spans that apps send again, so losing them on a restart costs little.
+
+- **Several instances share it.** Accounts, sessions, API tokens, alert rules, the activity log and
+  the sign-in rate limit are the same on all of them. Only one instance at a time reads Redis for
+  metrics history and checks alerts; it renews a lease in the database, and another takes over
+  within about a minute when it stops, or at once when it shuts down cleanly.
+- **Connections and redaction reach every instance within 2 seconds** of a change in the app.
+- **Make the first admin from the environment.** On an empty database the first person to open
+  Bullship becomes the admin. Set `BULLSHIP_ADMIN_EMAIL` and `BULLSHIP_ADMIN_PASSWORD` (at least 12
+  characters) and that account is made at start instead, so nobody can claim it.
+- **Nothing is moved from SQLite.** Setting `DATABASE_URL` on an existing Bullship starts with an
+  empty database.
+- **History and alerts need a running instance.** A platform that scales to zero stops them while
+  no instance runs; keep one instance always on (Scaleway's `min-scale` 1, Cloud Run's minimum
+  instances with CPU always allocated).
+- **The URL's password stays out of logs.** Errors name the host and user only, and a request that
+  fails on the database answers 503 with no detail.
+
+Back it up with your database's own tools, such as `pg_dump --schema=bullship`. With
+`BULLSHIP_SECRET_KEY` set, `secret-salt` is in the `files` table, so the dump holds it; keep the key
+outside it.
+
 ## Back up
 
 Copy the `.db` files with SQLite's `.backup` command while Bullship runs, or stop Bullship and copy

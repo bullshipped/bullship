@@ -15,6 +15,7 @@ import { loadConfig } from './config.ts'
 import { createMailer } from './mail.ts'
 import { blockPrivateAddresses } from './net-guard.ts'
 import { ConnectionStore } from './connections.ts'
+import { dbFiles, dirFiles, Lease, openPostgres } from './db.ts'
 import { QueueService } from './queues.ts'
 import { RedactionStore } from './redaction.ts'
 import { RedisPool } from './redis-pool.ts'
@@ -25,53 +26,66 @@ import { TraceStore } from './traces.ts'
 // its own user only, SQLite's -wal and -shm files included.
 process.umask(0o077)
 const config = await startup('reading the settings', () => loadConfig())
-await startup(`opening the data directory ${config.dataDir}`, () => checkDataDir(config.dataDir))
+// With DATABASE_URL everything Bullship keeps is in Postgres, except traces, which stay in the data
+// directory: they are recent spans that apps send again, so a container can lose them.
+const db = config.databaseUrl
+  ? await startup('connecting to PostgreSQL (DATABASE_URL)', () => openPostgres(config.databaseUrl!))
+  : undefined
+if (!db || config.tracesToken)
+  await startup(`opening the data directory ${config.dataDir}`, () => checkDataDir(config.dataDir, !db))
+const files = db ? await startup('reading settings from PostgreSQL', () => dbFiles(db)) : dirFiles(config.dataDir)
+const lease = await startup('opening the lease table in PostgreSQL', () => Lease.open(db))
+/** Where a store lives, for startup errors. */
+const where = (file: string) => (db ? `${file.replace(/\.(db|json)$/, '')} in PostgreSQL` : join(config.dataDir, file))
 blockPrivateAddresses(config.blockPrivateAddresses)
 const mail = createMailer(config.smtpUrl, config.smtpFrom)
 const pool = new RedisPool(config.connections)
-const redaction = await startup(
-  `reading ${join(config.dataDir, 'redaction.json')}`,
-  () => new RedactionStore(config.dataDir)
-)
+const redaction = await startup(`reading ${where('redaction.json')}`, () => RedactionStore.open(files))
 const service = new QueueService(pool, redaction)
 
-const store = await startup(
-  `reading ${join(config.dataDir, 'connections.json')}`,
-  () =>
-    new ConnectionStore(config.connections, pool, {
-      dataDir: config.dataDir,
-      secretKey: config.secretKey,
-      editable: config.connectionsEditable,
-    })
+const store = await startup(`reading ${where('connections.json')}`, () =>
+  ConnectionStore.open(config.connections, pool, {
+    files,
+    secretKey: config.secretKey,
+    editable: config.connectionsEditable,
+  })
 )
 
-const auth = await startup(`opening ${join(config.dataDir, 'auth.db')}`, () =>
+const auth = await startup(`opening ${where('auth.db')}`, () =>
   createAuth({
     enabled: config.auth,
     viewerOnly: config.viewerOnly,
     dataDir: config.dataDir,
+    db,
+    files,
     secret: config.authSecret,
     url: config.url,
     trustedProxies: config.trustedProxies,
     mail,
     apiToken: config.apiToken,
+    admin: config.admin,
   })
 )
 
-const alerts = await startup(`opening ${join(config.dataDir, 'alerts.db')}`, () =>
+const alerts = await startup(`opening ${where('alerts.db')}`, () =>
   AlertService.open(pool, service, {
     dataDir: config.dataDir,
+    db,
+    files,
+    lease,
     secretKey: config.secretKey,
     url: config.url,
     mail,
   })
 )
-const audit = await startup(`opening ${join(config.dataDir, 'audit.db')}`, () => AuditLog.open(config.dataDir))
+const audit = await startup(`opening ${where('audit.db')}`, () => AuditLog.open(config.dataDir, db))
 alerts.start()
 const history = config.historyDays
-  ? await startup(`opening ${join(config.dataDir, 'history.db')}`, () =>
+  ? await startup(`opening ${where('history.db')}`, () =>
       HistoryService.open(service, {
         dataDir: config.dataDir,
+        db,
+        lease,
         keepDays: config.historyDays,
         intervalMs: config.historyIntervalSec * 1000,
       })
@@ -91,6 +105,29 @@ const traces = config.tracesToken
 traces?.start()
 const monitor = new ConnectionMonitor(pool, service)
 monitor.start(() => store.list().map((c) => c.id))
+// With Postgres, other instances change saved connections and redaction too: pick their changes up
+// within SYNC_MS, the same 2 s that searches and sorts are shared for, so no instance shows a field
+// longer than that after another was told to hide it.
+const SYNC_MS = 2_000
+let syncing = false
+const sync = async () => {
+  if (syncing) return
+  syncing = true
+  try {
+    for (const id of await store.refresh()) {
+      service.forgetQueues(id)
+      monitor.forget(id)
+    }
+    if (await redaction.refresh()) for (const c of store.list()) service.forgetQueues(c.id)
+  } catch (error) {
+    // A damaged row keeps the settings already in force, redaction included.
+    console.error(`Reading connections and redaction from PostgreSQL failed: ${(error as Error).message}`)
+  } finally {
+    syncing = false
+  }
+}
+const syncTimer = db ? setInterval(() => void sync(), SYNC_MS) : undefined
+syncTimer?.unref()
 
 // The built UI: next to the bundled server in dist/public, or apps/web/dist when running from
 // source. Files stream from disk (the OS page cache keeps them hot), precompressed when the
@@ -167,6 +204,7 @@ if (uiRoot) {
   app.get('*', (c) => c.text('UI not built. Run `pnpm build`.', 404))
 }
 
+const noAccounts = await auth.setup()
 const server = serve({ fetch: app.fetch, port: config.port, hostname: config.host }, (info) => {
   console.log(`Bullship listening on http://localhost:${info.port}`)
   for (const c of store.list()) console.log(`  connection ${c.id} (prefix "${c.prefix}")`)
@@ -179,7 +217,8 @@ const server = serve({ fetch: app.fetch, port: config.port, hostname: config.hos
     )
   else if (!auth.enabled)
     console.log('  sign-in is off (BULLSHIP_AUTH=false): everyone who can open Bullship is an admin')
-  else if (auth.setup()) console.log('  no accounts yet: the first person to open Bullship creates the admin account')
+  else if (noAccounts) console.log('  no accounts yet: the first person to open Bullship creates the admin account')
+  if (db) console.log('  accounts, alerts and history are kept in PostgreSQL (DATABASE_URL)')
   if (config.apiToken)
     console.log(
       auth.enabled
@@ -195,11 +234,14 @@ const server = serve({ fetch: app.fetch, port: config.port, hostname: config.hos
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, () => {
     server.close()
+    clearInterval(syncTimer)
     alerts.stop()
-    history?.stop()
     traces?.stop()
     monitor.stop()
-    void pool.close().finally(() => process.exit(0))
+    // The minute in progress is written, and the lease freed so another instance takes over at once.
+    void Promise.allSettled([history?.stop(), lease.release()])
+      .then(() => Promise.allSettled([pool.close(), db?.close()]))
+      .finally(() => process.exit(0))
   })
 }
 
@@ -230,7 +272,7 @@ async function startup<T>(what: string, step: () => T | Promise<T>): Promise<T> 
  * container, a data directory that isn't a mounted volume is lost with the container, and with it
  * the accounts: the next visitor could then create the admin account again. Say so at start.
  */
-function checkDataDir(dir: string) {
+function checkDataDir(dir: string, keepsAccounts = true) {
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   try {
     accessSync(dir, constants.R_OK | constants.W_OK)
@@ -251,7 +293,7 @@ function checkDataDir(dir: string) {
       `WARNING: other users on this machine can open ${dir}. Bullship's files in it are readable only by ` +
         `its own user, but make the directory private too: chmod 700 ${dir}`
     )
-  if (existsSync('/.dockerenv') && statSync(dir).dev === statSync(dirname(dir)).dev)
+  if (keepsAccounts && existsSync('/.dockerenv') && statSync(dir).dev === statSync(dirname(dir)).dev)
     console.warn(
       `WARNING: ${dir} is inside this container, not on a volume. Accounts, saved connections and alerts ` +
         `will be lost when the container is removed or upgraded, and the next visitor could create the admin ` +

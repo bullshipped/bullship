@@ -2,61 +2,57 @@
 // what was done. Kept in <dataDir>/audit.db (node:sqlite) for 90 days; admins read it in Settings.
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
-import type { DatabaseSync } from 'node:sqlite'
 import type { ActivityEntry, ActivityResponse } from '@bullship/shared'
+import { openSqlite, type Db } from './db.ts'
 
 const KEEP_MS = 90 * 24 * 3_600_000
 const PAGE = 100
 
 export class AuditLog {
-  private readonly db: DatabaseSync
+  private readonly db: Db
   private written = 0
 
-  private constructor(db: DatabaseSync) {
+  private constructor(db: Db) {
     this.db = db
   }
 
-  static async open(dataDir: string): Promise<AuditLog> {
-    const { DatabaseSync } = await import('node:sqlite')
-    mkdirSync(dataDir, { recursive: true, mode: 0o700 })
-    const db = new DatabaseSync(join(dataDir, 'audit.db'))
-    db.exec(`
-      PRAGMA journal_mode = WAL;
+  /** In <dataDir>/audit.db, or in `db` (Postgres) when given. */
+  static async open(dataDir: string, shared?: Db): Promise<AuditLog> {
+    if (!shared) mkdirSync(dataDir, { recursive: true, mode: 0o700 })
+    const db = shared ?? (await openSqlite(join(dataDir, 'audit.db')))
+    await db.exec(`
       CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, who TEXT NOT NULL, action TEXT NOT NULL, conn TEXT, queue TEXT, detail TEXT);
       CREATE INDEX IF NOT EXISTS audit_at ON audit (at);
     `)
     // A name is whatever the person typed, so each entry also keeps their account id and email.
-    const cols = db.prepare('PRAGMA table_info(audit)').all() as Array<{ name: string }>
-    if (!cols.some((c) => c.name === 'user_id')) db.exec('ALTER TABLE audit ADD COLUMN user_id TEXT')
-    if (!cols.some((c) => c.name === 'email')) db.exec('ALTER TABLE audit ADD COLUMN email TEXT')
+    const cols = await db.columns('audit')
+    if (!cols.includes('user_id')) await db.exec('ALTER TABLE audit ADD COLUMN user_id TEXT')
+    if (!cols.includes('email')) await db.exec('ALTER TABLE audit ADD COLUMN email TEXT')
     return new AuditLog(db)
   }
 
-  record(e: Omit<ActivityEntry, 'id' | 'at'> & { at?: number }) {
-    this.db
-      .prepare(
-        'INSERT INTO audit (at, who, user_id, email, action, conn, queue, detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-      )
-      .run(
-        e.at ?? Date.now(),
-        e.who,
-        e.userId ?? null,
-        e.email ?? null,
-        e.action,
-        e.conn ?? null,
-        e.queue ?? null,
-        e.detail ?? null
-      )
+  async record(e: Omit<ActivityEntry, 'id' | 'at'> & { at?: number }) {
+    await this.db.run(
+      'INSERT INTO audit (at, who, user_id, email, action, conn, queue, detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      e.at ?? Date.now(),
+      e.who,
+      e.userId ?? null,
+      e.email ?? null,
+      e.action,
+      e.conn ?? null,
+      e.queue ?? null,
+      e.detail ?? null
+    )
     // Trim now and then, not on every write.
-    if (++this.written % 500 === 1) this.db.prepare('DELETE FROM audit WHERE at < ?').run(Date.now() - KEEP_MS)
+    if (++this.written % 500 === 1) await this.db.run('DELETE FROM audit WHERE at < ?', Date.now() - KEEP_MS)
   }
 
   /** Newest first, PAGE at a time; `before` is the last id of the previous page. */
-  list(before?: number): ActivityResponse {
+  async list(before?: number): Promise<ActivityResponse> {
     const rows = (
       before
-        ? this.db.prepare('SELECT * FROM audit WHERE id < ? ORDER BY id DESC LIMIT ?').all(before, PAGE + 1)
-        : this.db.prepare('SELECT * FROM audit ORDER BY id DESC LIMIT ?').all(PAGE + 1)
+        ? await this.db.all('SELECT * FROM audit WHERE id < ? ORDER BY id DESC LIMIT ?', before, PAGE + 1)
+        : await this.db.all('SELECT * FROM audit ORDER BY id DESC LIMIT ?', PAGE + 1)
     ) as Array<{
       id: number
       at: number

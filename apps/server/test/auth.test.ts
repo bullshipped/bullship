@@ -27,7 +27,7 @@ app.route(
   createApi(
     pool,
     service,
-    new ConnectionStore([], pool, { dataDir, editable: true }),
+    await ConnectionStore.open([], pool, { dataDir, editable: true }),
     auth,
     alerts,
     new ConnectionMonitor(pool, service)
@@ -381,14 +381,14 @@ test('BULLSHIP_API_TOKEN works from the first start, before any account, and onl
   const freshDir = mkdtempSync(join(tmpdir(), 'bullship-envtoken-'))
   after(() => rmSync(freshDir, { recursive: true, force: true }))
   const fresh = await createAuth({ enabled: true, dataDir: freshDir, apiToken: { token, role: 'operator' } })
-  assert.equal(fresh.setup(), true, 'nobody has signed up yet')
+  assert.equal(await fresh.setup(), true, 'nobody has signed up yet')
   const api = new Hono()
   api.route(
     '/api',
     createApi(
       pool,
       service,
-      new ConnectionStore([], pool, { dataDir: freshDir, editable: true }),
+      await ConnectionStore.open([], pool, { dataDir: freshDir, editable: true }),
       fresh,
       alerts,
       new ConnectionMonitor(pool, service)
@@ -432,7 +432,7 @@ test('a scraper reads /metrics with BULLSHIP_METRICS_TOKEN; without it or a sess
     createApi(
       pool,
       service,
-      new ConnectionStore([], pool, { dataDir, editable: true }),
+      await ConnectionStore.open([], pool, { dataDir, editable: true }),
       auth,
       alerts,
       new ConnectionMonitor(pool, service),
@@ -469,7 +469,7 @@ test('with BULLSHIP_AUTH=viewer nobody signs in, everyone reads, and every write
     createApi(
       pool,
       service,
-      new ConnectionStore([], pool, { dataDir: demoDir, editable: config.connectionsEditable }),
+      await ConnectionStore.open([], pool, { dataDir: demoDir, editable: config.connectionsEditable }),
       await createAuth({ enabled: config.auth, viewerOnly: config.viewerOnly, dataDir: demoDir }),
       alerts,
       new ConnectionMonitor(pool, service)

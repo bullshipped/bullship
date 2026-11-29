@@ -3,6 +3,14 @@
 Bullship's releases, newest first. Upgrading is described in the docs under
 [Upgrading](https://bullship.app/docs/upgrading/).
 
+## Unreleased
+
+### Site
+- The landing page has a **Traces** section: a failed job's Trace tab, drawn from a real trace on
+  the demo, from the request that added it to the call that timed out.
+- Links to bullship.app and its docs preview with the Bullship logo and headline, instead of a
+  screenshot (on the landing page) or nothing (in the docs). Nothing in the app changes from 0.3.1.
+
 ## 0.3.1 (2026-11-29)
 
 ### Docs

@@ -3,7 +3,7 @@
 Bullship's releases, newest first. Upgrading is described in the docs under
 [Upgrading](https://bullship.app/docs/upgrading/).
 
-## Unreleased
+## 0.2.0 (2026-11-29)
 
 ### Upgrading
 - The Docker image tag `:0.1` stays on 0.1.2. Change it to `:0.2`, in `docker run` or in

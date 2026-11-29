@@ -24,6 +24,7 @@
   <a href="https://www.npmjs.com/package/bullship"><img src="https://img.shields.io/npm/v/bullship?label=npm&color=171717" alt="npm version"></a>
   <a href="https://github.com/bullshipped/bullship/pkgs/container/bullship"><img src="https://img.shields.io/badge/docker-ghcr.io-171717" alt="Docker image on ghcr.io"></a>
   <a href="https://github.com/bullshipped/bullship/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-171717" alt="Apache-2.0 license"></a>
+  <a href="https://glama.ai/mcp/servers/bullshipped/bullship"><img src="https://img.shields.io/badge/MCP-Glama-171717" alt="Bullship MCP server on Glama"></a>
 </p>
 
 <picture>

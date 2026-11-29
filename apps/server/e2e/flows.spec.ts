@@ -69,3 +69,20 @@ test('Add job adds a job the queue then counts as waiting', async ({ page, shot 
   await open(page, '#/c/default/q/email.send', 'email.send')
   await expect(page.getByRole('region', { name: 'Queue health' })).toContainText(/Waiting\s*2/)
 })
+
+test('Recommendations lists every check, and says which wait for more history', async ({ page, shot }) => {
+  await open(page, '#/c/default', 'Queues')
+  await page
+    .getByRole('navigation', { name: 'Main' })
+    .getByRole('link', { name: /^Recommendations/ })
+    .click()
+  await expect(page.getByRole('heading', { level: 1, name: 'Recommendations' })).toBeVisible()
+  const main = page.getByRole('main')
+  // The seeded queues give no check anything to say, and a new server has minutes of history.
+  await expect(main.getByRole('button', { name: 'Open 0' })).toBeVisible()
+  await expect(main).toContainText('Nothing to change yet, and still learning')
+  for (const check of ['Worker concurrency', 'Errors retries never fix', 'Redis eviction policy'])
+    await expect(main.getByRole('listitem').filter({ hasText: check })).toBeVisible()
+  await expect(main.getByRole('listitem').filter({ hasText: 'Worker concurrency' })).toContainText('runs in')
+  await shot('recommendations')
+})

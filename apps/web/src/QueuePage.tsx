@@ -1,7 +1,7 @@
 // One queue: the health overview, then section tabs (?view=jobs|errors|workers|history|schedulers|settings).
 import { Pause, Pin, Play, Plus, RotateCcw } from 'lucide-react'
 import { useState } from 'react'
-import type { ErrorTabResponse, QueueDetail, QueueErrorsResponse } from '@bullship/shared'
+import type { ErrorTabResponse, QueueDetail, QueueErrorsResponse, RecommendationsResponse } from '@bullship/shared'
 import { verdictOf } from '@bullship/shared'
 import { bulkOf, formatCount, post, usePolled } from './api.ts'
 import { Action, Frame, LoadError, NotFound, useConfirm, useHold } from './components.tsx'
@@ -12,6 +12,7 @@ import { JobsTab } from './JobsTab.tsx'
 import { usePins } from './pins.ts'
 import { tzOffset } from './prefs.ts'
 import { QueueHealth, QueueHealthSkeleton, recentErrorsPath } from './QueueHealth.tsx'
+import { QueueRecommendations, recommendationsPath } from './RecommendationsPage.tsx'
 import { SchedulersTab } from './SchedulersTab.tsx'
 import { SettingsTab } from './SettingsTab.tsx'
 import { WorkersTab } from './WorkersTab.tsx'
@@ -55,8 +56,17 @@ export function QueuePage({
   // The verdict quotes the top error of the last 30 minutes, when there was one.
   const errorsPath = detail ? recentErrorsPath(detail, base) : null
   const { data: errors } = usePolled<QueueErrorsResponse>(errorsPath, 10_000)
-  // The verdict and the section tabs' counts come from all three, so the page waits for them.
-  const hold = useHold((!!detail && !!errorTab && (!errorsPath || !!errors)) || !!error)
+  // The strip of this queue's recommendations sits above the tabs: the page waits for it too, so
+  // nothing below moves when it lands. The sidebar's count asked first, so the check is usually done.
+  const {
+    data: recs,
+    error: recsError,
+    reload: reloadRecs,
+  } = usePolled<RecommendationsResponse>(recommendationsPath(conn, queue), 60_000)
+  // The verdict and the section tabs' counts come from all of these, so the page waits for them.
+  const hold = useHold(
+    (!!detail && !!errorTab && (!errorsPath || !!errors) && (!!recs || recsError !== undefined)) || !!error
+  )
   const [pins, togglePin] = usePins(conn)
   const pinned = pins.includes(queue)
   const [confirmDialog, ask] = useConfirm()
@@ -192,6 +202,7 @@ export function QueuePage({
             {note}
           </p>
         )}
+        <QueueRecommendations conn={conn} queue={queue} data={recs} reload={reloadRecs} />
 
         <nav className="sections" role="tablist" aria-label="Queue sections">
           {VIEWS.map((v) => {

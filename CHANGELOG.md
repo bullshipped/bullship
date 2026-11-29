@@ -12,6 +12,8 @@ Bullship's releases, newest first. Upgrading is described in the docs under
   errors, errors retries never fix, memory held by finished jobs, stalled jobs, schedulers on the
   same minute, and the Redis eviction policy. Each stays silent when its evidence doesn't hold up,
   and says what Bullship can't see, such as database connections or a provider's quota.
+- A Recommendations page shows each finding as a card, a queue's own findings show as one line
+  above its tabs, and the sidebar counts the open ones.
 - Operators and admins dismiss a recommendation or snooze it for 1, 7 or 30 days, for everyone on
   the connection; each is recorded in Activity. Viewers and read-only mode only read.
 - The MCP tool `list_recommendations` gives agents the same findings.

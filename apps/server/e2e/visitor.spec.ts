@@ -18,3 +18,9 @@ test('a visitor sees the queues and jobs, and no action that changes them is ena
   await expect(page.getByRole('button', { name: /^Retry/ }).first()).toBeDisabled()
   await shot('job-page')
 })
+
+test('a visitor reads Recommendations', async ({ page, shot }) => {
+  await open(page, '#/c/default/recommendations', 'Recommendations')
+  await expect(page.getByRole('main')).toContainText('Redis eviction policy')
+  await shot('recommendations')
+})

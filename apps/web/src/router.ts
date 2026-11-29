@@ -11,6 +11,7 @@ import { useEffect, useState } from 'react'
  *   #/c/<conn>/metrics?range=&sort=&dir=&search=     every queue's history, compared
  *   #/c/<conn>/connections?c=<id>&add=1&edit=<id>  every connection, and the add/edit drawer
  *   #/c/<conn>/alerts?as=<status>&asort=&edit=new|<id>  alert rules, and the rule editor
+ *   #/c/<conn>/recommendations?rl=snoozed|dismissed  changes worth making
  */
 export type Route =
   | { view: 'home'; conn?: string; params: URLSearchParams }
@@ -21,6 +22,7 @@ export type Route =
   | { view: 'flows'; conn: string; params: URLSearchParams }
   | { view: 'metrics'; conn: string; params: URLSearchParams }
   | { view: 'alerts'; conn: string; params: URLSearchParams }
+  | { view: 'recommendations'; conn: string; params: URLSearchParams }
   | { view: 'connections'; conn: string; params: URLSearchParams }
 
 export function parseHash(hash = location.hash): Route {
@@ -37,6 +39,7 @@ export function parseHash(hash = location.hash): Route {
     if (parts[2] === 'flows') return { view: 'flows', conn: parts[1], params }
     if (parts[2] === 'metrics') return { view: 'metrics', conn: parts[1], params }
     if (parts[2] === 'alerts') return { view: 'alerts', conn: parts[1], params }
+    if (parts[2] === 'recommendations') return { view: 'recommendations', conn: parts[1], params }
     if (parts[2] === 'connections') return { view: 'connections', conn: parts[1], params }
     if (parts[2] === 'settings') return { view: 'settings', conn: parts[1], section: parts[3] || 'general', params }
     return { view: 'home', conn: parts[1], params }
@@ -67,6 +70,8 @@ export const metricsHref = (conn: string, params?: Record<string, string | numbe
   href(['c', conn, 'metrics'], params)
 export const alertsHref = (conn: string, params?: Record<string, string | number | undefined>) =>
   href(['c', conn, 'alerts'], params)
+export const recommendationsHref = (conn: string, params?: Record<string, string | number | undefined>) =>
+  href(['c', conn, 'recommendations'], params)
 export const connectionsHref = (conn: string, params?: Record<string, string | number | undefined>) =>
   href(['c', conn, 'connections'], params)
 export const jobHref = (conn: string, queue: string, id: string) => href(['c', conn, 'q', queue, 'j', id])

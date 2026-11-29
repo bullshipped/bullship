@@ -8,6 +8,7 @@ const SCREENS: Array<[string, string, string | RegExp]> = [
   ['job page', '#/c/default/q/email.send/j/1', /1/],
   ['metrics', '#/c/default/metrics', 'Metrics'],
   ['alerts', '#/c/default/alerts', 'Alerts'],
+  ['recommendations', '#/c/default/recommendations', 'Recommendations'],
   ['settings', '#/c/default/settings/general', /Settings|General/],
 ]
 

@@ -15,7 +15,8 @@ settings in your code come with a snippet naming the option.
 ## Where they show
 
 - The **Recommendations** page lists every queue's, with a count in the sidebar.
-- Each affected queue's page shows its own, and the connection's.
+- Each affected queue's page shows its own as a one-line strip above the tabs; **Show** opens them.
+  Findings about the whole connection, such as its eviction policy, stay on the Recommendations page.
 - AI agents get the same findings from the [MCP tool](/docs/mcp/) `list_recommendations`.
 
 ## What Bullship can't see

@@ -7,6 +7,7 @@ import {
   Clock,
   Database,
   Layers,
+  Lightbulb,
   Moon,
   Plus,
   Search,
@@ -30,6 +31,7 @@ import { AlertsPage, alertsPath } from './AlertsPage.tsx'
 import { FlowsPage, flowsPath } from './FlowsPage.tsx'
 import { MetricsPage } from './MetricsPage.tsx'
 import { SchedulersPage, schedulersPath } from './SchedulersPage.tsx'
+import { RecommendationsPage, recommendationsSummaryPath } from './RecommendationsPage.tsx'
 import { usePins } from './pins.ts'
 import {
   alertsHref,
@@ -38,6 +40,7 @@ import {
   homeHref,
   metricsHref,
   queueHref,
+  recommendationsHref,
   schedulersHref,
   settingsHref,
   useRoute,
@@ -112,6 +115,8 @@ export function App() {
           <ConnectionsPage conn={conn} connName={current?.name ?? conn} params={route.params} />
         ) : route.view === 'alerts' ? (
           <AlertsPage conn={conn} connName={current?.name ?? conn} params={route.params} />
+        ) : route.view === 'recommendations' ? (
+          <RecommendationsPage conn={conn} connName={current?.name ?? conn} params={route.params} />
         ) : route.view === 'flows' ? (
           <FlowsPage conn={conn} connName={current?.name ?? conn} params={route.params} />
         ) : route.view === 'metrics' ? (
@@ -140,6 +145,7 @@ export function App() {
                 route.view === 'flows' ||
                 route.view === 'metrics' ||
                 route.view === 'alerts' ||
+                route.view === 'recommendations' ||
                 route.view === 'connections'
               ? undefined
               : route.queue
@@ -218,6 +224,11 @@ function Sidebar({
     noteFleet((n) => n + 1)
   }, [conn, polled])
   const { data: alerts } = usePolled<{ firing: number }>(conn ? `/c/${enc(conn)}/alerts?summary=1` : null, 15_000)
+  // Open recommendations, in gray: a suggestion is not an incident. Gone when the server turns them off.
+  const { data: recs, status: recsStatus } = usePolled<{ open: number }>(
+    conn ? recommendationsSummaryPath(conn) : null,
+    60_000
+  )
   const many = !!data && data.total > SIDEBAR_ALL
   // Once the sidebar has its queues, warm the pages it links to, so they open with their data.
   const total = data?.total
@@ -314,6 +325,13 @@ function Sidebar({
             <Bell size={14} aria-hidden="true" />
             Alerts
             {!!alerts?.firing && <span className="count danger-text">{formatCount(alerts.firing)}</span>}
+          </a>
+        )}
+        {conn && recsStatus !== 404 && (
+          <a href={recommendationsHref(conn)} aria-current={route.view === 'recommendations' ? 'page' : undefined}>
+            <Lightbulb size={14} aria-hidden="true" />
+            Recommendations
+            {!!recs?.open && <span className="count">{formatCount(recs.open)}</span>}
           </a>
         )}
       </div>

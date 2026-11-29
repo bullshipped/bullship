@@ -3,7 +3,7 @@
 Bullship's releases, newest first. Upgrading is described in the docs under
 [Upgrading](https://bullship.app/docs/upgrading/).
 
-## Unreleased
+## 0.3.0 (2026-11-29)
 
 ### Storage
 - With `DATABASE_URL` set, Bullship keeps accounts, sessions, API tokens, alert rules and

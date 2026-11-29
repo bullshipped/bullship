@@ -8,8 +8,8 @@ environment.
 The short way, from an up-to-date, clean main, once the CHANGELOG's **Unreleased** section says
 what the release changes, and nothing still calls what ships in it "the next release": the
 README (under **For AI agents**; the npm page is the root README as it was at publish, copied in
-by `prepack`), the docs' **Next release** marks, and the landing page's Agents section, which
-counts 0.1.2's 14 MCP tools:
+by `prepack`) and the landing page's Agents section, which counts 0.1.2's 14 MCP tools. The docs
+need no such pass: bullship.app deploys them from the tag (step 9):
 
 ```sh
 pnpm release 0.1.3 --dry-run   # checks everything, shows the changes, changes nothing

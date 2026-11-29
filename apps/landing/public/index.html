@@ -977,14 +977,22 @@
       }
       .chat figcaption {
         padding: 11px 22px;
+        line-height: 1.7;
         border-top: 1px solid var(--border);
         background: var(--sidebar);
         font-size: 12.5px;
         color: var(--muted);
       }
-      .chat figcaption b {
-        color: var(--fg);
-        font-weight: 500;
+      .chat figcaption .tag {
+        margin-right: 10px;
+        padding: 1px 7px;
+        border: 1px solid var(--border);
+        border-radius: 999px;
+        font: 500 11px var(--mono);
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: var(--muted);
+        background: var(--bg);
       }
 
       /* Built */
@@ -1737,7 +1745,8 @@ claude mcp add --transport http bullship \
               <pre class="out ok">1,117 jobs moved to waiting</pre>
             </div>
             <figcaption>
-              Settings › Activity · <b>Ada via token “claude”</b> retried 1,117 failed jobs in email.send
+              <span class="tag">Activity log</span>Ada's agent, with her token “claude”, retried 1,117 failed jobs in
+              email.send
             </figcaption>
           </figure>
         </div>

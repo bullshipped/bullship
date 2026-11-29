@@ -29,7 +29,8 @@ Bullship needs one thing: the URL of the Redis your BullMQ apps use.
 
 3. **Look at your queues.** The home screen lists the queues that need attention first (failing,
    stalled or degraded) and why, then a table of every queue, worst first. `⌘K` searches queues
-   and jumps to jobs.
+   and jumps to jobs. The Completed column counts the completed jobs Redis still keeps: BullMQ
+   deletes older ones past `removeOnComplete`, so it is usually a fixed cap, not a total.
 
 4. **Add your team.** Admins add people in **Settings › Members**, each with a
    [role](/docs/auth-and-roles/): viewer, operator or admin.

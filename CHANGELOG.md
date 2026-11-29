@@ -1,6 +1,7 @@
 # Changelog
 
-Bullship's releases, newest first. Upgrading is described in the README under **Upgrading**.
+Bullship's releases, newest first. Upgrading is described in the docs under
+[Upgrading](https://bullship.app/docs/upgrading/).
 
 ## Unreleased
 

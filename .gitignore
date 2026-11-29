@@ -6,3 +6,5 @@ dist/
 .wrangler/
 .astro/
 apps/landing/public/docs/
+# Copied from the root README when the package is packed
+apps/server/README.md

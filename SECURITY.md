@@ -8,7 +8,7 @@ GitHub, email **security@bullship.app** instead. You should hear back within thr
 so in [CHANGELOG.md](CHANGELOG.md) once the fix is out.
 
 Bullship's security model (sign-in, roles, what is stored where, what it writes to your Redis) is
-described in the README under **Security**.
+described in the docs under [Security](https://bullship.app/docs/security/).
 
 ## Supported versions
 

@@ -9,7 +9,8 @@ description: How Bullship protects its accounts and your Redis, what it stores, 
    Bullship can create it.
 2. **Keep the data directory on a named volume.** A container that loses it loses its accounts,
    and the next visitor could create the admin account again. The image's own `VOLUME /data` is
-   anonymous and isn't reused by a new container.
+   anonymous and isn't reused by a new container. Bullship warns at start when `/data` isn't on a
+   volume.
 3. **Serve it over HTTPS** with [`BULLSHIP_URL`](/docs/reverse-proxy/) set to the `https://`
    address, so cookies are `Secure` and HSTS is on.
 4. **Set `BULLSHIP_TRUSTED_PROXIES`** behind a proxy, so sign-in rate limits count each person.
@@ -67,8 +68,8 @@ See [What Bullship needs from Redis](/docs/redis/) for the commands it uses and 
 
 - Accounts and sessions are in `auth.db` (Better Auth on Node's built-in SQLite); passwords are
   scrypt hashes, API tokens SHA-256 hashes.
-- Every file in the data directory is readable only by Bullship's user (`0600`), and Bullship
-  warns when others can open the directory.
+- Bullship creates the data directory readable only by its own user (`0700`) and every file in
+  it as `0600`, and warns when others can open the directory.
 - With `BULLSHIP_SECRET_KEY`, saved connection URLs and alert destinations are encrypted with
   AES-256-GCM, under a key stretched with scrypt and a random per-install salt in `secret-salt`.
   Keep the key outside the data directory.

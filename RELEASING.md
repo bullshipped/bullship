@@ -5,7 +5,9 @@ A release is a version in `apps/server/package.json`, a CHANGELOG entry, a git t
 Actions; npm, the MCP Registry and the demo wait for a reviewer of the `release` environment.
 
 The short way, from an up-to-date, clean main, once the CHANGELOG's **Unreleased** section says
-what the release changes:
+what the release changes, and the README no longer calls what ships in it "the next release"
+(under **For AI agents**; the npm page is the root README as it was at publish, copied in by
+`prepack`):
 
 ```sh
 pnpm release 0.1.3 --dry-run   # checks everything, shows the changes, changes nothing

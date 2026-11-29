@@ -187,8 +187,9 @@ export function SparkHover({
               <i className="bad" />
               Failed
               <span className={f ? 'num spark-tip-bad' : 'num'}>
+                {/* The rate goes first, so the count lines up with Completed's on the right. */}
+                {f > 0 && <span className="spark-tip-ago">{rate}% · </span>}
                 {formatCount(f)}
-                {f > 0 && <span className="spark-tip-ago"> · {rate}%</span>}
               </span>
             </span>
           </>

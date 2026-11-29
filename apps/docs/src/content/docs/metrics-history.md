@@ -3,7 +3,7 @@ title: Metrics history
 description: Throughput, wait and run times and backlog age per queue over 30 days, kept by Bullship itself.
 ---
 
-Bullship reads every queue once every 15 seconds (`BULLSHIP_HISTORY_INTERVAL`, up to 60) and keeps what it reads in `history.db` in its
+Bullship reads every queue once every 15 seconds and keeps what it reads in `history.db` in its
 data directory, not in your Redis. Nothing needs to change in your workers.
 
 ## The History tab
@@ -41,7 +41,8 @@ asks about 100 queues at once, and the quiet ones keep their last reading. Every
 read in full every 5 minutes, for changes that add no event. A round costs Redis about 2 ms for 40
 queues, so a quiet fleet costs few commands on a Redis billed per command.
 
-Busy queues are read at every reading. On a Redis billed per command, reading less often cuts what
+Busy queues are read at every reading. From the next release, on a Redis billed per command,
+reading less often cuts what
 they cost by about a third; the counts stay exact, and wait and run times come from fewer sampled
 jobs:
 

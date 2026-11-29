@@ -56,9 +56,9 @@ Any other name gets `421` and a line in the log saying what to set. Add your nam
   connection, so Redis stays responsive to your workers while people use Bullship. One person may
   have 8 heavy reads waiting per connection; past that they get `429` with `Retry-After`, so
   nobody's views wait behind someone else's flood.
-- An [API token](/docs/api-tokens/) deletes only with **Can delete** on, which is off for new
+- **Next release.** An [API token](/docs/api-tokens/) deletes only with **Can delete** on, which is off for new
   tokens, over the API and MCP alike.
-- The only delete over MCP is `remove_jobs`, for operator tokens with **Can delete**: failed jobs
+- **Next release.** The only delete over MCP is `remove_jobs`, for operator tokens with **Can delete**: failed jobs
   with one exact name or error, at most 1,000 a call, removed only when a second call confirms the
   count the first one gave. Nothing over MCP removes queues or jobs in other states.
 

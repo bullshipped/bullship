@@ -17,6 +17,18 @@ Bullship's releases, newest first. Upgrading is described in the docs under
   in `GET https://api.example.com/v1?token=…`. The text after `https:` used to be read as one
   value, so the key names in the query were never checked.
 
+### Look and feel
+- Menus and popovers grow out of the button that opened them (150 ms). Opened from the keyboard,
+  they appear at once, as ⌘K does. Confirm dialogs and every dialog's backdrop fade in like the
+  form dialogs (160 ms). The bulk selection bar and the undo toast rise in from the bottom edge
+  (200 ms), and the toast fades out when it times out. Pressed buttons shrink slightly. Closing
+  anything is instant, and nothing waits for an animation.
+- With reduced motion turned on in the system, these fade without moving. The job page, Workers,
+  Alerts and Flows no longer pulse or stripe, and switches, chevrons and the progress bar jump to
+  their new state. The dialog no longer slides.
+- In the sidebar footer, the theme button has the same tooltip as Settings, and both now open
+  above the button instead of below the window's edge. Once one is showing, the other shows at once.
+
 ## 0.2.1 (2026-11-29)
 
 ### Redis

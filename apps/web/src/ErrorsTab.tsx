@@ -133,13 +133,19 @@ export function ErrorsTab(props: {
   )
   const [openRows, setOpenRows] = useState<Set<string>>(new Set())
   const [toast, setToast] = useState<{ text: string; undo: () => void }>()
+  /** The toast that timed out and is fading away; Undo removes a toast at once instead. */
+  const [fading, setFading] = useState<typeof toast>()
   const [busy, setBusy] = useState(false)
   const denied = useDenied('operator')
 
   useEffect(() => {
     if (!toast) return
-    const t = setTimeout(() => setToast(undefined), 6000)
-    return () => clearTimeout(t)
+    const fade = setTimeout(() => setFading(toast), 6000)
+    const t = setTimeout(() => setToast(undefined), 6150)
+    return () => {
+      clearTimeout(fade)
+      clearTimeout(t)
+    }
   }, [toast])
 
   const groups = data?.groups ?? []
@@ -367,7 +373,7 @@ export function ErrorsTab(props: {
       )}
 
       {toast && (
-        <div className="toast" role="status">
+        <div className={fading === toast ? 'toast leaving' : 'toast'} role="status">
           {toast.text}
           <button type="button" className="link" onClick={toast.undo}>
             Undo

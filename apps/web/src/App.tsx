@@ -510,9 +510,9 @@ function ThemeToggle() {
   return (
     <button
       type="button"
-      className="icon-btn"
+      className="icon-btn tip"
       aria-label={`Switch to ${next} theme`}
-      title={`Switch to ${next} theme`}
+      data-tip={`Switch to ${next} theme`}
       onClick={() => setTheme(next)}
     >
       {theme === 'dark' ? <Sun size={14} aria-hidden="true" /> : <Moon size={14} aria-hidden="true" />}

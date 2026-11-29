@@ -90,6 +90,13 @@ button.icon-btn:hover:not(:disabled), a.icon-btn:hover, a.icon-btn[aria-current=
 .tip::after { content: attr(data-tip); position: absolute; top: calc(100% + 6px); right: 0; z-index: 30; padding: 3px 8px; border-radius: var(--radius); background: var(--panel); box-shadow: var(--shadow); color: var(--fg); font: 400 var(--text-sm)/18px var(--sans); white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity 0.1s 0.15s; }
 .tip:hover::after, .tip:focus-visible::after { opacity: 1; }
 @media (prefers-reduced-motion: reduce) { .tip::after { transition: none; } }
+/* In the sidebar footer only the first tooltip waits: once one is showing, its neighbours show at once. */
+@property --tip-armed { syntax: '<number>'; inherits: true; initial-value: 0; }
+.side-foot:hover { --tip-armed: 1; transition: --tip-armed 0.1s 0.15s; }
+.side-foot .tip::after { top: auto; bottom: calc(100% + 6px); transition: none; }
+.side-foot .tip:hover::after { opacity: var(--tip-armed); }
+.side-foot .tip:focus-visible::after { opacity: 1; }
+@media (prefers-reduced-motion: reduce) { .side-foot:hover { transition: --tip-armed 0s 0.15s; } }
 .nav { display: grid; gap: 1px; min-width: 0; }
 .nav-label { display: flex; justify-content: space-between; gap: 8px; padding: 2px 8px 4px; font-size: var(--text-xs); font-weight: 400; color: var(--faint); }
 .nav a { display: flex; align-items: center; gap: 8px; min-width: 0; height: 26px; padding: 0 8px; line-height: 1; border-radius: var(--radius); color: var(--muted); }
@@ -107,11 +114,21 @@ button.more { justify-content: flex-start; height: 24px; padding: 0 8px; backgro
 /* The search, settings and theme buttons match the 28 px switcher and account rows beside them. */
 .side-top button.icon-btn, .side-foot .icon-btn { width: var(--control-h); height: var(--control-h); }
 .menu { position: absolute; z-index: 20; display: grid; padding: 4px; border-radius: var(--radius-md); background: var(--panel); box-shadow: var(--shadow); }
+/*
+ * Menus and popovers grow out of their trigger when the pointer opens them. Opened from the
+ * keyboard (main.tsx sets data-input) they appear at once; only the duration changes, so moving
+ * between keyboard and pointer while one is open never replays it. Closing is always instant.
+ */
+:is(.menu, .popover) { transform-origin: top right; animation: pop-in 150ms var(--ease-out); }
+:root[data-input='keyboard'] :is(.menu, .popover) { animation-duration: 0s; }
+@keyframes pop-in { from { opacity: 0; scale: 0.96; } }
+@keyframes fade-in { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { :is(.menu, .popover) { animation-name: fade-in; } }
 .menu button { justify-content: flex-start; gap: 8px; height: auto; min-height: 28px; padding: 5px 8px; border-radius: 5px; background: transparent; box-shadow: none; font-weight: 400; text-align: left; }
 .menu .sep { height: 1px; background: var(--border); margin: 4px 0; }
 .menu-label { padding: 4px 8px; font-size: var(--text-sm); color: var(--muted); }
 .menu-hint { padding: 2px 8px 4px; font-size: var(--text-xs); color: var(--muted); }
-.conn-menu { position: fixed; min-width: 280px; max-width: calc(100vw - 16px); }
+.conn-menu { position: fixed; min-width: 280px; max-width: calc(100vw - 16px); transform-origin: top left; }
 .conn-item .conn-text { display: grid; flex: 1; min-width: 0; line-height: 18px; }
 .conn-item svg { flex: none; color: var(--fg); }
 
@@ -145,6 +162,12 @@ button.ghost:hover:not(:disabled) { background: var(--hover); }
 /* Pressed: one step darker than hover, so a click registers. */
 button:active:not(:disabled), button.ghost:active:not(:disabled), .menu button:active:not(:disabled) { background: color-mix(in oklab, var(--fg) 9%, var(--bg)); }
 button.primary:active:not(:disabled), button.danger:active:not(:disabled) { opacity: 0.75; }
+/* Pressed buttons also give way a little. The click still fires on release, so nothing waits. */
+button { transition: scale 120ms var(--ease-out); }
+button:active:not(:disabled) { scale: 0.97; }
+/* Rows, tabs, menu items, chart bars, links and switches stay put: they are swept across or read as part of a list. */
+:is(.qrow, .palette-item, .sorth button, button.tr-row, button.ebar, button.att-toggle, [role='tab'], .menu button, .fp-list button, button.link-btn, button.conn-sw, button.user-btn, .switch, button.mini-switch):active { scale: none; }
+@media (prefers-reduced-motion: reduce) { button:active:not(:disabled) { scale: none; } }
 button.sm { height: 24px; padding: 0 8px; font-size: var(--text-sm); }
 a.btn { display: inline-flex; align-items: center; gap: 6px; height: var(--control-h); padding: 0 10px; border-radius: var(--radius); box-shadow: 0 0 0 1px var(--border); color: var(--fg); font-weight: 500; white-space: nowrap; }
 a.btn:hover { background: var(--hover); text-decoration: none; }
@@ -275,7 +298,7 @@ button.att-toggle:hover:not(:disabled) { background: var(--hover); }
 .att-count { display: flex; align-items: center; gap: 8px; font-weight: 500; white-space: nowrap; }
 .att-names { color: var(--muted); font-size: var(--text-sm); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 0; flex: 1; text-align: left; }
 .att-chev { display: flex; align-items: center; gap: 4px; color: var(--muted); font-size: var(--text-sm); }
-.att-chev svg { transition: transform 0.15s; }
+.att-chev svg { transition: transform 0.15s var(--ease-out); }
 .att-bar.open .att-chev svg { transform: rotate(180deg); }
 @media (prefers-reduced-motion: reduce) { .att-chev svg { transition: none; } }
 .att-list { border-top: 1px solid var(--border); }
@@ -322,7 +345,7 @@ a.btn.sm { height: 24px; padding: 0 8px; font-size: var(--text-sm); }
 .sec-head h2 { font-weight: 400; color: var(--muted); font-size: var(--text-sm); }
 
 /* Skeleton: held back 300 ms so a fast answer never flashes grey, then fades in and pulses */
-.skeleton { display: inline-block; height: 10px; border-radius: 4px; background: var(--sel); animation: skel-in 160ms ease-out 300ms both, pulse 1.2s ease-in-out 460ms infinite; }
+.skeleton { display: inline-block; height: 10px; border-radius: 4px; background: var(--sel); animation: skel-in 160ms var(--ease-out) 300ms both, pulse 1.2s ease-in-out 460ms infinite; }
 @keyframes skel-in { from { opacity: 0; } }
 @keyframes pulse { 50% { background-color: color-mix(in oklab, var(--sel) 50%, transparent); } }
 @media (prefers-reduced-motion: reduce) { .skeleton { animation: skel-in 0s 300ms both; } }
@@ -335,6 +358,11 @@ a.btn.sm { height: 24px; padding: 0 8px; font-size: var(--text-sm); }
 /* Dialogs and ⌘K */
 .overlay { position: fixed; inset: 0; background: rgb(0 0 0 / 0.3); display: flex; align-items: flex-start; justify-content: center; padding-top: 15vh; z-index: 10; }
 .dialog { background: var(--panel); border-radius: var(--radius-lg); padding: var(--space-5) var(--space-6); width: min(440px, 92vw); box-shadow: var(--shadow); display: flex; flex-direction: column; gap: var(--space-3); }
+/* Confirm and password dialogs fade in like the form dialog above. ⌘K, opened from the keyboard all day, does not. */
+.overlay:not(:has(> .palette)) { animation: fade-in 160ms var(--ease-out); }
+.overlay > .dialog:not(.palette) { animation: dialog-in 160ms var(--ease-out); }
+@keyframes dialog-in { from { opacity: 0; scale: 0.97; } }
+@media (prefers-reduced-motion: reduce) { .overlay > .dialog:not(.palette) { animation-name: fade-in; } }
 .dialog h2 { font-size: var(--text-lg); font-weight: 600; }
 .dialog-body p { margin: 0; color: var(--muted); }
 .dialog-actions { display: flex; justify-content: flex-end; gap: var(--space-2); }
@@ -371,6 +399,7 @@ a.btn.sm { height: 24px; padding: 0 8px; font-size: var(--text-sm); }
 .ji-dot { --t: var(--faint); width: 8px; height: 8px; border-radius: 50%; background: var(--t); flex: none; }
 .ji-dot.hollow { background: transparent; box-shadow: inset 0 0 0 1.5px var(--faint); }
 .ji-dot.pulse, .ji-seg.pulse { animation: pulse 1.4s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .ji-dot.pulse, .ji-seg.pulse { animation: none; } }
 .ji-time { font-size: 20px; line-height: 28px; font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: -0.01em; white-space: nowrap; }
 .ji-time[data-tone='danger'] { color: var(--red); }
 .ji-time.not-yet { color: var(--muted); font-weight: 500; }
@@ -486,6 +515,7 @@ button.tr-row:focus-visible { outline-offset: -2px; }
 .ji-bar { display: flex; align-items: center; gap: 16px; }
 .ji-bar > div { flex: 1; height: 6px; border-radius: 3px; background: var(--hover); overflow: hidden; }
 .ji-bar i { display: block; height: 100%; border-radius: 3px; background: var(--blue); transition: width 0.3s; }
+@media (prefers-reduced-motion: reduce) { .ji-bar i { transition: none; } }
 .ji-bar b { font-weight: 600; font-variant-numeric: tabular-nums; }
 
 .ji-rail { position: sticky; top: 76px; padding-left: 28px; border-left: 1px solid var(--border); font-size: 13px; }
@@ -541,15 +571,21 @@ button.tr-row:focus-visible { outline-offset: -2px; }
 [data-theme='dark'] .seg button[aria-pressed='true'], [data-theme='dark'] .seg button[aria-pressed='true']:hover:not(:disabled) { background: var(--hover); box-shadow: 0 0 0 1px color-mix(in oklab, var(--fg) 22%, transparent); }
 
 /* Settings */
-.switch { flex: none; width: 32px; height: 18px; padding: 0; border-radius: 9px; background: var(--border); box-shadow: none; position: relative; transition: background 0.15s; }
+.switch { flex: none; width: 32px; height: 18px; padding: 0; border-radius: 9px; background: var(--border); box-shadow: none; position: relative; transition: background 0.15s var(--ease-out); }
 .switch:hover:not(:disabled) { background: var(--border); }
-.switch span { position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgb(0 0 0 / 0.2); transition: transform 0.15s; }
+.switch span { position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgb(0 0 0 / 0.2); transition: transform 0.15s var(--ease-out); }
 .switch[aria-checked='true'], .switch[aria-checked='true']:hover:not(:disabled) { background: var(--fg); }
 .switch[aria-checked='true'] span { transform: translateX(14px); background: var(--bg); }
+@media (prefers-reduced-motion: reduce) { .switch span { transition: none; } }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .chip { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px; border-radius: 6px; background: var(--panel); box-shadow: 0 0 0 1px var(--border); font-size: var(--text-sm); }
 /* Centred at the bottom of the page, like the selection bar, clear of each row's buttons. */
 .toast { position: fixed; left: calc(var(--sidebar-width) + (100vw - var(--sidebar-width)) / 2); transform: translateX(-50%); bottom: 20px; z-index: 40; padding: 10px 14px; border-radius: 8px; background: var(--panel); box-shadow: var(--shadow); }
+/* The toast and the bulk selection bar rise from the bottom edge. `translate` adds to their centring transform. */
+.toast, .sel-bar { animation: rise-in 200ms var(--ease-out); }
+.toast.leaving { opacity: 0; transition: opacity 150ms var(--ease-out); }
+@keyframes rise-in { from { opacity: 0; translate: 0 8px; } }
+@media (prefers-reduced-motion: reduce) { .toast, .sel-bar { animation-name: fade-in; } }
 button.icon-btn.pin { width: var(--control-h); height: var(--control-h); box-shadow: 0 0 0 1px var(--border); }
 button.icon-btn.pin[aria-pressed='true'] { background: var(--sel); color: var(--fg); }
 
@@ -787,7 +823,7 @@ button.signin-submit { height: 36px; width: 100%; margin-top: 4px; }
 button.user-btn { width: 100%; justify-content: flex-start; gap: 8px; height: var(--control-h); padding: 0 8px; background: transparent; box-shadow: none; color: var(--muted); font-weight: 400; }
 button.user-btn:hover:not(:disabled), .user-btn[aria-expanded='true'] { background: var(--hover); color: var(--fg); }
 .avatar { display: grid; place-items: center; flex: none; width: 20px; height: 20px; border-radius: 50%; background: var(--sel); box-shadow: inset 0 0 0 1px var(--border); color: var(--fg); font-size: 10px; font-weight: 500; }
-.user-menu { bottom: calc(100% + 4px); left: 0; min-width: 200px; }
+.user-menu { bottom: calc(100% + 4px); left: 0; min-width: 200px; transform-origin: bottom left; }
 .user-menu .menu-label { display: grid; gap: 2px; color: var(--fg); max-width: 240px; }
 
 /* Settings › Users */
@@ -821,6 +857,7 @@ button.user-btn:hover:not(:disabled), .user-btn[aria-expanded='true'] { backgrou
 .wk-chip .mono { font-size: 12px; }
 .wk-chip .muted { color: var(--muted); }
 .wk-pulse { width: 6px; height: 6px; border-radius: 50%; background: var(--blue); animation: pulse 1.4s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .wk-pulse { animation: none; } }
 button.wk-more { height: 22px; padding: 0 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--panel); box-shadow: none; font-size: 12px; font-weight: 500; }
 .wk-strip { position: relative; width: 100%; min-width: 220px; height: 14px; border-radius: 3px; background: var(--hover); overflow: hidden; }
 .workers-table tbody tr:hover .wk-strip { background: var(--border); }
@@ -849,8 +886,9 @@ button.wk-more { height: 22px; padding: 0 8px; border-radius: 6px; border: 1px s
 .sc-axis { display: flex; justify-content: space-between; margin-top: 2px; font-size: 11px; color: var(--faint); }
 .sc-id { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
 .sc-id > div { min-width: 0; }
-.sc-chev { flex: none; margin-top: 3px; color: var(--muted); transition: transform 0.15s; }
+.sc-chev { flex: none; margin-top: 3px; color: var(--muted); transition: transform 0.15s var(--ease-out); }
 tr.sc-row.open .sc-chev { transform: rotate(90deg); }
+@media (prefers-reduced-motion: reduce) { .sc-chev { transition: none; } }
 .one-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sc-sub { font-size: 12px; color: var(--muted); }
 .sc-sub.mono, .sc-sub .mono { font-size: 12px; }
@@ -1044,6 +1082,7 @@ a.fl-name:hover { text-decoration: underline; }
 .fl-bar.fail { background: var(--red); }
 .fl-bar.run { background: repeating-linear-gradient(135deg, var(--blue) 0 6px, color-mix(in srgb, var(--blue) 70%, transparent) 6px 12px); background-size: 17px 17px; animation: fl-stripe 1s linear infinite; }
 @keyframes fl-stripe { to { background-position: 17px 0; } }
+@media (prefers-reduced-motion: reduce) { .fl-bar.run { animation: none; } }
 .fl-lane > span.fl-wait { top: 17.5px; height: 1px; background: var(--faint); opacity: 0.5; }
 .fl-lane > span.fl-dash { top: 18px; height: 0; border-top: 1px dashed var(--faint); }
 .fl-hatch { min-width: 3px; border-radius: 3px; background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--fg) 22%, transparent) 0 1px, transparent 1px 5px); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 22%, transparent); }
@@ -1074,6 +1113,7 @@ table[aria-busy='true'] tbody { opacity: 0.55; transition: opacity 0.15s 0.2s; }
 .al-bar-end { display: flex; align-items: center; gap: 8px; }
 .al-pill { display: inline-flex; align-items: center; gap: 6px; }
 .al-pulse { width: 6px; height: 6px; border-radius: 50%; background: var(--red); animation: pulse 1.4s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .al-pulse { animation: none; } }
 .al-cond { color: var(--muted); }
 .al-cond b { color: var(--fg); font-weight: 500; }
 .al-op { font-size: 12px; color: var(--fg); padding: 0 1px; }
@@ -1307,10 +1347,11 @@ button.row-more { width: var(--control-h); height: var(--control-h); flex: none;
 .st-roles span { color: var(--muted); font-size: 12.5px; }
 
 /* Dialogs */
-.dl-scrim { position: fixed; inset: 0; z-index: 60; background: rgb(0 0 0 / 0.32); }
-.dl { position: absolute; top: 9vh; left: 50%; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; width: min(480px, 94vw); max-height: 84vh; transform: translateX(-50%); border-radius: var(--radius-lg); background: var(--bg); box-shadow: 0 0 0 1px var(--border), 0 24px 64px -12px rgb(0 0 0 / 0.35); overflow: hidden; animation: dl-in 160ms ease-out; }
+.dl-scrim { position: fixed; inset: 0; z-index: 60; background: rgb(0 0 0 / 0.32); animation: fade-in 160ms var(--ease-out); }
+.dl { position: absolute; top: 9vh; left: 50%; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; width: min(480px, 94vw); max-height: 84vh; transform: translateX(-50%); border-radius: var(--radius-lg); background: var(--bg); box-shadow: 0 0 0 1px var(--border), 0 24px 64px -12px rgb(0 0 0 / 0.35); overflow: hidden; animation: dl-in 160ms var(--ease-out); }
 .dl.wide { width: min(580px, 94vw); }
 @keyframes dl-in { from { opacity: 0; transform: translateX(-50%) translateY(6px) scale(0.985); } }
+@media (prefers-reduced-motion: reduce) { .dl { animation-name: fade-in; } }
 .dl-head { display: flex; align-items: flex-start; gap: 12px; padding: 20px 24px 0; }
 .dl-titles { flex: 1; min-width: 0; }
 .dl-head h2 { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: -0.01em; }

@@ -27,4 +27,7 @@
 
   --topbar-height: 45px;
   --sidebar-width: 216px;
+
+  /* Every enter and exit: a strong ease-out, after Emil Kowalski's curve. Keep motion under 200 ms. */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
 }

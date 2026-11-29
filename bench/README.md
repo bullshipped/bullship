@@ -129,10 +129,12 @@ small hashes per queue in your Redis, shared by everyone using that connection:
 
 ## Traces
 
-With `BULLSHIP_TRACES_TOKEN` set, `pnpm workload` also runs a traced `invoices.send` queue
-(`traced.ts`): an `api` service adds jobs inside a request span and a `worker` service runs them
-with `bullmq-otel`, and one job in five fails on a 30-second `UPDATE`. Spans go to
-`BULLSHIP_OTLP_URL` (default `http://localhost:3200/otlp`).
+With `BULLSHIP_TRACES_TOKEN` set, `pnpm workload` traces every queue, worker and flow
+(`traced.ts`): an `api` service adds jobs inside a request span, and a `worker` service runs them
+with `bullmq-otel`, each run making a query and its queue's main call, which fails with the job's
+error. `invoices.send` is the fullest: three calls, one of them a 30-second `UPDATE` that fails one
+job in five. Spans go to `BULLSHIP_OTLP_URL` (default `http://127.0.0.1:$PORT/otlp`, port 3200
+without `PORT`).
 
 Measured on 29 Nov 2026 (Linux x64, Node 26, Redis 8), sending 200 JSON requests of 512 BullMQ
 spans each to the built server:

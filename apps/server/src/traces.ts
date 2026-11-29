@@ -1,8 +1,8 @@
 // Traces: spans received over OTLP (see otlp.ts), kept in <dataDir>/traces.db, for the job page.
 //
-// Only traces that touch BullMQ are kept. Spans of one trace arrive in many requests, often from
-// several services, so a trace's spans wait up to PENDING_MS for a BullMQ span (one with
-// bullmq.queue.name) and are dropped without one. Kept traces go after BULLSHIP_TRACES_DAYS, and
+// Only traces that include a job's BullMQ span are kept. Spans of one trace arrive in many
+// requests, often from several services, so a trace's spans wait up to PENDING_MS for one (a span
+// with bullmq.queue.name and bullmq.job.id) and are dropped without one. Kept traces go after BULLSHIP_TRACES_DAYS, and
 // when the file passes BULLSHIP_TRACES_MAX_MB the waiting traces go first, then the oldest kept
 // ones. Each value is cut to a fixed size and redacted with Settings › Redaction before it is
 // written, and again when it is read, so fields hidden later are hidden in older spans too.
@@ -168,7 +168,9 @@ export class TraceStore {
           row.events ?? null
         )
         if (Number(r.changes)) t.spans++
-        if (row.queue) t.bullmq = 1
+        // Only a job's span makes a trace worth keeping: workers' housekeeping spans (stalled checks)
+        // name a queue but no job, so no page could show them.
+        if (row.queue && row.job) t.bullmq = 1
       }
       for (const [id, t] of traces) this.upsertTrace.run(id, now, now, t.bullmq, t.spans)
       this.db.exec('COMMIT')

@@ -7,6 +7,40 @@ import { Redis } from 'ioredis'
 const url = process.env.REDIS_URL || 'redis://localhost:6379'
 const conn = () => new Redis(url, { maxRetriesPerRequest: null })
 
+// With BULLSHIP_TRACES_TOKEN set, every queue, worker and flow sends traces to Bullship (traced.ts):
+// jobs are added inside an api request, and each run makes a query and its queue's main call.
+const token = process.env.BULLSHIP_TRACES_TOKEN
+const tracing = token ? (await import('./traced.ts')).tracing(token) : undefined
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+/** One call a worker makes: a span when tracing, a wait either way; `fail` throws its message. */
+async function step(name: string, ms: number, attributes: Record<string, string>, fail?: string) {
+  if (tracing) return tracing.call(name, ms, attributes, fail)
+  await sleep(ms)
+  if (fail) throw new Error(fail)
+}
+const added = <T>(route: string, add: () => Promise<T>) => (tracing ? tracing.request(route, add) : add())
+
+/** The call that does a queue's work, named the way an app's instrumentation would record it. */
+function mainCall(queue: string, i: number): [string, Record<string, string>] {
+  const [group, part = ''] = queue.split('.')
+  const http = (host: string, path: string): [string, Record<string, string>] => [
+    `POST ${host}`,
+    { 'http.request.method': 'POST', 'url.full': `https://${host}${path}` },
+  ]
+  if (group === 'email' || group === 'notify') return http('api.postmarkapp.com', '/email')
+  if (group === 'billing' || group === 'payments') return http('api.stripe.com', '/v1/charges')
+  if (group === 'webhooks') return http(`hooks.${part === 'deliver' ? 'example' : part}.com`, `/events/${i}`)
+  if (group === 'sync' || group === 'crm') return http(`${part || 'crm'}.example.com`, '/api/records')
+  if (group === 'notifications') return http('fcm.googleapis.com', `/v1/projects/demo-${part}/messages:send`)
+  if (group === 'search') return http('search.internal', `/indexes/${part}/documents`)
+  if (group === 'media' || group === 'video') return ['ffmpeg', { 'process.command': `ffmpeg -i in.mp4 ${part}` }]
+  const table = group === 'reports' ? 'events' : group === 'inventory' ? 'stock' : group
+  return [
+    `UPDATE ${table}`,
+    { 'db.system': 'postgresql', 'db.statement': `UPDATE ${table} SET done = true WHERE id = $1` },
+  ]
+}
+
 const BOUNCES = [
   'm.chen@acme.com',
   'sales@vandelay.io',
@@ -74,7 +108,7 @@ function fleet() {
 const EMAIL_NAMES = ['welcome-email', 'password-reset', 'invoice-receipt', 'digest-weekly', 'trial-ending']
 
 for (const plan of plans) {
-  const queue = new Queue(plan.name, { connection: conn() })
+  const queue = new Queue(plan.name, { connection: conn(), telemetry: tracing?.producer })
   await queue.waitUntilReady()
   if (plan.name === 'reports.nightly')
     await queue.upsertJobScheduler('nightly', { pattern: '0 2 * * *' }, { name: 'nightly-rollup' })
@@ -133,15 +167,17 @@ for (const plan of plans) {
         // Real work takes a while, so durations, the Started column and "Working on" mean something.
         const slow = plan.name === 'email.send' ? 4000 : job.name === 'digest-weekly' ? 2500 : 600
         const wait = 50 + Math.random() * slow
-        await new Promise((r) => setTimeout(r, wait / 2))
+        const table = plan.name.split('.')[0]
+        await step(`SELECT ${table}`, wait / 2, {
+          'db.system': 'postgresql',
+          'db.statement': `SELECT * FROM ${table} WHERE id = $1`,
+        })
         await job.updateProgress(50)
         await log('debug', 'halfway')
-        await new Promise((r) => setTimeout(r, wait / 2))
-        if (Math.random() < plan.failRate) {
-          const message = plan.err(job.data.i)
-          await log('error', message)
-          throw new Error(message)
-        }
+        const fail = Math.random() < plan.failRate ? plan.err(job.data.i) : undefined
+        if (fail) await log('error', fail)
+        const [call, attributes] = mainCall(plan.name, job.data.i)
+        await step(call, wait / 2, attributes, fail)
         await job.updateProgress(100)
         await log('info', 'done')
         return { ok: true, ms: Math.round(wait) }
@@ -149,6 +185,7 @@ for (const plan of plans) {
       {
         connection: conn(),
         ...(name && { name }),
+        telemetry: tracing?.consumer,
         metrics: { maxDataPoints: MetricsTime.ONE_WEEK },
         concurrency: plan.name === 'email.send' ? 3 : 5,
       }
@@ -169,13 +206,13 @@ for (const plan of plans) {
             ...(n % 13 === 0 && { delay: 10 * 60_000 }),
           }
         : {}
-      queue
-        .add(
+      added(`/api/${plan.name.replace('.', '/')}`, () =>
+        queue.add(
           name,
           { i: n, user: `user-${n}@example.com` },
           { removeOnComplete: email ? 3000 : 500, removeOnFail: 2000, ...extra }
         )
-        .catch((e: Error) => console.error(e.message))
+      ).catch((e: Error) => console.error(e.message))
     }, 60_000 / plan.perMin)
   }
 }
@@ -188,14 +225,14 @@ for (const q of FLOW_QUEUES) {
     q,
     async (job) => {
       const { ms = 300 + Math.random() * 700, fail } = job.data as { ms?: number; fail?: string }
-      await new Promise((r) => setTimeout(r, ms))
-      if (fail) throw new Error(fail)
+      const [call, attributes] = mainCall(q, 0)
+      await step(call, ms, attributes, fail)
       return { ok: true }
     },
-    { connection: conn(), concurrency: q === 'reports.page' ? 8 : 4 }
+    { connection: conn(), telemetry: tracing?.consumer, concurrency: q === 'reports.page' ? 8 : 4 }
   )
 }
-const flows = new FlowProducer({ connection: conn() })
+const flows = new FlowProducer({ connection: conn(), telemetry: tracing?.producer })
 const kept = { removeOnComplete: { count: 2000 }, removeOnFail: { count: 2000 } }
 const job = (
   name: string,
@@ -256,10 +293,10 @@ setInterval(() => {
               ]),
               job('order-receipt', 'notify.email', {}, { delay: 45_000 }),
             ])
-  flows.add(tree).catch((e: Error) => console.error(e.message))
+  added(`/api/${tree.queueName.replace('.', '/')}`, () => flows.add(tree)).catch((e: Error) => console.error(e.message))
 }, 15_000)
 
-// With BULLSHIP_TRACES_TOKEN set, one more queue sends traces to Bullship (see traced.ts).
-if (process.env.BULLSHIP_TRACES_TOKEN) (await import('./traced.ts')).traced(conn, process.env.BULLSHIP_TRACES_TOKEN)
+// invoices.send, the fullest trace: a request, three calls, and a query that times out.
+if (tracing) (await import('./traced.ts')).traced(conn, tracing)
 
 console.log('workload running')

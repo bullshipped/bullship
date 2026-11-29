@@ -280,14 +280,22 @@ test('the receiver needs the token, refuses oversized bodies, and keeps only tra
   assert.equal((await send(bomb, { authorization: `Bearer ${TOKEN}`, 'content-encoding': 'gzip' })).status, 413)
   assert.equal((await send('{nope', { authorization: `Bearer ${TOKEN}` })).status, 400)
 
+  // Earlier tests' workers left stalled-check traces waiting; drop them so the count starts clean.
+  traces.prune(Date.now() + PENDING_MS + 1000)
   const before = traces.size().traces
   const ok = await send(gzipSync(plain), { authorization: `Bearer ${TOKEN}`, 'content-encoding': 'gzip' })
   assert.equal(ok.status, 200)
   assert.deepEqual(await ok.json(), {})
-  const bullmq = otlp('cd'.repeat(16), [{ key: 'bullmq.queue.name', value: { stringValue: 'elsewhere' } }])
+  // A worker's stalled check names a queue but no job, so its trace is dropped like any other.
+  const housekeeping = otlp('ef'.repeat(16), [{ key: 'bullmq.queue.name', value: { stringValue: 'elsewhere' } }])
+  assert.equal((await send(housekeeping, { authorization: `Bearer ${TOKEN}` })).status, 200)
+  const bullmq = otlp('cd'.repeat(16), [
+    { key: 'bullmq.queue.name', value: { stringValue: 'elsewhere' } },
+    { key: 'bullmq.job.id', value: { stringValue: '1' } },
+  ])
   assert.equal((await send(bullmq, { authorization: `Bearer ${TOKEN}` })).status, 200)
-  assert.equal(traces.size().traces, before + 2)
-  // A trace with no BullMQ span is dropped once it has waited long enough; the other stays.
+  assert.equal(traces.size().traces, before + 3)
+  // Traces without a job's span are dropped once they have waited long enough; the job's stays.
   traces.prune(Date.now() + PENDING_MS + 1000)
   assert.equal(traces.size().traces, before + 1)
 })

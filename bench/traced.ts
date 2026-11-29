@@ -1,6 +1,7 @@
-// The traced part of the demo workload, on when BULLSHIP_TRACES_TOKEN is set: an "api" service
-// adds invoices.send jobs inside an HTTP request span, and a "worker" service runs them with
-// bullmq-otel, making a few database and HTTP calls. About one job in five hits a 30-second
+// Tracing for the demo workload, on when BULLSHIP_TRACES_TOKEN is set: every queue, worker and flow
+// gets bullmq-otel (see workload.ts), and invoices.send shows a fuller app: an "api" service adds
+// its jobs inside an HTTP request span, and a "worker" service runs them, making a few database
+// and HTTP calls. About one job in five hits a 30-second
 // statement timeout on its UPDATE, fails, retries and fails again, so the job page has a failing
 // call to point at. Spans go to Bullship's OTLP receiver as an app's exporter would send them.
 //   BULLSHIP_TRACES_TOKEN=… node bench/workload.ts
@@ -13,7 +14,13 @@ import { BatchSpanProcessor, TracerProvider } from '@opentelemetry/sdk-trace'
 import { Queue, Worker, type ConnectionOptions } from 'bullmq'
 import { BullMQOtel, BullMQOTelSpan } from 'bullmq-otel'
 
-export function traced(connection: () => ConnectionOptions, token: string) {
+export type Tracing = ReturnType<typeof tracing>
+
+/**
+ * The OpenTelemetry setup the whole workload shares: an "api" service that adds jobs and a "worker"
+ * service that runs them, each with BullMQ's telemetry, sending to Bullship's OTLP receiver.
+ */
+export function tracing(token: string) {
   // On the demo Box, PORT is the web service's port, which every service of the deployment gets.
   const url = `${process.env.BULLSHIP_OTLP_URL || `http://127.0.0.1:${process.env.PORT || 3200}/otlp`}/v1/traces`
   context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable())
@@ -39,15 +46,39 @@ export function traced(connection: () => ConnectionOptions, token: string) {
     return t
   }
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
-  const call = (name: string, ms: number, attributes: Record<string, string>, fail?: string) =>
-    worker.startActiveSpan(name, { kind: SpanKind.CLIENT, attributes }, async (span) => {
-      await sleep(ms)
-      if (fail) span.setStatus({ code: SpanStatusCode.ERROR, message: fail })
-      span.end()
-      if (fail) throw new Error(fail)
-    })
+  return {
+    url,
+    /** For a Queue or FlowProducer: spans in the api service. */
+    producer: telemetry(api),
+    /** For a Worker: spans in the worker service. */
+    consumer: telemetry(worker),
+    /** A call the worker makes, such as a query or an HTTP request; `fail` marks it failed and throws. */
+    call: (name: string, ms: number, attributes: Record<string, string>, fail?: string) =>
+      worker.startActiveSpan(name, { kind: SpanKind.CLIENT, attributes }, async (span) => {
+        await sleep(ms)
+        if (fail) span.setStatus({ code: SpanStatusCode.ERROR, message: fail })
+        span.end()
+        if (fail) throw new Error(fail)
+      }),
+    /** An HTTP request to the api that adds jobs inside it. */
+    request: <T>(route: string, fn: () => Promise<T>) =>
+      api.startActiveSpan(`POST ${route}`, { kind: SpanKind.SERVER }, async (span) => {
+        span.setAttributes({ 'http.request.method': 'POST', 'http.route': route })
+        try {
+          return await fn()
+        } finally {
+          span.setAttribute('http.response.status_code', 201)
+          span.end()
+        }
+      }),
+  }
+}
 
-  const queue = new Queue('invoices.send', { connection: connection(), telemetry: telemetry(api) })
+/** invoices.send, with a database query that times out on one job in five. */
+export function traced(connection: () => ConnectionOptions, t: Tracing) {
+  const { call } = t
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+  const queue = new Queue('invoices.send', { connection: connection(), telemetry: t.producer })
   new Worker(
     'invoices.send',
     async (job) => {
@@ -71,20 +102,17 @@ export function traced(connection: () => ConnectionOptions, token: string) {
       )
       return { sent: true }
     },
-    { connection: connection(), telemetry: telemetry(worker), concurrency: 4 }
+    { connection: connection(), telemetry: t.consumer, concurrency: 4 }
   )
   let n = 0
   setInterval(() => {
     const invoice = 8800 + n++
-    void api.startActiveSpan('POST /api/invoices', { kind: SpanKind.SERVER }, async (span) => {
-      span.setAttributes({ 'http.request.method': 'POST', 'http.route': '/api/invoices' })
+    void t.request('/api/invoices', async () => {
       await sleep(5 + Math.random() * 10)
       await queue
         .add('send', { invoice, customer: `cus_${invoice}` }, { attempts: 2, backoff: { type: 'fixed', delay: 2000 } })
         .catch((e: Error) => console.error(e.message))
-      span.setAttribute('http.response.status_code', 201)
-      span.end()
     })
   }, 6_000)
-  console.log(`tracing invoices.send to ${url}`)
+  console.log(`tracing every queue to ${t.url}`)
 }

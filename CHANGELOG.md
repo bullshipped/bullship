@@ -13,6 +13,12 @@ Bullship's releases, newest first. Upgrading is described in the docs under
 - With every queue on one page, the home page polls one list: the attention bar and, up to 20
   queues, the sidebar are worked out from it instead of asking the server again.
 
+### Traces
+- Traces are kept only when they include a job's span. Workers' stalled checks also make BullMQ
+  spans, about twice a minute per worker, which no job page could show and which filled
+  `traces.db` for nothing.
+- The demo workload traces every queue, worker and flow when `BULLSHIP_TRACES_TOKEN` is set.
+
 ## 0.2.0 (2026-11-29)
 
 ### Upgrading

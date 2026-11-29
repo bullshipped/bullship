@@ -10,7 +10,7 @@ receives the spans your apps already send with OpenTelemetry and shows them in t
 `UPDATE invoices on worker failed after 30.0 s: canceling statement due to statement timeout`, and
 links to it in the trace.
 
-Bullship only keeps traces that include a BullMQ span, so it doesn't become a general tracing
+Bullship only keeps traces that include a BullMQ job's span, so it doesn't become a general tracing
 backend. Spans stay in `traces.db` in the data directory; nothing is written to your Redis.
 
 ## Turn it on
@@ -101,7 +101,7 @@ BULLSHIP_TRACES_MAX_MB=256  # the default; 16 to 10240
 ```
 
 When `traces.db` reaches its size, the oldest traces go first. Spans of a trace wait up to 2
-hours for a BullMQ span and are dropped without one: when only the worker is traced, BullMQ sends
+hours for a job's BullMQ span and are dropped without one: when only the worker is traced, BullMQ sends
 the attempt's span when it ends, so an attempt longer than that shows without its calls. Trace the
 producer too and they wait for nothing. SQLite's write-ahead log adds a few MB.
 

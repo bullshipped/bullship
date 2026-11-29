@@ -59,6 +59,8 @@ export interface Config {
   apiToken?: { token: string; role: TokenRole }
   /** BULLSHIP_ADMIN_EMAIL, _PASSWORD and _NAME: the first admin, made at start when there is no account yet. */
   admin?: { email: string; password: string; name: string }
+  /** BULLSHIP_RECOMMENDATIONS=false turns Recommendations off: no page, no checks, no MCP tool answers. */
+  recommendations: boolean
   /** BULLSHIP_HISTORY_DAYS: how long metrics history is kept, 1 to 90 days; 0 turns it off. */
   historyDays: number
   /** BULLSHIP_HISTORY_INTERVAL: seconds between history readings, 15 to 60 (default 15). */
@@ -127,6 +129,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     trustedProxies: csv(env.BULLSHIP_TRUSTED_PROXIES),
     allowedHosts: csv(env.BULLSHIP_ALLOWED_HOSTS),
     blockPrivateAddresses: env.BULLSHIP_BLOCK_PRIVATE_ADDRESSES === 'true',
+    recommendations: env.BULLSHIP_RECOMMENDATIONS !== 'false',
     logRequests: (env.BULLSHIP_LOG ?? '').split(',').includes('requests'),
     smtpUrl: env.BULLSHIP_SMTP_URL || undefined,
     smtpFrom: env.BULLSHIP_SMTP_FROM || undefined,

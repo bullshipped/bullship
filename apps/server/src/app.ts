@@ -26,6 +26,7 @@ import type {
   ApiTokensResponse,
   NewApiToken,
   RedactionResponse,
+  RecommendationsResponse,
 } from '@bullship/shared'
 import {
   atLeast,
@@ -38,9 +39,11 @@ import {
   JOB_TABS,
   QUEUE_FILTERS,
   QUEUE_SORTS,
+  SNOOZE_DAYS,
 } from '@bullship/shared'
 import type { AlertService } from './alerts.ts'
 import type { HistoryService } from './history.ts'
+import type { Recommendations } from './recommendations.ts'
 import { traceIdOf, type TraceStore } from './traces.ts'
 import { describeWrite, type AuditLog } from './audit.ts'
 import { testConnection, type ConnectionMonitor } from './connection-health.ts'
@@ -85,6 +88,8 @@ export function createApi(
     history?: HistoryService
     /** Traces received over OTLP; without it jobs have no trace and the trace route answers 404. */
     traces?: TraceStore
+    /** Recommendations; without it their routes answer 404. */
+    recommendations?: Recommendations
   } = { dataDir: '' }
 ) {
   const api = new Hono<AuthEnv>()
@@ -291,6 +296,7 @@ export function createApi(
     store.assertRemovable(id)
     await alerts.removeConnection(id)
     await general.history?.removeConnection(id)
+    await general.recommendations?.removeConnection(id)
     await store.remove(id)
     service.forgetQueues(id)
     monitor.forget(id)
@@ -864,6 +870,39 @@ export function createApi(
   api.post('/c/:conn/alerts/:id/mute', async (c) => {
     const { until } = await body<{ until?: number | null }>(c)
     return c.json(await alerts.mute(c.req.param('conn'), c.req.param('id'), until ? Number(until) : null, by(c)))
+  })
+  // Recommendations: everyone reads them; operators dismiss, snooze and restore, recorded in Activity.
+  const recs = () => {
+    if (!general.recommendations) throw new NotFoundError('Recommendations are off')
+    return general.recommendations
+  }
+  api.get('/c/:conn/recommendations', async (c) => {
+    service.assertConnection(c.req.param('conn'))
+    const res = await recs().list(c.req.param('conn'), c.req.query('queue') || undefined)
+    if (c.req.query('summary'))
+      return c.json({ open: res.recommendations.filter((r) => !r.state).length, checkedAt: res.checkedAt })
+    return c.json<RecommendationsResponse>(res)
+  })
+  api.post('/c/:conn/recommendations/:id', async (c) => {
+    const conn = c.req.param('conn')
+    service.assertConnection(conn)
+    const input = await body<{ action?: string; days?: unknown }>(c)
+    const action = oneOf(input?.action, ['dismiss', 'snooze', 'restore'] as const, 'action')
+    if (!action) throw new BadRequest('Give action: dismiss, snooze or restore')
+    const days = Number(input.days)
+    if (action === 'snooze' && !(SNOOZE_DAYS as readonly number[]).includes(days))
+      throw new BadRequest(`Snooze for ${SNOOZE_DAYS.join(', ')} days`)
+    const user = c.get('user')
+    const found = await recs().setState(conn, c.req.param('id'), { action, days, by: user.name || user.email })
+    if (!found) throw new NotFoundError(`No recommendation ${c.req.param('id')} right now`)
+    await general.audit?.record({
+      ...actor(user),
+      action: `${action} recommendation${action === 'snooze' ? ` for ${days} day${days === 1 ? '' : 's'}` : ''}`,
+      conn,
+      ...(found.queue && { queue: found.queue }),
+      detail: found.title,
+    })
+    return c.json({ ok: true })
   })
   api.get('/c/:conn/run-times', async (c) => c.json(await service.runTimes(c.req.param('conn'))))
   api.get('/c/:conn/schedulers', async (c) => c.json(await service.allSchedulers(c.req.param('conn'))))

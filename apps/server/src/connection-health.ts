@@ -109,6 +109,14 @@ export class ConnectionMonitor {
     }
   }
 
+  /** INFO facts no older than `maxAgeMs`, checked now when older; undefined while Redis is unreachable. */
+  async facts(id: string, maxAgeMs: number): Promise<RedisFacts | undefined> {
+    const checkedAt = this.entries.get(id)?.checkedAt
+    if (!checkedAt || Date.now() - checkedAt >= maxAgeMs) await this.check(id)
+    const e = this.entries.get(id)
+    return e?.up ? e.facts : undefined
+  }
+
   /** The connection's health, with its queues found, those needing attention, and workers. Checked again when 10 s old. */
   async health(id: string, fresh = false): Promise<ConnectionHealth> {
     const checkedAt = this.entries.get(id)?.checkedAt

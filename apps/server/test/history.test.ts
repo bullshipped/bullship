@@ -202,6 +202,44 @@ test('a quiet queue is read again only after an event, keeps its backlog meanwhi
   }
 })
 
+test('jobs in progress are read again only when the event stream moved, since BullMQ adds an event whenever a job starts or ends', async () => {
+  const minute = 60_000
+  const own = `${prefix}a`
+  const ownPool = new RedisPool([{ id: 'a', name: 'Active', url, prefix: own }])
+  const sampler = await HistoryService.open(new QueueService(ownPool), { dataDir: join(dataDir, 'active') })
+  const base = `${own}:y:`
+  let m0 = Date.now() - 30 * minute
+  while (!refreshDue('y', m0 - 1, m0)) m0++
+  await redis.hset(`${base}meta`, 'opts.maxLenEvents', '10000')
+  await redis.xadd(`${base}events`, '*', 'event', 'active', 'jobId', 'a2')
+  // One job waits, so every minute is written.
+  await redis.hset(`${base}w1`, { name: 'job', data: '{}', timestamp: String(m0 - minute) })
+  await redis.lpush(`${base}wait`, 'w1')
+  await redis.lpush(`${base}active`, 'a1', 'a2')
+  const activeMax = async (t: number) =>
+    (await sampler.minutes('a', m0, t, ['y']))
+      .get('y')!
+      .map((m) => [(m.at - Math.floor(m0 / minute) * minute) / minute, m.activeMax])
+  try {
+    await sampler.tick(m0 + 15_000, ['a'])
+    await sampler.tick(m0 + 30_000, ['a'])
+    // Pushed without an event, which BullMQ never does: neither the quiet ticks nor the full
+    // reread at m0 + 5 min read the active list, so the count stays at the last reading's.
+    await redis.lpush(`${base}active`, 'x')
+    for (let t = m0 + 45_000; t <= m0 + 6 * minute; t += 15_000) await sampler.tick(t, ['a'])
+    assert.ok((await activeMax(m0 + 7 * minute)).every(([, n]) => n === 2))
+    // A job starts, with its event: the next reading counts it.
+    await redis.xadd(`${base}events`, '*', 'event', 'active', 'jobId', 'x')
+    await sampler.tick(m0 + 6 * minute + 15_000, ['a'])
+    await sampler.tick(m0 + 7 * minute + 15_000, ['a'])
+    assert.deepEqual((await activeMax(m0 + 8 * minute)).at(-1), [6, 3])
+  } finally {
+    const keys = await redis.keys(`${own}:*`)
+    if (keys.length) await redis.del(...keys)
+    await ownPool.close()
+  }
+})
+
 test('with readings 60 s apart every minute still counts all its jobs and has no gap', async () => {
   const minute = 60_000
   const sampler = await HistoryService.open(new QueueService(pool), {

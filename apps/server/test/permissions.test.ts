@@ -19,6 +19,7 @@ import { createAuth } from '../src/auth.ts'
 import { ConnectionStore } from '../src/connections.ts'
 import { dbFiles, openPostgres, type Db } from '../src/db.ts'
 import { QueueService } from '../src/queues.ts'
+import { Recommendations } from '../src/recommendations.ts'
 import { RedisPool } from '../src/redis-pool.ts'
 
 type Need = 'public' | 'viewer' | 'operator' | 'admin'
@@ -107,6 +108,9 @@ const ROUTES: Record<string, Rule> = {
   'PUT /c/:conn/alerts/:id': OP,
   'DELETE /c/:conn/alerts/:id': OP_DEL,
   'POST /c/:conn/alerts/:id/mute': OP,
+  'GET /c/:conn/recommendations': V,
+  // Dismiss, snooze and restore: recorded in Activity, shared by everyone on the connection.
+  'POST /c/:conn/recommendations/:id': OP,
   'GET /destinations': V,
   'POST /destinations': ADMIN,
   'PUT /destinations/:id': ADMIN,
@@ -159,6 +163,7 @@ const TOOLS: Record<string, Rule> = {
   get_run_times: V,
   list_workers: V,
   list_alerts: V,
+  list_recommendations: V,
   retry_job: OP,
   retry_failed_jobs: OP,
   promote_job: OP,
@@ -194,14 +199,15 @@ async function makeApp(viewerOnly: boolean) {
     dbs.push(db)
   }
   const files = db ? await dbFiles(db) : undefined
+  const monitor = new ConnectionMonitor(pool, service)
   const api = createApi(
     pool,
     service,
     await ConnectionStore.open(conns, pool, { dataDir, files, editable: !viewerOnly }),
     await createAuth({ enabled: !viewerOnly, viewerOnly, dataDir, db, files }),
     await AlertService.open(pool, service, { dataDir, db, files }),
-    new ConnectionMonitor(pool, service),
-    { dataDir }
+    monitor,
+    { dataDir, recommendations: await Recommendations.open(service, monitor, { dataDir, db }) }
   )
   return { api, app: new Hono().route('/api', api) }
 }

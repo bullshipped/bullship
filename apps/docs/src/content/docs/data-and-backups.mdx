@@ -8,17 +8,18 @@ import { Tabs, TabItem } from '@astrojs/starlight/components'
 Your queues and jobs stay in Redis. Everything Bullship keeps for itself is in one data directory:
 `/data` in the image, `~/.bullship` otherwise, or `BULLSHIP_DATA_DIR`.
 
-| File               | Holds                                                              |
-| ------------------ | ------------------------------------------------------------------ |
-| `auth.db`          | Accounts, sessions and API token hashes                            |
-| `alerts.db`        | Alert rules, destinations and alert history                        |
-| `audit.db`         | The activity log, 90 days                                          |
-| `history.db`       | [Metrics history](/docs/metrics-history/)                          |
-| `traces.db`        | [Traces](/docs/traces/), when they are turned on                   |
-| `connections.json` | Connections added in the app, once there are any                   |
-| `redaction.json`   | The [redaction](/docs/redaction/) list, once an admin has saved it |
-| `auth-secret`      | The session signing secret, unless `BULLSHIP_AUTH_SECRET` is set   |
-| `secret-salt`      | The salt `BULLSHIP_SECRET_KEY` is stretched with, when that is set |
+| File                 | Holds                                                                             |
+| -------------------- | --------------------------------------------------------------------------------- |
+| `auth.db`            | Accounts, sessions and API token hashes                                           |
+| `alerts.db`          | Alert rules, destinations and alert history                                       |
+| `audit.db`           | The activity log, 90 days                                                         |
+| `history.db`         | [Metrics history](/docs/metrics-history/)                                         |
+| `recommendations.db` | [Recommendations](/docs/recommendations/): the last check, dismissals and snoozes |
+| `traces.db`          | [Traces](/docs/traces/), when they are turned on                                  |
+| `connections.json`   | Connections added in the app, once there are any                                  |
+| `redaction.json`     | The [redaction](/docs/redaction/) list, once an admin has saved it                |
+| `auth-secret`        | The session signing secret, unless `BULLSHIP_AUTH_SECRET` is set                  |
+| `secret-salt`        | The salt `BULLSHIP_SECRET_KEY` is stretched with, when that is set                |
 
 Every file Bullship writes there is readable only by its own user (`0600`, SQLite's `-wal` and
 `-shm` files included), and it sets files already there to `0600` at start. If other users can
@@ -42,6 +43,8 @@ they are recent spans that apps send again, so losing them on a restart costs li
   the sign-in rate limit are the same on all of them. Only one instance at a time reads Redis for
   metrics history and checks alerts; it renews a lease in the database, and another takes over
   within about a minute when it stops, or at once when it shuts down cleanly.
+- **Recommendations are checked once between them.** The instance that answers first runs the
+  checks and stores the result; the others show it, with the same dismissals and snoozes.
 - **Connections and redaction reach every instance within 2 seconds** of a change in the app.
 - **Make the first admin from the environment.** On an empty database the first person to open
   Bullship becomes the admin. Set `BULLSHIP_ADMIN_EMAIL` and `BULLSHIP_ADMIN_PASSWORD` (at least 12

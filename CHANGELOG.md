@@ -3,6 +3,28 @@
 Bullship's releases, newest first. Upgrading is described in the docs under
 [Upgrading](https://bullship.app/docs/upgrading/).
 
+## Unreleased
+
+### Recommendations
+- Bullship suggests changes to your queues and Redis, each with the numbers behind it, the change
+  and where to make it, and the expected effect. It applies none of them. Eight checks, all built
+  from what Bullship already reads: worker concurrency, global limits, rate-limit and timeout
+  errors, errors retries never fix, memory held by finished jobs, stalled jobs, schedulers on the
+  same minute, and the Redis eviction policy. Each stays silent when its evidence doesn't hold up,
+  and says what Bullship can't see, such as database connections or a provider's quota.
+- A Recommendations page shows each finding as a card, a queue's own findings show as one line
+  above its tabs, and the sidebar counts the open ones.
+- Operators and admins dismiss a recommendation or snooze it for 1, 7 or 30 days, for everyone on
+  the connection; each is recorded in Activity. Viewers and read-only mode only read.
+- The MCP tool `list_recommendations` gives agents the same findings.
+- With `DATABASE_URL`, instances share one check every 5 minutes, and the same dismissals and
+  snoozes.
+- The checks run only when someone asks, at most every 5 minutes per connection, so an idle
+  Bullship sends Redis no more commands than before. `BULLSHIP_RECOMMENDATIONS=false` turns them off.
+- Metrics history also records how many jobs were in progress each minute, inside the script it
+  already runs. It reads the count again only after the queue's event stream moved, so a quiet
+  queue costs the same as before.
+
 ## 0.3.2 (2026-11-29)
 
 ### Site

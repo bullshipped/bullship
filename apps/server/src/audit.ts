@@ -177,6 +177,8 @@ export function describeWrite(
     return { ...where, action: `${method} ${rest}` }
   }
   let m: RegExpExecArray | null
+  // Recorded by their route, which knows the finding's queue and title.
+  if (/^\/c\/[^/]+\/recommendations\//.test(p)) return undefined
   // Revokes are recorded by their route, which knows the token's name before it is gone.
   if (/^\/tokens(\/|$)/.test(p))
     return method === 'POST'

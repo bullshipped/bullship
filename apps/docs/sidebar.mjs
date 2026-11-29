@@ -15,7 +15,7 @@ export const sidebar = [
   },
   {
     label: 'Monitor',
-    items: ['alerts', 'webhooks', 'metrics-history', 'traces', 'prometheus'],
+    items: ['alerts', 'webhooks', 'metrics-history', 'recommendations', 'traces', 'prometheus'],
   },
   {
     label: 'Operate',

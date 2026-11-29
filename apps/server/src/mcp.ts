@@ -25,6 +25,7 @@ import {
   type QueueDetail,
   type QueueListResponse,
   type QueueSummary,
+  type RecommendationsResponse,
   type Role,
   type TextField,
   type WorkerTabResponse,
@@ -448,6 +449,53 @@ const TOOLS: Tool[] = [
         value: rule.value,
         ...(rule.problem && { problem: rule.problem }),
       }))
+    },
+  },
+  {
+    name: 'list_recommendations',
+    title: 'List recommendations',
+    description:
+      "Changes worth making to a connection's queues, worked out from the history and settings Bullship already reads: worker concurrency, global limits, rate-limit and timeout errors, errors retries never fix, memory held by finished jobs, stalls, schedulers on the same minute, and the Redis eviction policy. Each has its evidence, the suggested change and where to make it. Bullship applies none of them; dismissed and snoozed ones are left out unless asked for.",
+    role: 'viewer',
+    properties: {
+      ...CONN,
+      queue: { type: 'string', description: "Only this queue's, and the connection's own" },
+      include_dismissed: { type: 'boolean', description: 'Also list dismissed and snoozed ones' },
+    },
+    async run(a, call) {
+      const q = str(a, 'queue', false)
+      const r = (await call(
+        `/c/${enc(await conn(a, call))}/recommendations${q ? `?queue=${enc(q)}` : ''}`
+      )) as RecommendationsResponse
+      const all = a.include_dismissed === true
+      return {
+        checked: iso(r.checkedAt),
+        queuesChecked: r.queues,
+        recommendations: r.recommendations
+          .filter((x) => all || !x.state)
+          .map((x) => ({
+            queue: x.queue ?? '(whole connection)',
+            finding: x.title,
+            evidence: x.evidence.map((e) => `${e.value}${e.unit ? ` ${e.unit}` : ''}: ${e.label}`),
+            change: x.change,
+            where:
+              x.where === 'settings'
+                ? "the queue's Settings tab in Bullship"
+                : x.where === 'redis'
+                  ? 'Redis config'
+                  : 'worker or queue code',
+            ...(x.snippet && { snippet: x.snippet }),
+            expectedEffect: x.effect,
+            basedOn: x.basis,
+            ...(x.state && { [x.state.state]: x.state.until ? `until ${iso(x.state.until)}` : `by ${x.state.by}` }),
+          })),
+        notYetChecked: r.rules
+          .filter((x) => x.status !== 'ran')
+          .map(
+            (x) =>
+              `${x.rule}: ${x.status === 'off' ? 'needs metrics history (BULLSHIP_HISTORY_DAYS)' : `waiting for history${x.readyAt ? ` until ${iso(x.readyAt)}` : ''}`}`
+          ),
+      }
     },
   },
   {

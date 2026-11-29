@@ -60,6 +60,7 @@ import { CronExpressionParser } from 'cron-parser'
 import {
   ERROR_GROUPS,
   ERROR_TAB,
+  FINISHED_FOOTPRINT,
   FLOW_ROOTS,
   FLOW_TREE,
   FILTER_JOBS,
@@ -73,6 +74,7 @@ import {
   QUEUE_LIST,
   LAST_EVENTS,
   QUEUE_METRICS,
+  RETRY_OUTCOMES,
   SCHEDULER_RUNS,
   SORT_JOBS,
   STALLED_EVENTS,
@@ -129,6 +131,9 @@ export const LIMITS = {
   runTimeScan: 1_000,
   runTimeEach: 200,
   runTimeQueues: 100,
+  /** Recommendations: newest failed and completed jobs read to tell whether retries fix an error, and jobs sampled per state for memory. */
+  retryScan: 500,
+  footprintSample: 12,
 }
 
 /** How long each job name takes to run, from the newest completed jobs Redis keeps. */
@@ -194,6 +199,8 @@ type ScriptClient = Redis & {
   bsFlowTree(rootKey: string, ...args: Array<string | number>): Promise<string>
   bsStalled(eventsKey: string, since: number, budget: number): Promise<number[]>
   bsLastEvents(keys: number, ...eventsKeys: string[]): Promise<string[]>
+  bsRetryOutcomes(prefix: string, fp: string, cap: number, keys: string): Promise<number[]>
+  bsFootprint(prefix: string, sample: number, now: number): Promise<Array<number | string>>
 }
 
 /** One queue's raw history reading (see HISTORY_READING) and its newest event id, or null when Redis refused the script. */
@@ -221,6 +228,8 @@ function scripts(client: Redis): ScriptClient {
     client.defineCommand('bsStalled', { numberOfKeys: 1, lua: STALLED_EVENTS })
     client.defineCommand('bsHistory', { numberOfKeys: 1, lua: HISTORY_READING })
     client.defineCommand('bsLastEvents', { lua: LAST_EVENTS })
+    client.defineCommand('bsRetryOutcomes', { numberOfKeys: 1, lua: RETRY_OUTCOMES })
+    client.defineCommand('bsFootprint', { numberOfKeys: 1, lua: FINISHED_FOOTPRINT })
     withScripts.add(client)
   }
   return client as ScriptClient
@@ -609,6 +618,11 @@ export class QueueService {
     return this.counts.run(connectionId, async () =>
       this.liveOverview(connectionId, (await this.discover(connectionId, names)).names)
     )
+  }
+
+  /** Every queue's overview for Recommendations, with names rediscovered once a minute like history's. */
+  queueOverview(connectionId: string): Promise<QueueSummary[]> {
+    return this.allQueues(connectionId, this.backgroundNames)
   }
 
   /** What every poll of one overview shares: totals, the stat strip, filter counts and sorted orders. */
@@ -2291,7 +2305,7 @@ export class QueueService {
    */
   async historyReadings(
     connectionId: string,
-    queues: Array<{ name: string; from: number; edge: number }>,
+    queues: Array<{ name: string; from: number; edge: number; last?: { eventId: string; active: number } }>,
     to: number,
     sample: number
   ): Promise<HistoryRow[]> {
@@ -2300,14 +2314,17 @@ export class QueueService {
       bsHistory(...args: Array<string | number>): void
       exec(): Promise<Array<[Error | null, unknown]> | null>
     }
-    for (const q of queues) pipeline.bsHistory(this.queueKey(connectionId, q.name), q.from, to, sample, q.edge)
+    for (const q of queues) {
+      const last = q.last ? [q.last.eventId, q.last.active] : []
+      pipeline.bsHistory(this.queueKey(connectionId, q.name), q.from, to, sample, q.edge, ...last)
+    }
     const results = (await pipeline.exec()) ?? []
     throwIfLost(results)
     return results.map(([error, value]) => {
       if (error) return null
-      // Numbers, except the newest event's id after the first 14.
+      // Numbers, except the newest event's id after the first 15.
       const raw = value as Array<number | string>
-      return { values: [...raw.slice(0, 14), ...raw.slice(15)].map(Number), eventId: String(raw[14]) }
+      return { values: [...raw.slice(0, 15), ...raw.slice(16)].map(Number), eventId: String(raw[15]) }
     })
   }
 
@@ -2369,6 +2386,64 @@ export class QueueService {
         ? names.slice(b * LIMITS.changeBatch, (b + 1) * LIMITS.changeBatch).map(() => '')
         : (value as string[]).map(String)
     )
+  }
+
+  /** Recommendations: whether retries ever fix the error with fingerprint `fp` (see RETRY_OUTCOMES). */
+  async retryOutcomes(connectionId: string, queue: string, fp: string) {
+    const redis = scripts(await this.pool.get(connectionId))
+    const base = this.queueKey(connectionId, queue)
+    const keys = this.sigKeys()
+    const r = (await this.heavy(connectionId, `retries|${base}|${fp}|${keys}`, () =>
+      redis.bsRetryOutcomes(base, fp, LIMITS.retryScan, keys)
+    )) as number[]
+    const [failed, retried, same, completedRead, completedRetried, recovered] = r.map(Number)
+    return { failed, retried, same, completedRead, completedRetried, recovered }
+  }
+
+  /**
+   * Recommendations: the memory each queue's finished jobs hold, estimated from MEMORY USAGE of a
+   * few jobs spread through each set, and their retention options. Null for a queue Redis refused
+   * (MEMORY renamed or blocked, as some managed Redis do).
+   */
+  async finishedFootprint(connectionId: string, queues: string[]) {
+    const redis = scripts(await this.pool.get(connectionId))
+    return Promise.all(
+      queues.map(async (queue) => {
+        const base = this.queueKey(connectionId, queue)
+        const raw = await this.heavy(connectionId, `footprint|${base}`, () =>
+          redis.bsFootprint(base, LIMITS.footprintSample, Date.now())
+        ).catch((error: unknown) => {
+          if (lost(error)) throw error
+          return null
+        })
+        if (!raw) return null
+        const r = raw as Array<number | string>
+        const side = (i: number) => ({
+          kept: Number(r[i]),
+          sampled: Number(r[i + 1]),
+          bytes: Number(r[i + 2]),
+          opts: r.slice(i + 3, i + 6).flatMap((o) => {
+            try {
+              return o ? [JSON.parse(String(o)) as Record<string, unknown>] : []
+            } catch {
+              return []
+            }
+          }),
+          recent: Number(r[i + 6]),
+        })
+        return { queue, completed: side(0), failed: side(7) }
+      })
+    )
+  }
+
+  /** Recommendations: when the queue's stalled events since `since` happened (ms). */
+  async stalledTimes(connectionId: string, queue: string, since: number): Promise<number[]> {
+    const redis = scripts(await this.pool.get(connectionId))
+    const key = `${this.queueKey(connectionId, queue)}events`
+    const res = await this.heavy(connectionId, `stalled|${since}|${queue}`, () =>
+      redis.bsStalled(key, since, LIMITS.maxEventScan)
+    )
+    return (res as number[]).map(Number)
   }
 
   forgetQueues(connectionId: string) {

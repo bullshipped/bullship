@@ -15,7 +15,7 @@ Each person has one of three roles, the same on every connection:
 | Role | Can |
 | --- | --- |
 | Viewer | See queues, jobs, logs and settings |
-| Operator | Also retry, promote and remove jobs, add jobs, change a job's delay or priority, pause and resume queues, create alert rules, and run bulk actions |
+| Operator | Also retry, promote and remove jobs, add jobs, change a job's delay or priority, pause and resume queues, create alert rules, dismiss and snooze recommendations, and run bulk actions |
 | Admin | Also add and remove connections, manage alert destinations and redaction, change settings, and manage people |
 
 The server checks the role on every request: reads need a viewer, any other change to a queue

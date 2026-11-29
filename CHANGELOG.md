@@ -3,7 +3,7 @@
 Bullship's releases, newest first. Upgrading is described in the docs under
 [Upgrading](https://bullship.app/docs/upgrading/).
 
-## Unreleased
+## 0.3.1 (2026-11-29)
 
 ### Docs
 - Install and Upgrading use the image tag `:0.3`, and the landing page says v0.3: 0.3.0's docs

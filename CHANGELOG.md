@@ -30,13 +30,13 @@ Bullship's releases, newest first. Upgrading is described in the docs under
 - New tools: `get_run_times` (median, p95 and longest run time per job type), `change_job`
   (priority or delay), and `remove_jobs`, which deletes failed jobs with one exact name or error
   only when a second call confirms the count the first one gave. It is the only delete over MCP.
+- The server's instructions name each connection, so an agent's first call has it right.
+- `bench/mcp-eval` runs agents on on-call tasks against a seeded fleet and scores them.
 
 ### API tokens
 - An operator token deletes only with **Can delete** on, off for new tokens. Without it, removing
   jobs or schedulers and cleaning, draining or obliterating queues answer `403`, over the API and
   MCP, and MCP doesn't offer `remove_jobs`. Tokens made earlier keep deleting, as they could.
-- The server's instructions name each connection, so an agent's first call has it right.
-- `bench/mcp-eval` runs agents on on-call tasks against a seeded fleet and scores them.
 - `BULLSHIP_API_TOKEN` and `BULLSHIP_API_TOKEN_ROLE` set an API token in the environment, a viewer
   or an operator that can't delete, so a script or an AI agent can use the API and MCP from the
   first start, before anyone signs in.

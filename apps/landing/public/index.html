@@ -1549,7 +1549,10 @@ reverse_proxy localhost:3200</pre>
         <div class="steps">
           <div class="step">
             <h4>Create an API token</h4>
-            <p>In Settings › API tokens. A viewer token only reads; an operator token may also retry and pause.</p>
+            <p>
+              In Settings › API tokens. A viewer token only reads; an operator token may also retry and pause, and
+              deletes only with Can delete on.
+            </p>
             <pre class="snip">Authorization: Bearer bsk_…</pre>
           </div>
           <div class="step">
@@ -1565,10 +1568,10 @@ claude mcp add \
             <h4>Ask what's wrong</h4>
             <p>
               Failed jobs come back grouped by error, with redacted fields hidden. Every action is in the activity log,
-              and in 0.1.2 no tool deletes anything.
+              and the one tool that deletes removes only failed jobs, after you confirm how many.
             </p>
             <pre class="snip">
-<span class="c"># 14 tools in 0.1.2, among them</span>
+<span class="c"># 17 tools, among them</span>
 list_queues  list_errors
 get_job  retry_failed_jobs
 pause_queue  resume_queue</pre>

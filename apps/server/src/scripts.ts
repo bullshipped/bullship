@@ -1093,8 +1093,11 @@ return out
  * spaced through the window by rank (ZRANGE by index is O(log N), so a busy minute costs the same as
  * a quiet one).
  * Returns {completed n, n before, counter, oldest kept, kept, k, the same six for failed, waiting, oldest
- * ready time, the newest event's id ('' without an event stream), then k × (timestamp, processedOn,
- * finishedOn, delay, atm) for completed, then failed}.
+ * ready time, jobs in progress (the active list), the newest event's id ('' without an event stream),
+ * then k × (timestamp, processedOn, finishedOn, delay, atm) for completed, then failed}.
+ * ARGV[5] and ARGV[6], when given, are the newest event id and jobs in progress at the last reading:
+ * a job enters and leaves the active list only with an event, so while the stream has not moved
+ * the count is the same and the active list is not read.
  *
  * Redis services that bill per command (Upstash) count every redis.call, so the script makes as few
  * as it can: an empty list is not read, and the sampled ids of a short window come from one ZRANGE.
@@ -1153,7 +1156,105 @@ for _, list in ipairs({'wait', 'paused'}) do
 end
 head[#head + 1] = waiting
 head[#head + 1] = oldest
+if last and ARGV[5] and ARGV[5] == last[1] then head[#head + 1] = tonumber(ARGV[6])
+else head[#head + 1] = redis.call('LLEN', base .. 'active') end
 head[#head + 1] = last and last[1] or ''
 for _, v in ipairs(rows) do head[#head + 1] = v end
 return head
+`
+
+/**
+ * Recommendations: does retrying ever fix this error? KEYS[1] queue key prefix. ARGV[1] the error's
+ * fingerprint (see signature), ARGV[2] jobs to read per state (newest first), ARGV[3] the
+ * redaction key names as JSON or ''. Reads each job's reason, attempts, options and stack traces,
+ * never its data. Returns {failed jobs with the error, those that had more than one attempt, those
+ * of them whose every attempt threw the same first line, completed jobs read, completed jobs that
+ * were retried, completed jobs that recovered from this error}.
+ */
+export const RETRY_OUTCOMES = `${SIGNATURE_LUA}
+local target, cap = ARGV[1], tonumber(ARGV[2])
+if ARGV[3] and ARGV[3] ~= '' then SIG_KEYS = cjson.decode(ARGV[3]) end
+local function firstLines(trace)
+  if not trace or #trace > 262144 then return nil end
+  local ok, list = pcall(cjson.decode, trace)
+  if not ok or type(list) ~= 'table' then return nil end
+  local out = {}
+  for _, s in ipairs(list) do if type(s) == 'string' then out[#out + 1] = signature(s) end end
+  return out
+end
+local total, retried, same = 0, 0, 0
+local stackFp = nil
+for _, id in ipairs(redis.call('ZREVRANGE', KEYS[1] .. 'failed', 0, cap - 1)) do
+  local f = redis.call('HMGET', KEYS[1] .. id, 'failedReason', 'atm', 'stacktrace')
+  if signature(f[1]) == target then
+    total = total + 1
+    local atm = tonumber(f[2] or '') or 0
+    if atm > 1 then
+      retried = retried + 1
+      local lines = firstLines(f[3])
+      if lines and #lines >= math.min(atm, 2) then
+        local all = true
+        for i = 2, #lines do if lines[i] ~= lines[1] then all = false break end end
+        if all then
+          same = same + 1
+          stackFp = stackFp or lines[1]
+        end
+      end
+    end
+  end
+end
+local seen, completedRetried, recovered = 0, 0, 0
+for _, id in ipairs(redis.call('ZREVRANGE', KEYS[1] .. 'completed', 0, cap - 1)) do
+  seen = seen + 1
+  local f = redis.call('HMGET', KEYS[1] .. id, 'atm', 'stacktrace')
+  if (tonumber(f[1] or '') or 0) > 1 then
+    completedRetried = completedRetried + 1
+    local lines = stackFp and firstLines(f[2])
+    if lines then
+      for _, l in ipairs(lines) do if l == stackFp then recovered = recovered + 1 break end end
+    end
+  end
+end
+return {total, retried, same, seen, completedRetried, recovered}
+`
+
+/**
+ * Recommendations: how much memory a queue's finished jobs hold. KEYS[1] queue key prefix.
+ * ARGV[1] jobs to sample per state, spread evenly through the set by rank, ARGV[2] now (ms).
+ * Returns, for completed then failed: {jobs kept, jobs sampled, bytes of the sampled job hashes and
+ * their logs, the options of up to 3 sampled jobs (each '' when missing or over 4 KB), then the jobs
+ * kept that finished in the last day (failed: week)}.
+ */
+export const FINISHED_FOOTPRINT = `
+local k, now = tonumber(ARGV[1]), tonumber(ARGV[2])
+local out = {}
+for _, state in ipairs({'completed', 'failed'}) do
+  local key = KEYS[1] .. state
+  -- Scored by finishedOn: the jobs that finished in the last day (failed: week).
+  local recent = redis.call('ZCOUNT', key, now - (state == 'completed' and 86400000 or 604800000), '+inf')
+  local n = redis.call('ZCARD', key)
+  local take = math.min(n, k)
+  local bytes, sampled, opts = 0, 0, {}
+  for i = 0, take - 1 do
+    local at = math.floor(i * n / take)
+    local id = redis.call('ZRANGE', key, at, at)[1]
+    if id then
+      local b = redis.call('MEMORY', 'USAGE', KEYS[1] .. id, 'SAMPLES', '0')
+      if b then
+        sampled = sampled + 1
+        bytes = bytes + b + (redis.call('MEMORY', 'USAGE', KEYS[1] .. id .. ':logs', 'SAMPLES', '0') or 0)
+        if #opts < 3 then
+          local o = redis.call('HGET', KEYS[1] .. id, 'opts') or ''
+          opts[#opts + 1] = #o <= 4096 and o or ''
+        end
+      end
+    end
+  end
+  out[#out + 1] = n
+  out[#out + 1] = sampled
+  out[#out + 1] = bytes
+  for j = 1, 3 do out[#out + 1] = opts[j] or '' end
+  out[#out + 1] = recent
+end
+return out
 `

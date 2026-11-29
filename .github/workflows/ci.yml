@@ -55,8 +55,8 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
-      # The permission suite again with accounts, tokens and alerts in PostgreSQL (DATABASE_URL).
-      - run: node --test test/permissions.test.ts
+      # The permission and Recommendations suites again with Bullship's data in PostgreSQL (DATABASE_URL).
+      - run: node --test test/permissions.test.ts test/recommendations.test.ts
         working-directory: apps/server
         env:
           BULLSHIP_TEST_STORE: postgres

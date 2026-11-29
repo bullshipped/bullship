@@ -107,7 +107,7 @@ An agent gets the role of its token, never an admin's:
 
 | Token | MCP tools |
 | --- | --- |
-| Viewer | `list_connections`, `list_queues`, `get_queue`, `list_jobs` (by state, job name, error or text in the job data), `get_job`, `get_job_logs`, `list_errors` (failed jobs grouped by error), `get_run_times`, `list_workers`, `list_alerts` |
+| Viewer | `list_connections`, `list_queues`, `get_queue`, `list_jobs` (by state, job name, error or text in the job data), `get_job`, `get_job_logs`, `list_errors` (failed jobs grouped by error), `get_run_times`, `list_workers`, `list_alerts`, `list_recommendations` |
 | Operator | The viewer's, plus `retry_job`, `retry_failed_jobs`, `promote_job`, `change_job`, `pause_queue`, `resume_queue` |
 | Operator with **Can delete** | The operator's, plus `remove_jobs`: failed jobs with one exact name or error, removed only when a second call confirms the count the first one gave |
 
@@ -172,7 +172,7 @@ Everything else is in the [docs](https://bullship.app/docs/):
   [Upgrading](https://bullship.app/docs/upgrading/)
 - **Operate it:** [Behind a reverse proxy](https://bullship.app/docs/reverse-proxy/),
   [Data and backups](https://bullship.app/docs/data-and-backups/), [What it needs from Redis](https://bullship.app/docs/redis/),
-  [Metrics history](https://bullship.app/docs/metrics-history/)
+  [Metrics history](https://bullship.app/docs/metrics-history/), [Recommendations](https://bullship.app/docs/recommendations/)
 - **Get told:** [Alerts](https://bullship.app/docs/alerts/), [Webhooks](https://bullship.app/docs/webhooks/),
   [Prometheus](https://bullship.app/docs/prometheus/)
 - **Keep it safe:** [Security](https://bullship.app/docs/security/), [Sign-in and roles](https://bullship.app/docs/auth-and-roles/),

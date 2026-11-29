@@ -537,6 +537,7 @@ export * from './verdict.ts'
 export * from './grouping.ts'
 export * from './alerts.ts'
 export * from './history.ts'
+export * from './recommendations.ts'
 import type { GroupingSettings, QueueGroup } from './grouping.ts'
 
 /** One job in a flow, in depth-first order. */

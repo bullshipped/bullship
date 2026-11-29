@@ -8,6 +8,7 @@ import { secureHeaders } from 'hono/secure-headers'
 import { AlertService } from './alerts.ts'
 import { allowedHosts, createApi } from './app.ts'
 import { HistoryService } from './history.ts'
+import { Recommendations } from './recommendations.ts'
 import { AuditLog } from './audit.ts'
 import { ConnectionMonitor } from './connection-health.ts'
 import { createAuth } from './auth.ts'
@@ -105,6 +106,11 @@ const traces = config.tracesToken
 traces?.start()
 const monitor = new ConnectionMonitor(pool, service)
 monitor.start(() => store.list().map((c) => c.id))
+const recommendations = config.recommendations
+  ? await startup(`opening ${where('recommendations.db')}`, () =>
+      Recommendations.open(service, monitor, { dataDir: config.dataDir, db, history })
+    )
+  : undefined
 // With Postgres, other instances change saved connections and redaction too: pick their changes up
 // within SYNC_MS, the same 2 s that searches and sorts are shared for, so no instance shows a field
 // longer than that after another was told to hide it.
@@ -185,6 +191,7 @@ app.route(
     metricsToken: config.metricsToken,
     history,
     traces,
+    recommendations,
   })
 )
 // Spans from apps' OpenTelemetry exporters, outside /api: exporters add /v1/traces to the base URL.

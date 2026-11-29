@@ -50,6 +50,8 @@ const SORT_KEY: Record<HistorySort, (r: HistoryQueueRow) => number | null> = {
   oldest: (r) => r.oldestMaxMs || null,
 }
 
+const COLUMNS = 'at, completed, failed, waiting, oldest, amin, amax, wait, run, exact'
+
 const GROWTH = 1.15
 const LOG_GROWTH = Math.log(GROWTH)
 const bucketOf = (ms: number) => (ms < 1 ? 0 : 1 + Math.floor(Math.log(ms) / LOG_GROWTH))
@@ -100,6 +102,27 @@ export function percentiles(h: Hist): Percentiles | null {
   return { p50: at(0.5), p95: at(0.95), p99: at(0.99), max: Math.round(h.max), n: Math.round(total) }
 }
 
+/** One queue's minute, as Recommendations reads it. */
+export interface HistoryMinute {
+  at: number
+  completed: number
+  failed: number
+  /** The most jobs waiting at any reading. */
+  waiting: number | null
+  /** The fewest and most jobs in progress at any reading; null in rows from older versions. */
+  activeMin: number | null
+  activeMax: number | null
+  wait: Percentiles | null
+  run: Percentiles | null
+}
+
+export interface HistoryTotals {
+  completed: number
+  failed: number
+  wait: Percentiles | null
+  run: Percentiles | null
+}
+
 /** One minute (or hour) of one queue. */
 interface Point {
   at: number
@@ -107,6 +130,9 @@ interface Point {
   failed: number
   waiting: number | null
   oldest: number | null
+  /** The fewest and most jobs in progress at any reading. */
+  activeMin: number | null
+  activeMax: number | null
   wait: Hist
   run: Hist
   exact: boolean
@@ -117,6 +143,8 @@ const newPoint = (at: number): Point => ({
   failed: 0,
   waiting: null,
   oldest: null,
+  activeMin: null,
+  activeMax: null,
   wait: newHist(),
   run: newHist(),
   exact: true,
@@ -136,7 +164,7 @@ interface QueueState {
   fullAt: number
   /** No events between the last two full readings, so the next tick only asks whether it changed. */
   quiet: boolean
-  /** The last full reading's figures (the 14 before the sampled jobs), carried forward while quiet. */
+  /** The last full reading's figures (the 15 before the sampled jobs), carried forward while quiet. */
   head: number[]
 }
 
@@ -147,6 +175,8 @@ type Row = {
   failed: number
   waiting: number | null
   oldest: number | null
+  amin: number | null
+  amax: number | null
   wait: string | null
   run: string | null
   exact: number
@@ -194,6 +224,10 @@ export class HistoryService {
       CREATE TABLE IF NOT EXISTS coverage (id INTEGER PRIMARY KEY AUTOINCREMENT, conn TEXT NOT NULL, start INTEGER NOT NULL, "end" INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS rolled (conn TEXT PRIMARY KEY, upto INTEGER NOT NULL);
     `)
+    // Jobs in progress per minute for Recommendations; rows from older versions have none.
+    const cols = await db.columns('points')
+    if (!cols.includes('amin')) await db.exec('ALTER TABLE points ADD COLUMN amin INTEGER')
+    if (!cols.includes('amax')) await db.exec('ALTER TABLE points ADD COLUMN amax INTEGER')
     return new HistoryService(db, service, opts.keepDays ?? 30, opts.intervalMs ?? READ_INTERVAL_MS, opts.lease)
   }
 
@@ -286,7 +320,9 @@ export class HistoryService {
         const prev = states.get(name)
         // After a gap (Redis down, Bullship paused) start over instead of smearing it into one minute.
         const from = prev && contiguous(prev) ? prev.to : to - this.intervalMs
-        return { name, from, edge: edge > from ? edge : 0 }
+        // The last full reading's newest event and jobs in progress (index 14 of its figures).
+        const last = prev?.eventId && prev.head.length ? { eventId: prev.eventId, active: prev.head[14] } : undefined
+        return { name, from, edge: edge > from ? edge : 0, last }
       })
       const rows = await this.service.historyReadings(conn, batch, to, SAMPLE)
       await this.db.tx(async (db) => {
@@ -357,7 +393,8 @@ export class HistoryService {
     }
     const waiting = row[k]
     const oldestReady = row[k + 1]
-    k += 2
+    const active = row[k + 2]
+    k += 3
     heads.forEach((h, st) => {
       const fresh = !!prev && prev.to === from
       const was = fresh ? s.counters[st] : -1
@@ -386,13 +423,15 @@ export class HistoryService {
       }
     })
     current.waiting = Math.max(current.waiting ?? 0, waiting)
+    current.activeMin = Math.min(current.activeMin ?? active, active)
+    current.activeMax = Math.max(current.activeMax ?? 0, active)
     current.oldest = Math.max(current.oldest ?? 0, oldestReady ? Math.max(0, to - oldestReady) : 0)
     s.to = to
     if (full) {
       s.quiet = reading.eventId !== '' && reading.eventId === s.eventId
       s.eventId = reading.eventId
       s.fullAt = to
-      s.head = row.slice(0, 14)
+      s.head = row.slice(0, 15)
     }
     states.set(queue, s)
     await this.flush(db, conn, queue, s, minuteOf(to))
@@ -409,9 +448,9 @@ export class HistoryService {
 
   /** Adds a point to the row already stored for its minute or hour, if any (after a restart, say). */
   private async write(db: Db, conn: string, queue: string, res: number, p: Point) {
-    if (!p.completed && !p.failed && !p.waiting && !p.wait.b.size && !p.run.b.size) return
+    if (!p.completed && !p.failed && !p.waiting && !p.activeMax && !p.wait.b.size && !p.run.b.size) return
     const old = await db.get<Row>(
-      'SELECT at, completed, failed, waiting, oldest, wait, run, exact FROM points WHERE conn = ? AND queue = ? AND res = ? AND at = ?',
+      `SELECT ${COLUMNS} FROM points WHERE conn = ? AND queue = ? AND res = ? AND at = ?`,
       conn,
       queue,
       res,
@@ -419,10 +458,11 @@ export class HistoryService {
     )
     if (old) fold(p, old)
     await db.run(
-      `INSERT INTO points (conn, queue, res, at, completed, failed, waiting, oldest, wait, run, exact)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO points (conn, queue, res, at, completed, failed, waiting, oldest, amin, amax, wait, run, exact)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (conn, queue, res, at) DO UPDATE SET completed = excluded.completed, failed = excluded.failed,
-         waiting = excluded.waiting, oldest = excluded.oldest, wait = excluded.wait, run = excluded.run, exact = excluded.exact`,
+         waiting = excluded.waiting, oldest = excluded.oldest, amin = excluded.amin, amax = excluded.amax,
+         wait = excluded.wait, run = excluded.run, exact = excluded.exact`,
       conn,
       queue,
       res,
@@ -431,6 +471,8 @@ export class HistoryService {
       p.failed,
       p.waiting,
       p.oldest,
+      p.activeMin,
+      p.activeMax,
       encode(p.wait),
       encode(p.run),
       p.exact ? 1 : 0
@@ -469,7 +511,7 @@ export class HistoryService {
     const from = row ? Number(row.upto) : hour - KEEP_MINUTES_MS
     if (from >= hour) return
     const rows = await this.db.all<Row>(
-      'SELECT queue, at, completed, failed, waiting, oldest, wait, run, exact FROM points WHERE conn = ? AND res = ? AND at >= ? AND at < ?',
+      `SELECT queue, ${COLUMNS} FROM points WHERE conn = ? AND res = ? AND at >= ? AND at < ?`,
       conn,
       MINUTE,
       from,
@@ -525,7 +567,7 @@ export class HistoryService {
     const args = queue === undefined ? [] : [queue]
     const read = (res: number, a: number, b: number) =>
       this.db.iterate<Row>(
-        `SELECT queue, at, completed, failed, waiting, oldest, wait, run, exact FROM points WHERE conn = ? AND res = ? AND at >= ? AND at < ? ${q}`,
+        `SELECT queue, ${COLUMNS} FROM points WHERE conn = ? AND res = ? AND at >= ? AND at < ? ${q}`,
         conn,
         res,
         a,
@@ -721,6 +763,69 @@ export class HistoryService {
     }
   }
 
+  /**
+   * For Recommendations: each queue's minute rows from `from` to `to` (minute rows are kept two
+   * days), oldest first, or only those of `queues`. Minutes with nothing to record have no row.
+   */
+  async minutes(
+    conn: string,
+    from: number,
+    to: number,
+    queues?: Iterable<string>
+  ): Promise<Map<string, HistoryMinute[]>> {
+    const out = new Map<string, HistoryMinute[]>()
+    const take = (r: Row, queue: string) => {
+      let list = out.get(queue)
+      if (!list) out.set(queue, (list = []))
+      const wait = newHist()
+      const run = newHist()
+      decodeInto(wait, r.wait)
+      decodeInto(run, r.run)
+      list.push({
+        at: Number(r.at),
+        completed: r.completed,
+        failed: r.failed,
+        waiting: r.waiting,
+        activeMin: r.amin ?? null,
+        activeMax: r.amax ?? null,
+        wait: percentiles(wait),
+        run: percentiles(run),
+      })
+    }
+    if (queues) for (const q of queues) for await (const r of this.rows(conn, q, from, to, true)) take(r, q)
+    else for await (const r of this.rows(conn, undefined, from, to, true)) take(r, r.queue!)
+    for (const list of out.values()) list.sort((a, b) => a.at - b.at)
+    return out
+  }
+
+  /** For Recommendations: each queue's finished jobs and wait and run percentiles from `from` to `to`. */
+  async totals(conn: string, from: number, to: number): Promise<Map<string, HistoryTotals>> {
+    const byQueue = new Map<string, Point>()
+    for await (const r of this.rows(conn, undefined, from, to, to - from <= 2 * HOUR)) {
+      let p = byQueue.get(r.queue!)
+      if (!p) byQueue.set(r.queue!, (p = newPoint(from)))
+      fold(p, r)
+    }
+    const out = new Map<string, HistoryTotals>()
+    for (const [queue, p] of byQueue)
+      out.set(queue, {
+        completed: Math.round(p.completed),
+        failed: Math.round(p.failed),
+        wait: percentiles(p.wait),
+        run: percentiles(p.run),
+      })
+    return out
+  }
+
+  /** Minutes from `from` to `to` Bullship was reading during, and when it first read this connection. */
+  async covered(conn: string, from: number, to: number): Promise<{ minutes: number; since?: number }> {
+    let ms = 0
+    for (const [a, b] of await this.coverage(conn, from, to)) ms += Math.min(b, to) - Math.max(a, from)
+    const first = await this.db.get<{ at: number | null }>('SELECT min(start) AS at FROM coverage WHERE conn = ?', conn)
+    const at = first?.at ?? null
+    return { minutes: Math.floor(ms / MINUTE), ...(at !== null && { since: Number(at) }) }
+  }
+
   /** Which steps Bullship was reading during, at least partly. */
   private async coveredSteps(
     conn: string,
@@ -755,6 +860,8 @@ function fold(p: Point, r: Row) {
   p.failed += r.failed
   if (r.waiting !== null) p.waiting = Math.max(p.waiting ?? 0, r.waiting)
   if (r.oldest !== null) p.oldest = Math.max(p.oldest ?? 0, r.oldest)
+  if (r.amin !== null && r.amin !== undefined) p.activeMin = Math.min(p.activeMin ?? r.amin, r.amin)
+  if (r.amax !== null && r.amax !== undefined) p.activeMax = Math.max(p.activeMax ?? 0, r.amax)
   decodeInto(p.wait, r.wait)
   decodeInto(p.run, r.run)
   if (!r.exact) p.exact = false

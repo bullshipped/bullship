@@ -16,14 +16,14 @@ version changed, and starts with what to do when upgrading, such as files to add
 Pull the new image and start a new container on the same volume:
 
 ```sh
-docker pull ghcr.io/bullshipped/bullship:0.2
+docker pull ghcr.io/bullshipped/bullship:0.3
 docker rm -f bullship
 docker run -d --name bullship -p 3200:3200 -v bullship-data:/data \
-  -e REDIS_URL=redis://your-redis:6379 ghcr.io/bullshipped/bullship:0.2
+  -e REDIS_URL=redis://your-redis:6379 ghcr.io/bullshipped/bullship:0.3
 ```
 
-`:0.2` follows patch releases. Change the tag to move to a new minor version: `:0.1` stays on
-0.1.2.
+`:0.3` follows patch releases. Change the tag to move to a new minor version: `:0.2` stays on
+0.2.1, and `:0.1` on 0.1.2.
 
 </TabItem>
 <TabItem label="Compose">

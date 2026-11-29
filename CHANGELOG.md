@@ -5,6 +5,10 @@ Bullship's releases, newest first. Upgrading is described in the docs under
 
 ## 0.3.0 (2026-11-29)
 
+### Upgrading
+- The Docker image tag `:0.2` stays on 0.2.1. Change it to `:0.3`, in `docker run` or in
+  `compose.yaml`, to get this release and its patches.
+
 ### Storage
 - With `DATABASE_URL` set, Bullship keeps accounts, sessions, API tokens, alert rules and
   destinations, metrics history, the activity log, saved connections and redaction settings in

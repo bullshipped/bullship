@@ -96,7 +96,8 @@ a minute of refreshes 2.5 s apart; "cold" is three refreshes, each after 6 s wit
 nothing that warms up while a page polls helps it. Redis CPU is the time Redis's main thread spent
 during a cold refresh, socket reads and writes included; its mean, so work done only every few
 refreshes counts. Rediscovering queues, a SCAN of every key, runs beside
-a request once Bullship's 10-second list of names expires, so no refresh waits for it.
+a request once Bullship's list of names is 10 seconds old (more on a Redis with millions of keys;
+see below), so no refresh waits for it.
 
 The Redis command rows count what a Redis billed per command, such as Upstash pay-as-you-go,
 bills: every command and every one a Lua script runs, but not `PING` or `INFO`. Before Bullship
@@ -178,7 +179,7 @@ with 2,000 jobs each plus the live `pnpm workload`, about 963,000 keys and 2.2 G
 | Scrape time (Prometheus `scrape_duration_seconds`) | 15 ms |
 | Redis time per scrape | 19 ms over 5,449 O(1) commands |
 | 50 concurrent scrapes | same as one: 5,450 commands, 20 ms of Redis time |
-| Once a minute, rediscovering queues | +0.67 s of Redis time over 966 `SCAN`s, 0.9 s scrape |
+| Each rediscovery of queues | +0.67 s of Redis time over 966 `SCAN`s (then once a minute, making that scrape 0.9 s; now every few minutes at this size, and no scrape waits) |
 | Slowest Redis command while scraping | under 5 ms (empty slowlog at 5 ms) |
 | Another client's worst `PING`, 2 minutes of scraping | 30 ms, against 16 ms with the workload alone; median and p99 unchanged |
 | Bullship heap / RSS after 50 concurrent scrapes (MB) | 27 / 155 |

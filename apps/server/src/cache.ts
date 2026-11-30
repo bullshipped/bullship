@@ -81,23 +81,18 @@ export class BoundedCache<K, V> {
  * poll finds a fresh value instead of waiting for the computation. That is at most one
  * computation per poll, as without it, and none when the cached value will still be fresh then;
  * a value is never served more than ttlMs after it settled.
- *
- * With staleMs, a value past ttlMs but younger than staleMs is served at once while one
- * computation replaces it, so the caller doesn't wait for it; older values are computed on demand.
  */
 export class SharedResults<V> {
   private readonly cache: BoundedCache<string, Entry<V>>
   private readonly polls?: BoundedCache<string, Poll<V>>
   private readonly ttlMs: number
   private readonly refreshAhead?: number
-  private readonly staleMs: number
 
-  constructor(options: { max: number; ttlMs: number; refreshAhead?: number; staleMs?: number }) {
+  constructor(options: { max: number; ttlMs: number; refreshAhead?: number }) {
     this.ttlMs = options.ttlMs
     this.refreshAhead = options.refreshAhead
-    this.staleMs = options.staleMs ?? 0
     // Idle TTL is generous; freshness is enforced by settledAt below.
-    this.cache = new BoundedCache({ max: options.max, ttlMs: Math.max(options.ttlMs * 4, 60_000, this.staleMs) })
+    this.cache = new BoundedCache({ max: options.max, ttlMs: Math.max(options.ttlMs * 4, 60_000) })
     if (options.refreshAhead !== undefined)
       this.polls = new BoundedCache({
         max: options.max,
@@ -116,10 +111,6 @@ export class SharedResults<V> {
     const age = existing?.settledAt === undefined ? 0 : now - existing.settledAt
     let result: Promise<V>
     if (existing && age < this.ttlMs) result = existing.promise
-    else if (existing && age < this.staleMs) {
-      if (!existing.next) this.renew(key, existing, compute)
-      result = existing.promise
-    }
     // A background refresh is already reading: wait for it instead of starting a second read.
     else if (existing?.next) result = existing.next
     else result = this.start(key, compute)
@@ -175,20 +166,20 @@ export class SharedResults<V> {
     }
     // Still reading, or still fresh when the next poll is due: nothing to do.
     if (entry.next || entry.settledAt === undefined || poll.at + poll.gap - entry.settledAt < this.ttlMs) return
-    this.renew(key, entry, poll.compute, poll)
+    this.renew(key, entry, poll)
   }
 
   /** Computes a value to replace `entry` with, which callers keep getting until it lands. */
-  private renew(key: string, entry: Entry<V>, compute: () => Promise<V>, poll?: Poll<V>) {
+  private renew(key: string, entry: Entry<V>, poll: Poll<V>) {
     const startedAt = Date.now()
-    const next = compute()
+    const next = poll.compute()
     entry.next = next
     next.then(
       () => {
         // Replaced or invalidated meanwhile (a write, say): that newer state wins.
         if (this.cache.get(key) !== entry) return
         const settledAt = Date.now()
-        if (poll) poll.durationMs = settledAt - startedAt
+        poll.durationMs = settledAt - startedAt
         this.cache.set(key, { promise: next, settledAt })
       },
       () => {

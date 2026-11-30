@@ -1189,3 +1189,18 @@ test('the queue list shows a new job on a quiet queue at the first refresh after
     await q.close()
   }
 })
+
+describe('queue discovery', () => {
+  test('a queue made after discovery is listed once it is opened, without another SCAN; a missing one is not', async () => {
+    const fresh = new QueueService(pool)
+    await redis.hset(`${prefix}:disc-old:meta`, 'opts.maxLenEvents', '10000')
+    assert.ok((await fresh.listNames('t')).names.includes('disc-old'))
+    await redis.hset(`${prefix}:disc-new:meta`, 'opts.maxLenEvents', '10000')
+    assert.ok(!(await fresh.listNames('t')).names.includes('disc-new'), 'names are not rediscovered on every call')
+    await fresh.queueDetail('t', 'disc-new')
+    await assert.rejects(fresh.queueDetail('t', 'disc-missing'), /Queue not found/)
+    const { names } = await fresh.listNames('t')
+    assert.ok(names.includes('disc-new') && names.includes('disc-old') && !names.includes('disc-missing'))
+    assert.deepEqual(names, [...names].sort())
+  })
+})

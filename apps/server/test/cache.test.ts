@@ -85,35 +85,3 @@ test('a poll during a background refresh waits for it; a refresh that ends after
   const value = await results.run('k', compute)
   assert.equal(value.call, 4)
 })
-
-test(
-  'with staleMs, a stale value is served at once while one read replaces it; past staleMs reads wait',
-  { timeout: 5_000 },
-  async () => {
-    const results = new SharedResults<{ call: number; at: number }>({ max: 8, ttlMs: 10_000, staleMs: 600_000 })
-    let release: (() => void) | undefined
-    let calls = 0
-    let slow = false
-    const compute = async () => {
-      const call = ++calls
-      if (slow) await new Promise<void>((resolve) => (release = resolve))
-      return { call, at: Date.now() }
-    }
-    await results.run('k', compute)
-    slow = true
-    await at(15_000)
-    // Both callers get the stale value without waiting on the read it started, and share that one read.
-    const [first, second] = await Promise.all([results.run('k', compute), results.run('k', compute)])
-    assert.deepEqual([first.call, second.call, calls], [1, 1, 2])
-    release!()
-    await settle()
-    assert.equal((await results.run('k', compute)).call, 2)
-
-    slow = false
-    await at(135_000) // unused for two minutes, still within staleMs: served at once
-    assert.equal((await results.run('k', compute)).call, 2)
-    await settle()
-    await at(135_000 + 700_000) // past staleMs: this caller waits for a fresh read
-    assert.equal((await results.run('k', compute)).call, 4)
-  }
-)

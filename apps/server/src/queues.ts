@@ -337,6 +337,17 @@ function throwIfLost(results: Array<[Error | null, unknown]>) {
   if (error) throw error
 }
 
+/** Queue names as discover() found them: when the SCAN ended and how long it took. */
+interface Discovery {
+  names: string[]
+  truncated: boolean
+  at: number
+  tookMs: number
+}
+
+/** Names are rediscovered once older than this many times their SCAN took, so SCANs take about 0.5 % of the time. */
+const DISCOVERY_SHARE = 200
+
 /**
  * A job's state, in one script (JOB_STATE) that finds the id with LPOS and ZSCORE. BullMQ's
  * getState on a Redis it takes for 5.0 (see QueueService.mutate) copies the whole wait list into Lua.
@@ -356,14 +367,10 @@ export async function jobState(redis: Redis, base: string, id: string): Promise<
  */
 export class QueueService {
   private readonly pool: RedisPool
+  /** Per connection, the queue names discover() last found, and the SCAN that is finding them again. */
+  private readonly discovered = new BoundedCache<string, Discovery>({ max: 64, ttlMs: 24 * 3_600_000 })
+  private readonly scanning = new Map<string, Promise<Discovery>>()
   // Shared, short-lived results: concurrent dashboards polling the same page cost one round trip.
-  // Queue names, rediscovered every 10 s. A request past that gets the names it has at once while
-  // one SCAN runs, which reads every key in Redis; after 10 minutes unused it waits for the SCAN.
-  private readonly queueNames = new SharedResults<{ names: string[]; truncated: boolean }>({
-    max: 64,
-    ttlMs: 10_000,
-    staleMs: 600_000,
-  })
   // The queue list, refreshed ahead while a page polls it at least every 4 s (the home page polls
   // every 3), so polls don't wait for a read that grows with the number of queues.
   private readonly counts = new SharedResults<QueueSummary[]>({ max: 64, ttlMs: 2_000, refreshAhead: 4_000 })
@@ -382,13 +389,6 @@ export class QueueService {
       { eventId: string; at: number; fullAt: number; quiet: boolean; queue: ScrapedConnection['queues'][number] }
     >
   >({ max: 64, ttlMs: 30 * 60_000 })
-  // Scrapes, history and alerts run around the clock, so they rediscover queues once a minute: on a
-  // Redis with a million keys, each discovery SCANs for about half a second of Redis time, in a
-  // thousand SCAN calls, which a Redis billed per command charges one by one.
-  private readonly backgroundNames = new SharedResults<{ names: string[]; truncated: boolean }>({
-    max: 64,
-    ttlMs: 60_000,
-  })
   // Failed jobs read for error grouping, by connection, job key and finish time: a failed job
   // doesn't change until it is retried and fails again, at a new finish time.
   private readonly failures = new BoundedCache<string, Failure>({ max: LIMITS.errorCache, ttlMs: 30 * 60_000 })
@@ -555,7 +555,7 @@ export class QueueService {
   }
 
   cacheSizes(): Record<string, number> {
-    return { queueNames: this.queueNames.size, counts: this.counts.size, clientLists: this.clients.size }
+    return { queueNames: this.discovered.size, counts: this.counts.size, clientLists: this.clients.size }
   }
 
   private prefix(connectionId: string): string {
@@ -577,11 +577,11 @@ export class QueueService {
   }
 
   /**
-   * Every queue name on the connection, cached like the queue list. background: for work that runs
-   * whether anyone looks or not (history, alerts), which rediscovers queues once a minute.
+   * Every queue name on the connection, as discover() last found them. background: for work that
+   * runs whether anyone looks or not (history, alerts), which rediscovers queues at most once a minute.
    */
   async listNames(connectionId: string, background = false): Promise<{ names: string[]; truncated: boolean }> {
-    const { names, truncated } = await this.discover(connectionId, background ? this.backgroundNames : this.queueNames)
+    const { names, truncated } = await this.discover(connectionId, background ? 60_000 : 10_000)
     return { names, truncated }
   }
 
@@ -599,11 +599,39 @@ export class QueueService {
     this.prefix(connectionId)
   }
 
-  /** SCANs for "<prefix>:*:meta" keys, stopping at LIMITS.maxQueues. */
-  private discover(connectionId: string, cache = this.queueNames) {
+  /**
+   * The connection's queue names. Finding them SCANs every key in Redis for "<prefix>:*:meta", so
+   * its cost grows with the keyspace, not the number of queues: at 3 million keys, 3,000 SCANs, 1.8 s
+   * of Redis time and 2.3 s end to end. The names are therefore found again only once they are older
+   * than DISCOVERY_SHARE times the last SCAN took, and never under `minAgeMs` (10 s while a page
+   * looks, a minute for background work): a Redis with a few thousand keys rediscovers as often as
+   * that, while at 3 million keys a new queue takes about 8 minutes to be listed and SCANs use
+   * under 0.5 % of Redis's time. Older names are served at once while one SCAN replaces them, unless
+   * nobody asked for twice that long: then the caller waits for the SCAN, as the first one does. A
+   * queue opened directly is listed at once (noteQueue). With `maxAgeMs` (alerts), names are never
+   * older than that, however long the SCAN takes, and the caller waits for the SCAN that renews them.
+   */
+  private async discover(connectionId: string, minAgeMs = 10_000, maxAgeMs?: number): Promise<Discovery> {
+    this.prefix(connectionId)
+    const found = this.discovered.get(connectionId)
+    if (!found) return this.rediscover(connectionId)
+    const age = Date.now() - found.at
+    const every = Math.min(maxAgeMs ?? Infinity, Math.max(minAgeMs, DISCOVERY_SHARE * found.tookMs))
+    if (age < every) return found
+    const scan = this.rediscover(connectionId)
+    if (maxAgeMs !== undefined || age >= 2 * every) return scan
+    void scan.catch(() => {})
+    return found
+  }
+
+  /** One SCAN for the queue names at a time per connection, stopping at LIMITS.maxQueues. */
+  private rediscover(connectionId: string): Promise<Discovery> {
+    const running = this.scanning.get(connectionId)
+    if (running) return running
     const prefix = this.prefix(connectionId)
-    return cache.run(connectionId, async () => {
+    const scan = (async (): Promise<Discovery> => {
       const redis = await this.pool.get(connectionId)
+      const started = Date.now()
       const names = new Set<string>()
       const match = `${prefix.replace(/[\\*?[\]]/g, '\\$&')}:*:meta`
       let cursor = '0'
@@ -620,8 +648,32 @@ export class QueueService {
           break
         }
       } while (cursor !== '0')
-      return { names: [...names].sort().slice(0, LIMITS.maxQueues), truncated }
-    })
+      const at = Date.now()
+      return { names: [...names].sort().slice(0, LIMITS.maxQueues), truncated, at, tookMs: at - started }
+    })()
+    this.scanning.set(connectionId, scan)
+    void scan.then(
+      (found) => {
+        // forgetQueues dropped this SCAN meanwhile (a queue was deleted, say): a newer one owns the names.
+        if (this.scanning.get(connectionId) !== scan) return
+        this.scanning.delete(connectionId)
+        this.discovered.set(connectionId, found)
+      },
+      () => {
+        if (this.scanning.get(connectionId) === scan) this.scanning.delete(connectionId)
+      }
+    )
+    return scan
+  }
+
+  /**
+   * Lists a queue whose meta key was just seen to exist (the queue page checks it) when discovery
+   * hasn't found it yet, so a queue opened by its link shows up without waiting for the next SCAN.
+   */
+  private noteQueue(connectionId: string, queue: string) {
+    const found = this.discovered.get(connectionId)
+    if (!found || found.truncated || queue.includes(':') || found.names.includes(queue)) return
+    found.names = [...found.names, queue].sort()
   }
 
   private async summaries(
@@ -777,12 +829,12 @@ export class QueueService {
   }
 
   /**
-   * Every queue's overview, shared for 2 s. Each computation finds the queue names itself (from
-   * `names`, a discovery cache), so a background refresh picks up queues added meanwhile.
+   * Every queue's overview, shared for 2 s. Each computation finds the queue names itself (see
+   * discover for minAgeMs), so a background refresh picks up queues added meanwhile.
    */
-  private allQueues(connectionId: string, names = this.queueNames): Promise<QueueSummary[]> {
+  private allQueues(connectionId: string, minAgeMs = 10_000): Promise<QueueSummary[]> {
     return this.counts.run(connectionId, async () =>
-      this.liveOverview(connectionId, (await this.discover(connectionId, names)).names)
+      this.liveOverview(connectionId, (await this.discover(connectionId, minAgeMs)).names)
     )
   }
 
@@ -979,7 +1031,7 @@ export class QueueService {
   scrape(connectionId: string): Promise<ScrapedConnection> {
     return this.scrapes.run(connectionId, async () => {
       const now = Date.now()
-      const { names, truncated } = await this.discover(connectionId, this.backgroundNames)
+      const { names, truncated } = await this.discover(connectionId, 60_000)
       let last = this.lastScrape.get(connectionId)
       if (!last) this.lastScrape.set(connectionId, (last = new Map()))
       const ask = names.flatMap((name) => {
@@ -1022,9 +1074,7 @@ export class QueueService {
     everyQueue: boolean
   ): Promise<ScrapedConnection['queues']> {
     if (!names.length) return []
-    const all = everyQueue
-      ? await this.allQueues(connectionId, this.backgroundNames)
-      : await this.overview(connectionId, names)
+    const all = everyQueue ? await this.allQueues(connectionId, 60_000) : await this.overview(connectionId, names)
     const redis = scripts(await this.pool.get(connectionId))
     const prefix = this.prefix(connectionId)
     const pipeline = redis.pipeline() as ReturnType<Redis['pipeline']> & { bsOldest(prefix: string): void }
@@ -1473,6 +1523,7 @@ export class QueueService {
       scripts(redis).bsBacklog(base, LIMITS.backlogSample, Date.now() - LIMITS.backlogWindowMs),
     ])
     if (!exists) throw new NotFoundError(`Queue not found: ${queue}`)
+    this.noteQueue(connectionId, queue)
     const now = Date.now()
     const [oldest, sampled, recent, firstRecent, newest, lastFinished, nextRun] = backlogRow.map(Number)
     const windowMin = LIMITS.backlogWindowMs / 60_000
@@ -2289,7 +2340,11 @@ export class QueueService {
     return { now: Date.now(), schedulers, total, scanned: LIMITS.schedulerRunScan }
   }
 
-  /** The queues an alert rule's scope covers now; [""] for the connection itself. */
+  /**
+   * The queues an alert rule's scope covers now; [""] for the connection itself. A rule over all
+   * queues or a pattern sees a new queue at its next check (every 30 s) where finding queues is
+   * cheap, and within a minute however many keys Redis holds.
+   */
   async alertTargets(connectionId: string, scope: AlertScope): Promise<string[]> {
     if (scope.kind === 'connection') return ['']
     // A queue without meta is not one (a typo, or obliterated): no target, so the rule says so.
@@ -2297,7 +2352,7 @@ export class QueueService {
       return (await (await this.pool.get(connectionId)).exists(`${this.queueKey(connectionId, scope.queue)}meta`))
         ? [scope.queue]
         : []
-    const { names } = await this.discover(connectionId, this.backgroundNames)
+    const { names } = await this.discover(connectionId, 10_000, 60_000)
     return scope.kind === 'all' ? names : names.filter((n) => queueMatches(scope.pattern, n))
   }
 
@@ -2837,8 +2892,8 @@ export class QueueService {
   }
 
   forgetQueues(connectionId: string) {
-    this.queueNames.invalidate(connectionId)
-    this.backgroundNames.invalidate(connectionId)
+    this.discovered.delete(connectionId)
+    this.scanning.delete(connectionId)
     this.scrapes.invalidate(connectionId)
     this.lastScrape.delete(connectionId)
     this.lastList.delete(connectionId)

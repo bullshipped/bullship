@@ -3,6 +3,19 @@
 Bullship's releases, newest first. Upgrading is described in the docs under
 [Upgrading](https://bullship.app/docs/upgrading/).
 
+## Unreleased
+
+### Queues
+- Finding queues costs far less Redis time on a Redis with many keys. It scans every key, so it
+  used to be most of what Bullship asked of Redis: with 3 million keys and one page open, 8.6 s of
+  Redis time and 18,000 `SCAN`s a minute, where it is now 0.18 s and 300. Bullship waits 200 times
+  as long as the last search took before searching again (and still at least 10 seconds while a
+  page is open, a minute otherwise), so on that Redis a new queue takes up to about 8 minutes to
+  appear in the list. A queue opened by its link shows up at once, and Prometheus scrapes and
+  history no longer wait for a search. An alert rule on all queues or a pattern still sees a new
+  queue within a minute on any Redis, and within its next check (30 s) on a Redis where searching
+  is quick; before, that took up to 90 s.
+
 ## 0.4.2 (2026-11-30)
 
 ### Upgrading

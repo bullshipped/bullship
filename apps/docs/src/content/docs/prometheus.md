@@ -57,7 +57,9 @@ bullship_connection_up{connection="default"} 1
 
 A scrape reads what the queue list reads, plus three O(1) reads per queue. Results are shared for 5
 seconds, so several scrapers, or Prometheus replicas, cost the same as one. Queue names are
-rediscovered once a minute, so a new queue appears within 60 seconds.
+rediscovered in the background at most once a minute, and less often on a Redis with millions of
+keys (see [Commands per minute](/docs/redis/#commands-per-minute)), so a new queue appears within
+a minute or, on such a Redis, a few minutes.
 
 Measured with Prometheus 3.16 scraping every 5 s, against Redis 8.0 holding 341 queues (about
 963,000 keys and 2.2 GB):
@@ -68,6 +70,6 @@ Measured with Prometheus 3.16 scraping every 5 s, against Redis 8.0 holding 341 
 | Scrape time (`scrape_duration_seconds`) | 15 ms |
 | Redis time per scrape | 19 ms over 5,449 O(1) commands |
 | 50 concurrent scrapes | the same as one |
-| Once a minute, rediscovering queues | +0.67 s of Redis time, 0.9 s scrape |
+| Each rediscovery of queues | +0.67 s of Redis time, which no scrape waits for |
 | Slowest Redis command while scraping | under 5 ms |
 | Bullship heap / RSS after 50 concurrent scrapes | 27 / 155 MB |

@@ -60,6 +60,15 @@ They only add to the bill on a Redis that charges per command, such as Upstash p
 There, 620 commands a minute comes to about 27 million a month. To send none, turn history off
 with `BULLSHIP_HISTORY_DAYS=0`; the History tab and the Metrics page go with it.
 
+Finding queues takes a `SCAN` of every key in Redis, about 1,000 keys per command, so its cost
+grows with the keyspace rather than with your queues. Bullship finds them again every 10 seconds
+while a page is open and every minute otherwise, but never sooner than 200 times as long as the
+last search took, which keeps it under 0.5 % of Redis's time. On a Redis with 3 million keys
+that is about every 8 minutes, so a new queue takes up to that long to appear in the list. A queue
+you open by its link, or by typing its address, shows up at once. An alert rule on all queues or a
+pattern sees a new queue within a minute however large Redis is, so while one is on, Bullship
+searches at least once a minute: about 1.3 s of Redis time a minute at 3 million keys.
+
 ## Redis Cluster
 
 Redis Cluster isn't supported yet. Bullship talks to the one node in the URL, so it would miss

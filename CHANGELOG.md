@@ -3,6 +3,20 @@
 Bullship's releases, newest first. Upgrading is described in the docs under
 [Upgrading](https://bullship.app/docs/upgrading/).
 
+## Unreleased
+
+### Jobs
+- A job's page shows the times of earlier attempts that BullMQ retried without a backoff. BullMQ
+  records those retries as the job going back to waiting, which Bullship took for a stall, so
+  every job without a `backoff` option showed only its latest attempt.
+- Earlier attempts are found by reading the queue's event stream backwards from the job's latest
+  attempt, at most 20,000 entries, and stopping once each attempt has its times. Before, the read
+  started where the job was added, so with a long stream (a large `streams.events.maxLen` on a
+  busy queue) it ran out before reaching the later attempts.
+- When the oldest attempts have no times, the page says why under the timeline instead of only in
+  a tooltip: BullMQ trimmed their events (with the time of the oldest event the stream keeps and
+  its `streams.events.maxLen`), or they are further back than Bullship reads for one job.
+
 ## 0.4.1 (2026-11-30)
 
 ### Sign-in

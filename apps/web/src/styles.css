@@ -462,6 +462,7 @@ a.btn.sm { height: 24px; padding: 0 8px; font-size: var(--text-sm); }
 .ji-life-labels em { font-style: normal; color: var(--faint); }
 .ji-life-gaps { margin-top: 6px; color: var(--faint); }
 .ji-life-gaps span { position: absolute; top: 0; transform: translateX(-50%); }
+.ji-life-note { margin-top: 14px; }
 .ji-track { position: relative; height: 14px; border-radius: 4px; background: var(--hover); }
 .ji-track > i { position: absolute; top: 0; bottom: 0; }
 .ji-wait { background: repeating-linear-gradient(90deg, color-mix(in oklab, var(--faint) 55%, transparent) 0 1px, transparent 1px 4px); border-radius: 4px 0 0 4px; }

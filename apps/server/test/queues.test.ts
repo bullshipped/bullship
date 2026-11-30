@@ -7,7 +7,7 @@ import { Redis } from 'ioredis'
 import { prometheusText } from '../src/prometheus.ts'
 import { LIMITS, QueueService, healthOf, summarizeFlow, upcomingRuns } from '../src/queues.ts'
 import { RedisPool } from '../src/redis-pool.ts'
-import { DEFAULT_GROUPING, detectSep, groupQueues, verdictOf, type FlowNode } from '@bullship/shared'
+import { DEFAULT_GROUPING, detectSep, groupQueues, verdictOf, type FlowNode, type JobDetail } from '@bullship/shared'
 
 const url = process.env.REDIS_URL || 'redis://localhost:6379'
 const prefix = `bstest${process.pid}`
@@ -451,37 +451,81 @@ describe('job attempts', () => {
     assert.deepEqual(detail.parent, { queue: 'users.onboard', id: '9921' })
   })
 
-  test('earlier attempts get their times from the event stream; stalled runs and other jobs are skipped', async () => {
+  test('earlier attempts get their times from the event stream, newest first; stalls and other jobs are skipped', async () => {
     const t0 = Date.now() - 60_000
     const events = `${prefix}:timed:events`
-    const ev = (ms: number, event: string, jobId: string) =>
-      redis.xadd(events, `${ms}-0`, 'event', event, 'jobId', jobId)
+    const ev = (ms: number, event: string, jobId: string, ...more: string[]) =>
+      redis.xadd(events, `${ms}-*`, 'event', event, 'jobId', jobId, ...more)
     await ev(t0, 'added', '5')
-    await ev(t0 + 1_000, 'active', '5') // stalled: back to waiting, not an attempt
-    await ev(t0 + 2_000, 'waiting', '5')
-    await ev(t0 + 3_000, 'active', '5') // attempt 1
-    await ev(t0 + 3_500, 'active', '6') // another job
-    await ev(t0 + 4_000, 'delayed', '5')
+    await ev(t0 + 1_000, 'active', '5', 'prev', 'waiting') // stalls: BullMQ writes waiting, then stalled
+    await ev(t0 + 2_000, 'waiting', '5', 'prev', 'active')
+    await ev(t0 + 2_000, 'stalled', '5')
+    await ev(t0 + 3_000, 'active', '5', 'prev', 'waiting') // attempt 1, retried without backoff
+    await ev(t0 + 3_500, 'active', '6', 'prev', 'waiting') // another job
+    await ev(t0 + 3_600, 'progress', '5', 'data', '50')
+    await ev(t0 + 4_000, 'waiting', '5', 'prev', 'active')
     await ev(t0 + 5_000, 'failed', '6')
-    await ev(t0 + 9_000, 'active', '5') // attempt 2
+    await ev(t0 + 9_000, 'active', '5', 'prev', 'waiting') // attempt 2, retried with backoff
     await ev(t0 + 9_250, 'delayed', '5')
-    await ev(t0 + 20_000, 'active', '5') // attempt 3, also on the job hash
+    await ev(t0 + 20_000, 'active', '5', 'prev', 'waiting') // attempt 3, also on the job hash
     await ev(t0 + 20_100, 'failed', '5')
+    await ev(t0 + 20_100, 'retries-exhausted', '5')
     await failedJob(
       'timed',
       '5',
       { atm: '3', timestamp: String(t0), processedOn: String(t0 + 20_000), finishedOn: String(t0 + 20_100) },
       t0 + 20_100
     )
-    const detail = await service.jobDetail('t', 'timed', '5')
-    assert.deepEqual(
-      detail.attempts.map((a) => [a.n, a.startedAt && a.startedAt - t0, a.finishedAt && a.finishedAt - t0]),
-      [
-        [1, 3_000, 4_000],
-        [2, 9_000, 9_250],
-        [3, 20_000, 20_100],
-      ]
+    const times = (d: JobDetail) =>
+      d.attempts.map((a) => [a.n, a.startedAt && a.startedAt - t0, a.finishedAt && a.finishedAt - t0])
+    let detail = await service.jobDetail('t', 'timed', '5')
+    assert.deepEqual(times(detail), [
+      [1, 3_000, 4_000],
+      [2, 9_000, 9_250],
+      [3, 20_000, 20_100],
+    ])
+    assert.equal(detail.eventStream, undefined)
+
+    // With fewer entries read than reach back to attempt 1, attempt 2 still gets its own times.
+    const cap = LIMITS.maxEventScan
+    LIMITS.maxEventScan = 6
+    try {
+      detail = await service.jobDetail('t', 'timed', '5')
+    } finally {
+      LIMITS.maxEventScan = cap
+    }
+    assert.deepEqual(times(detail), [
+      [1, undefined, undefined],
+      [2, 9_000, 9_250],
+      [3, 20_000, 20_100],
+    ])
+    assert.deepEqual(detail.eventStream, { since: t0, maxLen: 10_000, cutShort: true })
+  })
+
+  test("a real retry without backoff keeps the first attempt's times", async () => {
+    const name = 'retry-now'
+    const queue = new Queue(name, { connection: { url }, prefix })
+    const worker = new Worker(
+      name,
+      async (job) => {
+        if (job.attemptsMade === 0) throw new Error('first try fails')
+      },
+      { connection: { url }, prefix }
     )
+    try {
+      const job = await queue.add('once-more', {}, { attempts: 2 })
+      while ((await job.getState()) !== 'completed') await new Promise((r) => setTimeout(r, 20))
+      const detail = await service.jobDetail('t', name, job.id!)
+      const [first, second] = detail.attempts
+      assert.equal(first.outcome, 'failed')
+      assert.ok(
+        first.startedAt && first.finishedAt && first.finishedAt <= second.startedAt!,
+        JSON.stringify(detail.attempts)
+      )
+    } finally {
+      await worker.close()
+      await queue.close()
+    }
   })
 })
 

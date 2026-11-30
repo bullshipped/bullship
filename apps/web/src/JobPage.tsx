@@ -301,7 +301,7 @@ function Gap({ label }: { label: ReactNode }) {
 /**
  * A 14px track from when the job was added to when it finished (or now). Waiting is dotted, each
  * attempt a solid segment coloured by its result, and the time between attempts (backoff) hatched.
- * Attempts whose times the event stream no longer has are left out.
+ * Attempts whose times the event stream no longer has are left out, with a line saying why.
  */
 function Lifecycle({ job, now }: { job: JobDetail; now: number }) {
   const timed = job.attempts.filter((a): a is JobAttempt & { startedAt: number } => !!a.startedAt)
@@ -312,6 +312,7 @@ function Lifecycle({ job, now }: { job: JobDetail; now: number }) {
   const pct = (t: number) => `${(((t - t0) / span) * 100).toFixed(3)}%`
   const w = (a: number, b: number) => `${(((b - a) / span) * 100).toFixed(3)}%`
   const missing = timed[0].n > 1
+  const untimed = timed[0].n === 2 ? 'attempt 1' : `attempts 1–${timed[0].n - 1}`
   return (
     <div className="ji-life">
       <div className="ji-life-labels">
@@ -332,9 +333,7 @@ function Lifecycle({ job, now }: { job: JobDetail; now: number }) {
         <i
           className="ji-wait"
           style={{ left: 0, width: w(t0, timed[0].startedAt) }}
-          data-tip={
-            missing ? 'Earlier attempts: no longer in the event stream' : `Waiting · ${dur(timed[0].startedAt - t0)}`
-          }
+          data-tip={missing ? `No times for ${untimed}` : `Waiting · ${dur(timed[0].startedAt - t0)}`}
         />
         {timed.map((a, i) => {
           const end = a.finishedAt ?? now
@@ -376,7 +375,27 @@ function Lifecycle({ job, now }: { job: JobDetail; now: number }) {
           )
         })}
       </div>
+      {missing && <MissingAttempts untimed={untimed} stream={job.eventStream} />}
     </div>
+  )
+}
+
+/** Why the earliest attempts have no times: BullMQ trimmed their events, or they are further back than Bullship reads. */
+function MissingAttempts({ untimed, stream }: { untimed: string; stream: JobDetail['eventStream'] }) {
+  const which = untimed[0].toUpperCase() + untimed.slice(1)
+  if (stream?.cutShort)
+    return (
+      <p className="ji-note ji-life-note">
+        {which} ran further back in the queue's event stream than Bullship reads for one job.
+      </p>
+    )
+  return (
+    <p className="ji-note ji-life-note">
+      {which} ran before the oldest event this queue's event stream still keeps
+      {stream?.since ? ` (${day(stream.since)} ${clock(stream.since).slice(0, 8)})` : ''}. BullMQ keeps the newest{' '}
+      {stream?.maxLen ? formatCount(stream.maxLen) : 'few thousand'} events; a larger <code>streams.events.maxLen</code>{' '}
+      on your app's <code>Queue</code> keeps more.
+    </p>
   )
 }
 

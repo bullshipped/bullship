@@ -370,6 +370,12 @@ export interface JobDetail {
   redacted?: boolean
   /** How many finished jobs the job's removeOnComplete/removeOnFail keep: "1,000", "all", "none". */
   kept?: { completed: string; failed: string }
+  /**
+   * Set when earlier attempts have no times because the queue's event stream no longer has
+   * them: the time of its oldest event, BullMQ's trim length for it (streams.events.maxLen),
+   * and whether Bullship stopped reading before it reached the job's start (LIMITS.maxEventScan).
+   */
+  eventStream?: { since?: number; maxLen?: number; cutShort?: boolean }
   /** The job's trace, only when this server receives spans (BULLSHIP_TRACES_TOKEN). */
   trace?: TraceSummary
 }

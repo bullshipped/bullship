@@ -93,7 +93,7 @@ export const LIMITS = {
   errorSample: 500,
   /** Above this many jobs in a tab, custom sorts fall back to Redis order (sorting runs in a Lua script, which blocks Redis while it runs). */
   maxSortJobs: 10_000,
-  /** Event-stream entries read to time a job's earlier attempts (BullMQ trims the stream to about 10,000). */
+  /** Event-stream entries read, newest first, to time a job's earlier attempts (BullMQ trims the stream to about 10,000 unless streams.events.maxLen says otherwise). */
   maxEventScan: 20_000,
   /** Queues whose event streams one heavy script batch reads for the stalled-jobs alert metric. */
   stalledBatch: 8,
@@ -187,7 +187,15 @@ type ScriptClient = Redis & {
   bsFilter(prefix: string, ...args: Array<string | number>): Promise<Array<string | number>>
   bsNames(prefix: string, ...args: Array<string | number>): Promise<Array<string | number>>
   bsErrorTab(failedKey: string, prefix: string, ...args: Array<string | number>): Promise<[number, number, string]>
-  bsRuns(eventsKey: string, jobId: string, start: string, end: string, maxScan: number): Promise<number[]>
+  bsRuns(
+    eventsKey: string,
+    metaKey: string,
+    jobId: string,
+    start: string,
+    end: string,
+    maxScan: number,
+    want: number
+  ): Promise<number[]>
   bsWorkers(prefix: string, ...args: Array<string | number>): Promise<string>
   bsSchedulerRuns(prefix: string, ...args: Array<string | number>): Promise<string>
   bsFlowRoots(prefix: string, ...args: Array<string | number>): Promise<string>
@@ -211,7 +219,7 @@ function scripts(client: Redis): ScriptClient {
     client.defineCommand('bsFilter', { numberOfKeys: 1, lua: FILTER_JOBS })
     client.defineCommand('bsNames', { numberOfKeys: 1, lua: JOB_NAMES })
     client.defineCommand('bsErrorTab', { numberOfKeys: 2, lua: ERROR_TAB })
-    client.defineCommand('bsRuns', { numberOfKeys: 1, lua: JOB_RUNS })
+    client.defineCommand('bsRuns', { numberOfKeys: 2, lua: JOB_RUNS })
     client.defineCommand('bsWorkers', { numberOfKeys: 1, lua: WORKER_ACTIVITY })
     client.defineCommand('bsSchedulerRuns', { numberOfKeys: 1, lua: SCHEDULER_RUNS })
     client.defineCommand('bsFlowRoots', { numberOfKeys: 1, lua: FLOW_ROOTS })
@@ -1787,15 +1795,19 @@ export class QueueService {
       Number(processedOn) || undefined,
       Number(finishedOn) || undefined
     )
-    if (attempts.some((a) => a.outcome !== 'pending' && !a.startedAt)) {
+    let eventStream: JobDetail['eventStream']
+    const ran = attempts.filter((a) => a.outcome !== 'pending')
+    if (ran.some((a) => !a.startedAt)) {
       const runs = await scripts(redis).bsRuns(
         `${base}events`,
+        `${base}meta`,
         id,
         String(Number(timestamp) || 0),
         finishedOn ? String(Number(finishedOn) + 1) : '+',
-        LIMITS.maxEventScan
+        LIMITS.maxEventScan,
+        ran.length
       )
-      addRunTimes(attempts, runs)
+      eventStream = addRunTimes(ran, runs)
     }
     // The delayed set's score is the run time times 0x1000; changeDelay moves it without touching timestamp.
     const score = state === 'delayed' ? await redis.zscore(`${base}delayed`, id) : null
@@ -1827,6 +1839,7 @@ export class QueueService {
       worker: processedBy || undefined,
       redacted: data.hidden || undefined,
       kept,
+      eventStream,
     }
   }
 
@@ -2383,22 +2396,23 @@ export class QueueService {
 }
 
 /**
- * Fills in start and finish times of attempts the job hash has none for, from the job's runs
- * in the event stream. Runs line up with the newest attempts that ran, since BullMQ trims the
- * oldest events first. When the stream starts after the job was added, the oldest runs may
- * be gone; those attempts keep no times and say so.
+ * Fills in start and finish times of the attempts that ran (oldest first) that the job hash has
+ * none for, from the job's newest runs in the event stream (see JOB_RUNS). Runs line up with
+ * the newest attempts, since BullMQ trims the oldest events first. When attempts are still
+ * left without times, returns what the stream keeps, so the page can say why.
  */
-function addRunTimes(attempts: JobAttempt[], result: number[]) {
-  const [, ...flat] = result.map(Number)
+function addRunTimes(ran: JobAttempt[], result: number[]): JobDetail['eventStream'] {
+  const [since, maxLen, cutShort, ...flat] = result.map(Number)
   const runs: Array<[number, number]> = []
   for (let i = 0; i + 1 < flat.length; i += 2) runs.push([flat[i], flat[i + 1]])
-  const ran = attempts.filter((a) => a.outcome !== 'pending')
   for (let i = 1; i <= Math.min(runs.length, ran.length); i++) {
     const attempt = ran[ran.length - i]
     const [start, end] = runs[runs.length - i]
     attempt.startedAt ??= start
     if (end) attempt.finishedAt ??= end
   }
+  if (!ran.some((a) => !a.startedAt)) return undefined
+  return { since: since || undefined, maxLen: maxLen || undefined, cutShort: cutShort === 1 || undefined }
 }
 
 /**

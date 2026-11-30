@@ -86,48 +86,61 @@ return out
 `
 
 /**
- * Finds one job's runs in the queue's event stream, so earlier attempts get times too (the job
- * hash only keeps the latest attempt's processedOn/finishedOn). KEYS[1] events stream,
- * ARGV[1] job id, ARGV[2] start id, ARGV[3] end id, ARGV[4] max entries to read.
- * Returns [streamFirstMs, runStart, runEnd, runStart, runEnd, ...] in order; only this job's
- * entries leave Redis. A run ends on completed, failed or delayed (a retry); a run that ended
- * any other way (stalled, moved back to wait) does not count as an attempt and is dropped.
- * runEnd is 0 for a run still going. streamFirstMs is 0 for an empty stream.
+ * Finds one job's newest runs in the queue's event stream, so earlier attempts get times too
+ * (the job hash only keeps the latest attempt's processedOn/finishedOn). Reads newest first,
+ * from the end id back to the start id, and stops once it has the runs asked for, so a long
+ * stream costs no more than the attempts need. KEYS[1] events stream, KEYS[2] queue meta,
+ * ARGV[1] job id, ARGV[2] start id, ARGV[3] end id, ARGV[4] max entries to read, ARGV[5] runs
+ * wanted. Returns [streamFirstMs, maxLenEvents, cutShort, runStart, runEnd, ...] in time order;
+ * only this job's entries leave Redis. A run ends on completed, failed, delayed (a retry with
+ * backoff) or waiting from active (a retry without backoff). A run that stalled (waiting, then
+ * stalled) or ended any other way does not count as an attempt. runEnd is 0 for a run still
+ * going. streamFirstMs is 0 for an empty stream; cutShort is 1 when the read budget ran out.
  */
 export const JOB_RUNS = `
-local job, cursor, stop, budget = ARGV[1], ARGV[2], ARGV[3], tonumber(ARGV[4])
+local job, cursor, stop, budget, want = ARGV[1], ARGV[3], ARGV[2], tonumber(ARGV[4]), tonumber(ARGV[5])
 local first = redis.call('XRANGE', KEYS[1], '-', '+', 'COUNT', 1)
-local out = {0}
+local out = {0, tonumber(redis.call('HGET', KEYS[2], 'opts.maxLenEvents')) or 0, 0}
 if #first > 0 then out[1] = tonumber(string.match(first[1][1], '^(%d+)')) end
-local open = nil
-while budget > 0 do
-  local entries = redis.call('XRANGE', KEYS[1], cursor, stop, 'COUNT', math.min(500, budget))
+local runs, finish, seen, stalled = {}, nil, false, false
+while budget > 0 and #runs < want do
+  local entries = redis.call('XREVRANGE', KEYS[1], cursor, stop, 'COUNT', math.min(500, budget))
   if #entries == 0 then break end
   budget = budget - #entries
   for _, e in ipairs(entries) do
     local f = e[2]
-    local event, id = nil, nil
+    local event, id, prev = nil, nil, nil
     for i = 1, #f, 2 do
-      if f[i] == 'event' then event = f[i + 1] elseif f[i] == 'jobId' then id = f[i + 1] end
+      if f[i] == 'event' then event = f[i + 1] elseif f[i] == 'jobId' then id = f[i + 1] elseif f[i] == 'prev' then prev = f[i + 1] end
     end
-    if id == job then
+    if id == job and event ~= 'progress' then
       local at = tonumber(string.match(e[1], '^(%d+)'))
       if event == 'active' then
-        open = at
-      elseif open and (event == 'completed' or event == 'failed' or event == 'delayed') then
-        out[#out + 1] = open
-        out[#out + 1] = at
-        open = nil
-      elseif open and event ~= 'progress' then
-        open = nil
+        if finish then
+          runs[#runs + 1] = {at, finish}
+        elseif not seen then
+          runs[#runs + 1] = {at, 0}
+        end
+        finish, stalled = nil, false
+      elseif event == 'completed' or event == 'failed' or event == 'delayed' then
+        finish, stalled = at, false
+      elseif event == 'waiting' and prev == 'active' and not stalled then
+        finish = at
+      elseif event == 'stalled' then
+        finish, stalled = nil, true
+      elseif event ~= 'retries-exhausted' then
+        finish, stalled = nil, false
       end
+      seen = true
+      if #runs >= want then break end
     end
   end
   cursor = '(' .. entries[#entries][1]
 end
-if open then
-  out[#out + 1] = open
-  out[#out + 1] = 0
+if budget <= 0 and #runs < want then out[3] = 1 end
+for i = #runs, 1, -1 do
+  out[#out + 1] = runs[i][1]
+  out[#out + 1] = runs[i][2]
 end
 return out
 `

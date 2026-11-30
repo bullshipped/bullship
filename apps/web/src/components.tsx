@@ -354,6 +354,8 @@ export function useConfirm(): [ReactNode, (opts: ConfirmOptions) => Promise<bool
   const resolver = useRef<((ok: boolean) => void) | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const confirmRef = useRef<HTMLButtonElement>(null)
+  const cancelRef = useRef<HTMLButtonElement>(null)
+  const bodyRef = useRef<HTMLDivElement>(null)
 
   const ask = useCallback((o: ConfirmOptions) => {
     setTyped('')
@@ -368,7 +370,13 @@ export function useConfirm(): [ReactNode, (opts: ConfirmOptions) => Promise<bool
     setOpts(null)
   }
   useEffect(() => {
-    if (opts) (opts.typeToConfirm ? inputRef.current : confirmRef.current)?.focus()
+    // Enter must never delete by itself: a destructive dialog starts on the typed name, on its own
+    // fields (such as Clean's pickers), or on Cancel.
+    if (!opts) return
+    if (opts.typeToConfirm) inputRef.current?.focus()
+    else if (opts.danger)
+      (bodyRef.current?.querySelector<HTMLElement>('input, select, textarea') ?? cancelRef.current)?.focus()
+    else confirmRef.current?.focus()
   }, [opts])
 
   const ready = !opts?.typeToConfirm || typed === opts.typeToConfirm
@@ -389,7 +397,9 @@ export function useConfirm(): [ReactNode, (opts: ConfirmOptions) => Promise<bool
           }}
         >
           <h2>{opts.title}</h2>
-          <div className="dialog-body">{opts.body}</div>
+          <div className="dialog-body" ref={bodyRef}>
+            {opts.body}
+          </div>
           {opts.typeToConfirm && (
             <label className="field">
               <span className="caption">
@@ -405,7 +415,7 @@ export function useConfirm(): [ReactNode, (opts: ConfirmOptions) => Promise<bool
             </label>
           )}
           <div className="dialog-actions">
-            <button type="button" onClick={() => close(false)}>
+            <button ref={cancelRef} type="button" onClick={() => close(false)}>
               Cancel
             </button>
             <button

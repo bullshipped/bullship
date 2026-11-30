@@ -37,6 +37,21 @@ Bullship's releases, newest first. Upgrading is described in the docs under
   isn't room beside it. Dialogs that ask you to type the queue name, such as Obliterate, wrap it
   inside the dialog instead of past its edge.
 
+### Deleting from a queue
+- Drain moved from a queue's Settings › Actions to its Danger zone, beside Clean and Obliterate.
+  Each row says what it removes and what it keeps, with the counts.
+- Drain now asks you to type the queue name, as Obliterate does. Its dialog lists how many waiting,
+  prioritized and delayed jobs it deletes and what it keeps, and warns that a parent job in another
+  queue waiting on them starts without them. Before, it took one click, and Enter confirmed it.
+  Each scheduler's next run is left out of the count, since drain keeps it.
+- The Waiting tab no longer has a Drain button; it links to the Danger zone. That button always
+  failed with "Give the queue name as confirm to drain it". Delete on a filtered Waiting view still
+  asks for the queue name; Failed and Completed offer "Delete N…" with a plain confirm.
+- A confirm that deletes without asking for the queue name starts on Cancel or on its own fields,
+  so Enter alone never deletes.
+- A viewer, or a visitor with `BULLSHIP_AUTH=viewer`, sees in the Danger zone why its buttons are
+  off, not only in a tooltip.
+
 ## 0.4.1 (2026-11-30)
 
 ### Sign-in

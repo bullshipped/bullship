@@ -24,7 +24,7 @@ import { api, ApiError, apiStream, bulkOf, formatCount, formatTime, idParts } fr
 import { Dot, Elapsed, NewRowsPill, Skeleton, SortHeader, useAutoUpdate } from './components.tsx'
 import { FilterChips, FilterPopover } from './JobFilters.tsx'
 import { activeFields, filterBody, filterQuery, formatMs, hhmm, readFilters, type FilterField } from './jobFilters.ts'
-import { go, homeHref, isTyping, jobHref } from './router.ts'
+import { go, homeHref, isTyping, jobHref, queueHref } from './router.ts'
 import { useDenied } from './auth.tsx'
 import { wall } from './prefs.ts'
 
@@ -421,12 +421,10 @@ export function JobsTab(props: {
       })
       return `${verb} ${formatCount(res.done)} jobs.${res.skipped.length ? ` ${formatCount(res.skipped.length)} changed state first and were skipped.` : ''}`
     })
-  const onState = (action: 'retry' | 'promote' | 'clean' | 'drain', state: string, verb: string) =>
+  const onState = (action: 'retry' | 'promote' | 'clean', state: string, verb: string) =>
     run(async () => {
       const res = await api<{ removed?: number | null }>(`${base}/bulk/${action}?state=${state}`, { method: 'POST' })
-      return res.removed != null
-        ? `Deleted ${formatCount(res.removed)} jobs.`
-        : `${verb} ${action === 'drain' ? nText : bulk.count} jobs.`
+      return res.removed != null ? `Deleted ${formatCount(res.removed)} jobs.` : `${verb} ${bulk.count} jobs.`
     })
   const retry = () =>
     ask({
@@ -442,20 +440,26 @@ export function JobsTab(props: {
     }).then(
       (ok) => void (ok && (filtered ? onMatching('promote', 'Promoted') : onState('promote', 'delayed', 'Promoted')))
     )
-  const destroy = (what: string, action: 'clean' | 'drain', state: string, label: string) =>
+  // Deletes at most 1,000 jobs. Jobs that haven't run need the queue name typed; finished ones don't.
+  // Draining every waiting job is in Settings › Danger zone.
+  const destroy = (state: 'waiting' | 'failed' | 'completed') =>
     ask({
-      title: `${label} ${what}?`,
+      title: `Delete ${bulk.count} ${filtered ? 'matching ' : ''}${state} jobs?`,
       body: (
         <p>
-          Permanently deletes{' '}
-          {action === 'drain' ? `every waiting job in ${queue}` : `up to 1,000 of ${nText} ${state} jobs`}. This cannot
-          be undone.
+          Permanently deletes them from {queue}. There is no undo.{bulk.note}
         </p>
       ),
-      confirmLabel: label,
-      typeToConfirm: queue,
+      confirmLabel: `Delete ${bulk.count}`,
+      typeToConfirm: state === 'waiting' ? queue : undefined,
       danger: true,
-    }).then((ok) => void (ok && (filtered ? onMatching('remove', 'Deleted') : onState(action, state, 'Deleted'))))
+    }).then(
+      (ok) =>
+        void (
+          ok &&
+          (filtered ? onMatching('remove', 'Deleted') : onState('clean', state as 'failed' | 'completed', 'Deleted'))
+        )
+    )
   const bulkButtons: ReactNode =
     n === 0 ? null : tab === 'failed' ? (
       <>
@@ -467,7 +471,7 @@ export function JobsTab(props: {
           className="danger-ghost"
           disabled={busy || !!denied}
           title={denied || undefined}
-          onClick={() => destroy(`${nText} failed jobs`, 'clean', 'failed', `Delete ${nText}`)}
+          onClick={() => destroy('failed')}
         >
           Delete {nText}…
         </button>
@@ -476,32 +480,30 @@ export function JobsTab(props: {
       <button type="button" disabled={busy || !!denied} title={denied || undefined} onClick={promote}>
         Promote {nText}
       </button>
-    ) : tab === 'waiting' ? (
+    ) : tab === 'waiting' && filtered ? (
       <button
         type="button"
         className="danger-ghost"
         disabled={busy || !!denied}
         title={denied || undefined}
-        onClick={() =>
-          destroy(
-            filtered ? `${nText} waiting jobs` : `the ${nText} waiting jobs`,
-            'drain',
-            'waiting',
-            filtered ? `Delete ${nText}` : `Drain ${nText}`
-          )
-        }
+        onClick={() => destroy('waiting')}
       >
-        {filtered ? `Delete ${nText}…` : `Drain ${nText}…`}
+        Delete {nText}…
       </button>
+    ) : tab === 'waiting' ? (
+      <span className="caption">
+        To delete every waiting job, use{' '}
+        <a href={queueHref(conn, queue, { view: 'settings' })}>Settings › Danger zone</a>
+      </span>
     ) : tab === 'completed' ? (
       <button
         type="button"
         className="danger-ghost"
         disabled={busy || !!denied}
         title={denied || undefined}
-        onClick={() => destroy(`${nText} completed jobs`, 'clean', 'completed', filtered ? `Delete ${nText}` : 'Clean')}
+        onClick={() => destroy('completed')}
       >
-        {filtered ? `Delete ${nText}…` : 'Clean…'}
+        Delete {nText}…
       </button>
     ) : null
 

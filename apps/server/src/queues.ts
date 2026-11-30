@@ -929,7 +929,7 @@ export class QueueService {
   async queueSettings(connectionId: string, queue: string): Promise<QueueSettings> {
     const redis = await this.pool.get(connectionId)
     const base = this.queueKey(connectionId, queue)
-    const [[summary], meta, used, ttl, events, mine, exists] = await Promise.all([
+    const [[summary], meta, used, ttl, events, mine, exists, schedulers] = await Promise.all([
       this.summaries(connectionId, [queue]),
       redis.hmget(`${base}meta`, 'concurrency', 'max', 'duration', 'opts.maxLenEvents', 'version'),
       redis.get(`${base}limiter`),
@@ -937,6 +937,7 @@ export class QueueService {
       redis.xlen(`${base}events`),
       redis.hgetall(this.settingsKey(connectionId, queue)),
       redis.exists(`${base}meta`),
+      redis.zcard(`${base}repeat`),
     ])
     if (!exists) throw new NotFoundError(`Queue not found: ${queue}`)
     const [concurrency, max, duration, maxLen, version] = meta
@@ -950,6 +951,7 @@ export class QueueService {
     return {
       isPaused: summary.isPaused,
       counts: summary.counts,
+      schedulers,
       concurrency: concurrency ? Number(concurrency) : null,
       rate: max ? { max: Number(max), duration: duration ? Number(duration) : null } : null,
       rateUsed: Number(used) || 0,

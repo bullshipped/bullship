@@ -490,6 +490,8 @@ export interface LimitRecord {
 export interface QueueSettings {
   isPaused: boolean
   counts: Record<JobState, number>
+  /** Job schedulers; each keeps its next run as a job that drain leaves alone. */
+  schedulers: number
   /** Global concurrency from the meta hash, or null for none. */
   concurrency: number | null
   /** Global rate limit from the meta hash: max jobs per duration ms, or null for none. */

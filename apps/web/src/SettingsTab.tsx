@@ -3,11 +3,11 @@
 // records what it wrote (value, who, when) in its own hash, so a value the app's code set later
 // shows as "Set by your code". Job defaults and worker concurrency live in the app's code, so
 // they aren't shown.
-import { AlertTriangle, Copy } from 'lucide-react'
+import { AlertTriangle, Copy, Lock } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import type { LimitRecord, QueueSettings } from '@bullship/shared'
 import { api, bulkOf, formatAgo, formatCount, post, usePolled } from './api.ts'
-import { useDenied } from './auth.tsx'
+import { useDenied, useMe } from './auth.tsx'
 import { Skeleton } from './components.tsx'
 import { go, homeHref } from './router.ts'
 
@@ -97,6 +97,18 @@ function Row({
   )
 }
 
+/** What a destructive row deletes and what it leaves, under its description. */
+function Removes({ gone, keep }: { gone: string; keep: string }) {
+  return (
+    <p className="st-removes">
+      <span>
+        Removes <b>{gone}</b>
+      </span>
+      <span>Keeps {keep}</span>
+    </p>
+  )
+}
+
 export function SettingsTab(props: {
   conn: string
   queue: string
@@ -108,6 +120,7 @@ export function SettingsTab(props: {
   const { conn, queue, base, ask, setNote } = props
   const { data, error, reload } = usePolled<QueueSettings>(`${base}/settings`, 3_000)
   const denied = useDenied('operator')
+  const { auth, user } = useMe()
   const [busy, setBusy] = useState(false)
   const [limitError, setLimitError] = useState<string>()
 
@@ -232,7 +245,7 @@ export function SettingsTab(props: {
   const clean = async () => {
     const pick = { state: 'completed', age: 86_400_000 }
     const ok = await ask({
-      title: 'Clean old jobs?',
+      title: 'Clean finished jobs?',
       body: <CleanPicker pick={pick} counts={counts} />,
       confirmLabel: 'Delete',
       danger: true,
@@ -243,40 +256,81 @@ export function SettingsTab(props: {
       return `Deleted ${formatCount(res.removed)} ${pick.state} jobs${res.removed >= 1000 ? ' (up to 1,000 at a time; clean again for more)' : ''}.`
     })
   }
+  // Drain deletes every job that hasn't started: the wait and paused lists, prioritized and delayed,
+  // except each scheduler's next run, which is almost always a delayed job.
+  const delayed = Math.max(0, counts.delayed - data.schedulers)
+  const unstarted = waiting + counts.prioritized + delayed
+  const nextRuns = data.schedulers
+    ? `, and ${formatCount(data.schedulers)} scheduler${data.schedulers === 1 ? '' : 's'} with ${data.schedulers === 1 ? 'its' : 'their'} next run`
+    : ''
+  const kept = `${formatCount(counts.active)} active, ${formatCount(counts.completed)} completed, ${formatCount(counts.failed)} failed${nextRuns}`
   const drain = async () => {
-    const n = formatCount(waiting + counts.delayed)
+    const n = formatCount(unstarted)
     const ok = await ask({
-      title: `Drain ${n} waiting and delayed jobs?`,
+      title: `Drain ${queue}?`,
       body: (
-        <p>
-          Permanently deletes every waiting and delayed job in {queue}. Active jobs keep running. This cannot be undone.
-          {waiting + counts.delayed > 50_000 &&
-            ' Redis does this in one step and answers nobody else until it finishes, which can take a few seconds.'}
-        </p>
+        <>
+          <p>Deletes every job that hasn't started. There is no undo.</p>
+          <dl className="dl-counts">
+            <dt>Waiting</dt>
+            <dd>{formatCount(waiting)}</dd>
+            <dt>Prioritized</dt>
+            <dd>{formatCount(counts.prioritized)}</dd>
+            <dt>Delayed</dt>
+            <dd>{formatCount(delayed)}</dd>
+            <dt className="total">Deleted</dt>
+            <dd className="total">{n}</dd>
+            <dt className="kept">Kept</dt>
+            <dd className="kept">{kept}</dd>
+          </dl>
+          <p className="dl-warn">
+            A parent job in another queue that waits on these jobs starts without them.
+            {unstarted > 50_000 &&
+              ' Redis deletes them in one step and answers nobody else until it finishes, which can take a few seconds.'}
+          </p>
+        </>
       ),
-      confirmLabel: `Drain ${n}`,
+      confirmLabel: `Delete ${n} jobs`,
+      typeToConfirm: queue,
       danger: true,
     })
     if (!ok) return
+    const what = [
+      [waiting, 'waiting'],
+      [counts.prioritized, 'prioritized'],
+      [delayed, 'delayed'],
+    ]
+      .filter(([c]) => c)
+      .map(([c, label]) => `${formatCount(c as number)} ${label}`)
+      .join(', ')
     await run('Drain', async () => {
       await api(`${base}/bulk/drain?state=waiting&delayed=1`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ confirm: queue }),
       })
-      return `Drained ${n} waiting and delayed jobs.`
+      return `Deleted ${n} jobs from ${queue}: ${what}.`
     })
   }
+  const allJobs = Object.values(counts).reduce((a, b) => a + b, 0)
   const obliterate = async () => {
     const ok = await ask({
       title: `Obliterate ${queue}?`,
       body: (
-        <p>
-          Deletes the queue and every job in it, in every state. It pauses the queue first; if jobs are still running,
-          wait for them to finish and try again. This cannot be undone.
-        </p>
+        <>
+          <p>
+            Deletes the queue itself. It pauses the queue first and stops if a job is still running; wait for it to
+            finish and try again. There is no undo.
+          </p>
+          <dl className="dl-counts">
+            <dt>Jobs, in every state</dt>
+            <dd>{formatCount(allJobs)}</dd>
+            <dt>Schedulers, queue settings and error notes</dt>
+            <dd>all</dd>
+          </dl>
+        </>
       ),
-      confirmLabel: 'Obliterate',
+      confirmLabel: 'Obliterate queue',
       typeToConfirm: queue,
       danger: true,
     })
@@ -531,30 +585,6 @@ export function SettingsTab(props: {
               </button>
             }
           />
-          <Row
-            title="Clean old jobs"
-            desc="Delete completed or failed jobs older than an age you pick."
-            control={
-              <button type="button" disabled={writeOff} title={denied || undefined} onClick={() => void clean()}>
-                Clean…
-              </button>
-            }
-          />
-          <Row
-            title="Drain waiting jobs"
-            desc={`Delete the ${formatCount(waiting + counts.delayed)} waiting and delayed jobs. Active jobs keep running.`}
-            control={
-              <button
-                type="button"
-                className="danger-ghost st-drain"
-                disabled={writeOff || !(waiting + counts.delayed)}
-                title={denied || undefined}
-                onClick={() => void drain()}
-              >
-                Drain…
-              </button>
-            }
-          />
         </div>
       </section>
 
@@ -562,8 +592,48 @@ export function SettingsTab(props: {
         <h3 className="st-h danger">Danger zone</h3>
         <div className="st-card danger">
           <Row
+            title="Drain queue"
+            desc="Delete every job that hasn't started. Active jobs keep running. You type the queue name to confirm."
+            control={
+              <button
+                type="button"
+                className="danger-outline"
+                disabled={writeOff || !unstarted}
+                title={denied || undefined}
+                onClick={() => void drain()}
+              >
+                {unstarted ? `Drain ${formatCount(unstarted)}…` : 'Nothing to drain'}
+              </button>
+            }
+          >
+            <Removes
+              gone={`${formatCount(waiting)} waiting, ${formatCount(counts.prioritized)} prioritized, ${formatCount(delayed)} delayed`}
+              keep={kept}
+            />
+          </Row>
+          <Row
+            title="Clean finished jobs"
+            desc="Delete completed or failed jobs older than an age you pick, up to 1,000 a run."
+            control={
+              <button
+                type="button"
+                className="danger-outline"
+                disabled={writeOff || !(counts.completed + counts.failed)}
+                title={denied || undefined}
+                onClick={() => void clean()}
+              >
+                Clean…
+              </button>
+            }
+          >
+            <Removes
+              gone={`at most ${formatCount(counts.completed)} completed or ${formatCount(counts.failed)} failed`}
+              keep="jobs that haven't finished"
+            />
+          </Row>
+          <Row
             title="Obliterate queue"
-            desc="Delete the queue and every job in it. You type the queue name to confirm."
+            desc="Delete the queue itself: every job in every state, its schedulers and its settings. You type the queue name to confirm."
             control={
               <button
                 type="button"
@@ -575,7 +645,17 @@ export function SettingsTab(props: {
                 Obliterate…
               </button>
             }
-          />
+          >
+            <Removes gone={`all ${formatCount(allJobs)} jobs`} keep="nothing" />
+          </Row>
+          {denied && (
+            <p className="st-lock">
+              <Lock size={14} aria-hidden="true" />
+              {auth
+                ? `You're ${user?.role === 'viewer' ? 'a' : 'an'} ${user?.role ?? 'viewer'}. Deleting jobs needs the operator role; an admin can change it in Settings › Users.`
+                : 'Read only: everyone here is a viewer, so nothing can be deleted.'}
+            </p>
+          )}
         </div>
       </section>
 

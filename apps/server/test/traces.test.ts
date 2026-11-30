@@ -308,6 +308,42 @@ test('the receiver needs the token, refuses oversized bodies, and keeps only tra
   const bomb = gzipSync(Buffer.alloc(64 << 20))
   assert.equal((await send(bomb, { authorization: `Bearer ${TOKEN}`, 'content-encoding': 'gzip' })).status, 413)
   assert.equal((await send('{nope', { authorization: `Bearer ${TOKEN}` })).status, 400)
+  // A small gzipped body of millions of empty attributes is refused as it is read, not built in memory.
+  const field = (n: number, b: Buffer) => Buffer.concat([Buffer.from([(n << 3) | 2, ...varint(b.length)]), b])
+  const varint = (n: number) => {
+    const out: number[] = []
+    for (; n > 127; n = Math.floor(n / 128)) out.push((n & 127) | 128)
+    return [...out, n]
+  }
+  const flood = (attrs: number) =>
+    gzipSync(
+      field(
+        1,
+        field(
+          2,
+          field(
+            2,
+            Buffer.concat([
+              field(1, Buffer.alloc(16, 0xab)),
+              field(2, Buffer.alloc(8, 0xcd)),
+              Buffer.alloc(attrs * 2).fill(Buffer.from([0x4a, 0x00])),
+            ])
+          )
+        )
+      )
+    )
+  const proto = {
+    authorization: `Bearer ${TOKEN}`,
+    'content-type': 'application/x-protobuf',
+    'content-encoding': 'gzip',
+  }
+  assert.equal((await send(flood(7_000_000), proto)).status, 413)
+  assert.equal((await send(flood(100_000), proto)).status, 200)
+  const jsonFlood = `{"resourceSpans":[{"scopeSpans":[{"spans":[{"attributes":[${Array(600_000).fill('{}').join(',')}]}]}]}]}`
+  assert.equal(
+    (await send(gzipSync(jsonFlood), { authorization: `Bearer ${TOKEN}`, 'content-encoding': 'gzip' })).status,
+    413
+  )
 
   // Earlier tests' workers left stalled-check traces waiting; drop them so the count starts clean.
   traces.prune(Date.now() + PENDING_MS + 1000)

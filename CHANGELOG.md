@@ -201,6 +201,11 @@ Bullship's releases, newest first. Upgrading is described in the docs under
   other environment's spans too, and could name its failed call as the culprit. An attempt is now
   told by when it started, to the millisecond; when attempts on two connections started at the
   same moment, the Trace tab leaves them out and says why.
+- The trace receiver reads only what it keeps: 64 attributes a span, 16 events of each kind,
+  16 attributes an event and 128 items a list, and refuses with 413 a request of more than
+  2,000,000 protobuf fields or 500,000 JSON objects. A 14 KB gzipped request of millions of empty
+  attributes, sent with `BULLSHIP_TRACES_TOKEN`, held Bullship for over a second and took about
+  650 MB; six at once held it for 10 seconds. Now such a request is refused in about 100 ms.
 
 ## 0.4.1 (2026-11-30)
 

@@ -7,7 +7,7 @@ import { createHash, timingSafeEqual } from 'node:crypto'
 import { gunzipSync } from 'node:zlib'
 import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
-import type { TraceStore } from './traces.ts'
+import { ATTRS_MAX, EVENT_ATTRS_MAX, EVENTS_MAX, type TraceStore } from './traces.ts'
 
 /** A request as sent, before gzip; and after. The SDKs send at most 512 spans a request by default. */
 const BODY_MAX = 4 * 1024 * 1024
@@ -16,6 +16,24 @@ const INFLATED_MAX = 16 * 1024 * 1024
 const SPANS_MAX = 5000
 /** Nested arrays and key-value lists in one attribute value. */
 const DEPTH_MAX = 8
+/** Items read from one array or key-value list in an attribute value; traces.ts keeps 2 KB of it. */
+const ITEMS_MAX = 128
+/**
+ * Attribute values, at any depth, read from one request; the rest are read as empty. With the
+ * limits above, ordinary requests hold far fewer, and a small gzipped body of millions of empty
+ * values costs no more than this many.
+ */
+const VALUES_MAX = 250_000
+/**
+ * Objects and arrays in a JSON request, counted before it is parsed: 16 MB of ordinary spans holds
+ * about this many, and JSON.parse would build every one of them.
+ */
+const JSON_NODES_MAX = 500_000
+/**
+ * Protobuf fields in one request, counted as they are read. 16 MB of ordinary spans holds about a
+ * million; one of 2-byte empty fields would hold 8 million.
+ */
+const FIELDS_MAX = 2_000_000
 
 /** An attribute value, as OTLP's AnyValue. */
 export type AnyValue = string | number | boolean | null | AnyValue[] | { [key: string]: AnyValue }
@@ -102,9 +120,9 @@ function inflate(body: Buffer, encoding: string | undefined): Buffer {
 
 /** The spans in a request, up to SPANS_MAX, and how many more it had. */
 export function decodeRequest(body: Buffer, proto: boolean): { spans: IncomingSpan[]; over: number } {
-  const out: Decoded = { spans: [], over: 0 }
+  const out: Decoded = { spans: [], over: 0, values: VALUES_MAX }
   if (proto) {
-    const r = new Reader(body)
+    const r = new Reader(body, { fields: 0 })
     while (r.more()) {
       const [field, wire] = r.tag()
       if (field === 1 && wire === 2) resourceSpans(r.sub(), out)
@@ -112,6 +130,10 @@ export function decodeRequest(body: Buffer, proto: boolean): { spans: IncomingSp
     }
     return out
   }
+  let nodes = 0
+  for (const b of body)
+    if ((b === 0x7b || b === 0x5b) && ++nodes > JSON_NODES_MAX)
+      throw new OtlpError(`The request has more than ${JSON_NODES_MAX} JSON objects and arrays`, 413)
   let json: any
   try {
     json = JSON.parse(body.toString('utf8'))
@@ -152,6 +174,8 @@ export function decodeRequest(body: Buffer, proto: boolean): { spans: IncomingSp
 interface Decoded {
   spans: IncomingSpan[]
   over: number
+  /** Attribute values still to be read in this request, out of VALUES_MAX. */
+  values: number
 }
 
 // ---- JSON (OTLP's protobuf JSON mapping: lowerCamelCase keys, ids in hex, 64-bit numbers as strings)
@@ -190,10 +214,12 @@ function serviceOf(attrs: Array<[string, AnyValue]>): string {
 
 class Reader {
   private readonly buf: Buffer
+  private readonly read: { fields: number }
   private readonly end: number
   private pos: number
-  constructor(buf: Buffer, end = buf.length, start = 0) {
+  constructor(buf: Buffer, read: { fields: number }, end = buf.length, start = 0) {
     this.buf = buf
+    this.read = read
     this.end = end
     this.pos = start
   }
@@ -210,12 +236,23 @@ class Reader {
     }
     throw new OtlpError('The protobuf body has a bad number')
   }
+  /** A tag, length or enum: no larger than the body, so a Number holds it. */
   small(): number {
-    const v = this.varint()
-    if (v > BigInt(this.end)) throw new OtlpError('The protobuf body has a bad length')
-    return Number(v)
+    let result = 0
+    for (let scale = 1; scale < 2 ** 35; scale *= 128) {
+      if (this.pos >= this.end) throw new OtlpError('The protobuf body is cut off')
+      const b = this.buf[this.pos++]
+      result += (b & 0x7f) * scale
+      if (b < 0x80) {
+        if (result > this.end) break
+        return result
+      }
+    }
+    throw new OtlpError('The protobuf body has a bad length')
   }
   tag(): [number, number] {
+    if (++this.read.fields > FIELDS_MAX)
+      throw new OtlpError(`The request has more than ${FIELDS_MAX} protobuf fields`, 413)
     const t = this.small()
     return [t >>> 3, t & 7]
   }
@@ -229,7 +266,7 @@ class Reader {
   sub(): Reader {
     const n = this.small()
     if (this.pos + n > this.end) throw new OtlpError('The protobuf body is cut off')
-    const inner = new Reader(this.buf, this.pos + n, this.pos)
+    const inner = new Reader(this.buf, this.read, this.pos + n, this.pos)
     this.pos += n
     return inner
   }
@@ -269,7 +306,7 @@ function resourceSpans(r: Reader, out: Decoded) {
       const attrs: Array<[string, AnyValue]> = []
       while (res.more()) {
         const [f, w] = res.tag()
-        if (f === 1 && w === 2) attrs.push(keyValue(res.sub(), 0))
+        if (f === 1 && w === 2 && attrs.length < ATTRS_MAX) attrs.push(keyValue(res.sub(), 0, out))
         else res.skip(w)
       }
       service = serviceOf(attrs)
@@ -278,7 +315,7 @@ function resourceSpans(r: Reader, out: Decoded) {
       while (ss.more()) {
         const [f, w] = ss.tag()
         if (f === 2 && w === 2) {
-          if (out.spans.length < SPANS_MAX) out.spans.push(span(ss.sub()))
+          if (out.spans.length < SPANS_MAX) out.spans.push(span(ss.sub(), out))
           else {
             ss.skip(w)
             out.over++
@@ -290,7 +327,8 @@ function resourceSpans(r: Reader, out: Decoded) {
   for (let i = start; i < out.spans.length; i++) out.spans[i].service = service
 }
 
-function span(r: Reader): IncomingSpan {
+/** One span, keeping what traces.ts keeps of its attributes and events and skipping the rest. */
+function span(r: Reader, out: Decoded): IncomingSpan {
   const s: IncomingSpan = {
     traceId: '',
     spanId: '',
@@ -304,6 +342,8 @@ function span(r: Reader): IncomingSpan {
     attributes: [],
     events: [],
   }
+  // Exceptions are counted apart, so a span with many events keeps the ones that say what went wrong.
+  let exceptions = 0
   while (r.more()) {
     const [f, w] = r.tag()
     if (f === 1 && w === 2) s.traceId = r.bytes().toString('hex')
@@ -313,9 +353,15 @@ function span(r: Reader): IncomingSpan {
     else if (f === 6 && w === 0) s.kind = r.small()
     else if (f === 7 && w === 1) s.start = r.fixed64()
     else if (f === 8 && w === 1) s.end = r.fixed64()
-    else if (f === 9 && w === 2) s.attributes.push(keyValue(r.sub(), 0))
-    else if (f === 11 && w === 2) s.events.push(event(r.sub()))
-    else if (f === 15 && w === 2) {
+    else if (f === 9 && w === 2 && s.attributes.length < ATTRS_MAX) s.attributes.push(keyValue(r.sub(), 0, out))
+    else if (f === 11 && w === 2 && (exceptions < EVENTS_MAX || s.events.length - exceptions < EVENTS_MAX)) {
+      const e = event(r.sub(), out)
+      const exception = e.name === 'exception'
+      if (exception ? exceptions < EVENTS_MAX : s.events.length - exceptions < EVENTS_MAX) {
+        s.events.push(e)
+        if (exception) exceptions++
+      }
+    } else if (f === 15 && w === 2) {
       const st = r.sub()
       while (st.more()) {
         const [sf, sw] = st.tag()
@@ -328,32 +374,33 @@ function span(r: Reader): IncomingSpan {
   return s
 }
 
-function event(r: Reader) {
+function event(r: Reader, out: Decoded) {
   const e = { at: 0n, name: '', attributes: [] as Array<[string, AnyValue]> }
   while (r.more()) {
     const [f, w] = r.tag()
     if (f === 1 && w === 1) e.at = r.fixed64()
     else if (f === 2 && w === 2) e.name = r.string()
-    else if (f === 3 && w === 2) e.attributes.push(keyValue(r.sub(), 0))
+    else if (f === 3 && w === 2 && e.attributes.length < EVENT_ATTRS_MAX) e.attributes.push(keyValue(r.sub(), 0, out))
     else r.skip(w)
   }
   return e
 }
 
-function keyValue(r: Reader, depth: number): [string, AnyValue] {
+function keyValue(r: Reader, depth: number, out: Decoded): [string, AnyValue] {
   let key = ''
   let value: AnyValue = null
   while (r.more()) {
     const [f, w] = r.tag()
     if (f === 1 && w === 2) key = r.string()
-    else if (f === 2 && w === 2) value = anyValue(r.sub(), depth)
+    else if (f === 2 && w === 2) value = anyValue(r.sub(), depth, out)
     else r.skip(w)
   }
   return [key, value]
 }
 
-function anyValue(r: Reader, depth: number): AnyValue {
-  if (depth > DEPTH_MAX) return null
+function anyValue(r: Reader, depth: number, out: Decoded): AnyValue {
+  if (depth > DEPTH_MAX || out.values <= 0) return null
+  out.values--
   let value: AnyValue = null
   while (r.more()) {
     const [f, w] = r.tag()
@@ -367,9 +414,9 @@ function anyValue(r: Reader, depth: number): AnyValue {
       const pairs: Array<[string, AnyValue]> = []
       while (inner.more()) {
         const [g, x] = inner.tag()
-        if (g === 1 && x === 2) {
-          if (f === 5) items.push(anyValue(inner.sub(), depth + 1))
-          else pairs.push(keyValue(inner.sub(), depth + 1))
+        if (g === 1 && x === 2 && items.length + pairs.length < ITEMS_MAX) {
+          if (f === 5) items.push(anyValue(inner.sub(), depth + 1, out))
+          else pairs.push(keyValue(inner.sub(), depth + 1, out))
         } else inner.skip(x)
       }
       value = f === 5 ? items : Object.fromEntries(pairs)

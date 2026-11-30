@@ -33,9 +33,10 @@ const TRACE_JOB_SPANS_MAX = 2 * TRACE_SPANS_MAX
 const SHOWN_MAX = 500
 /** Traces one job's view reads: the one it was added in, and one per attempt without it. */
 const TRACES_PER_JOB = 10
-const ATTRS_MAX = 64
-const EVENTS_MAX = 16
-const EVENT_ATTRS_MAX = 16
+/** Kept per span, per span of each kind (exceptions and the rest), and per event. */
+export const ATTRS_MAX = 64
+export const EVENTS_MAX = 16
+export const EVENT_ATTRS_MAX = 16
 const NAME_MAX = 200
 const VALUE_MAX = 2048
 const STACK_MAX = 8192

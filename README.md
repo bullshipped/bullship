@@ -125,16 +125,17 @@ settings are in [MCP server](https://bullship.app/docs/mcp/).
 Bullship holds one Redis connection per Redis, however many queues and people there are. Sorting,
 filters and error grouping run as Lua scripts inside Redis and return one page, and job lists
 show each payload's size, so the server never loads a whole queue or every payload. Measured with
-`pnpm bench` on 0.1.2, signed in, against 301 queues, one of them holding 20,000 failed jobs with
+`pnpm bench` on 0.4.0, signed in, against 301 queues, one of them holding 20,000 failed jobs with
 10 KB payloads (264 MB in Redis), on 4 vCPU:
 
-| Measure | Bullship 0.1.2 |
+| Measure | Bullship 0.4.0 |
 | --- | ---: |
-| Memory after start | 96 MB |
-| Peak memory, with 5 people filtering jobs at once | 104 MB |
+| Memory after start | 95 MB |
+| Peak memory, with 5 people searching every job at once | 108 MB |
 | Redis connections | 1 |
-| A page of 100 failed jobs | 27 KB, in 4 ms |
-| A name filter over that queue's newest 5,000 jobs | 24 ms |
+| A page of 100 failed jobs | 27 KB, in 3 ms |
+| A name search over all 20,000 jobs in that queue | 74 ms |
+| A payload text search over all 20,000 jobs | 277 ms |
 
 How it was measured, the full tables, and how to run it yourself are in
 [bench/README.md](https://github.com/bullshipped/bullship/blob/main/bench/README.md).

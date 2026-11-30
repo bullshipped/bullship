@@ -6,9 +6,8 @@ directory: `compare.ts` (`pnpm bench`), `seed.ts` (`pnpm seed`) and `workload.ts
 (`pnpm workload`, the demo workload). `mcp-eval/` scores AI agents on on-call tasks through
 Bullship's MCP server.
 
-The README's figures come from `pnpm bench 300 20000 10` run against the published 0.1.2 package on
-29 Nov 2026 (Linux x64, 4 vCPU, Node 26.13, Valkey 8.1); they agree with the tables below within
-their ranges.
+The README's figures and the first table below come from one `pnpm bench 300 20000 10` run against
+0.4.0 (80183c7) on 30 Nov 2026 (Linux x64, 4 vCPU, Node 26.13, Valkey 8.1).
 
 ## Why memory stays flat
 
@@ -40,32 +39,40 @@ pnpm bench 300 20000 10
 
 | Measure | Sign-in off | Signed in |
 | --- | ---: | ---: |
-| Start until the queue list shows every queue (ms) | 269 (226–277) | 357 (313–378) |
-| Idle RSS after start (MB) | 93 | 96 |
+| Start until the queue list shows every queue (ms) | 240 (214–254) | 306 (284–322) |
+| Idle RSS after start (MB) | 92 | 95 |
 | Redis commands per minute, nobody looking | 619 | 619 |
+| Dashboard CPU, nobody looking (ms a minute) | 45 | 54 |
 | Queue list: peak RSS (MB) | 91 | 100 |
 | Redis connections held | 1 | 1 |
-| Queue list: refresh polled every 2.5 s, median (ms) | 5 (5–6) | 8 |
-| Queue list: polled response size (KB) | 41 | 40 |
-| Redis commands per minute, polled | 5027 | 5052 |
-| Queue list: cold refresh, median (ms) | 10 (10–12) | 12 (12–16) |
-| Queue list: Redis CPU per cold refresh, mean (ms) | 2.4 (2.0–4.6) | 2.2 (2.1–4.8) |
-| Queue list: Redis commands per cold refresh | 5 | 5 |
+| Queue list: refresh polled every 2.5 s, median (ms) | 4 (4–5) | 8 (7–8) |
+| Queue list: polled response size (KB) | 39 | 39 |
+| Redis commands per minute, polled | 4634 | 5108 |
+| Dashboard CPU, polled (ms a minute) | 257 | 347 |
+| Queue list: cold refresh, median (ms) | 9 (9–11) | 11 |
+| Queue list: Redis CPU per cold refresh, mean (ms) | 3.7 (1.9–4.0) | 1.8 (1.6–4.0) |
+| Queue list: Redis commands per cold refresh | 10 | 5 |
 | Failed jobs page: response size (KB) | 27 | 27 |
-| Failed jobs page: median time (ms) | 4 (3–5) | 4 (4–5) |
-| Failed jobs page: peak RSS (MB) | 97 | 104 |
-| Full search: time (ms) | 24 (22–27) | 21 (21–33) |
-| Full search: peak RSS (MB) | 97 | 104 |
-| 5 concurrent searches: peak RSS (MB) | 97 | 104 |
-| RSS after load, 5 s idle (MB) | 97 | 104 |
+| Failed jobs page: median time (ms) | 3 (3–4) | 3 (3–5) |
+| Failed jobs page: peak RSS (MB) | 103 | 108 |
+| Failed jobs page from job 15,001: median time (ms) | 3 | 3 (2–3) |
+| Small queue, its 20 failed jobs: median time (ms) | 2 | 1 (1–2) |
+| Name search, every job: time (ms) | 77 (67–106) | 74 (68–95) |
+| Name search, every job: peak RSS (MB) | 104 | 108 |
+| Name search, every job, 5 at once: peak RSS (MB) | 104 | 108 |
+| Payload text search, every job: time (ms) | 260 (252–299) | 277 (248–339) |
+| Payload text search, every job: peak RSS (MB) | 104 | 108 |
+| Payload text search, every job, 5 at once: peak RSS (MB) | 104 | 108 |
+| RSS after load, 5 s idle (MB) | 104 | 108 |
+| Redis connections held after load | 1 | 1 |
 
 "Nobody looking" counts 5 minutes after the server's first readings and reports them per
 minute, because each queue is reread in full once every 5 minutes, at a turn of its own spread
 over the cycle: a shorter window catches some queues' turns and misses others'. An earlier 60 s
 window gave 46, far too low.
 
-Measured on 29 Nov 2026 on Linux x64, 4 vCPU, Node 26.13, Valkey 8.1, once with sign-in off and
-once signed in as an admin. Start time runs from launching the process until the queue list
+Measured on 0.4.0 (80183c7) on 30 Nov 2026 on Linux x64, 4 vCPU, Node 26.13, Valkey 8.1, once with
+sign-in off and once signed in as an admin. Start time runs from launching the process until the queue list
 shows every queue; with sign-in on, creating the admin account is left out.
 
 The queue-list rows time what the UI polls at once on its home view: the queue list, the attention
@@ -85,7 +92,7 @@ seeded queues get no new jobs, so the queue list and the background readers only
 any queue changed: one `XREAD` per 100 queues. With live workers on a quarter of 20 queues, nobody
 looking costs about 6.5 commands a second (about $33 a month on Upstash pay-as-you-go), and with a
 quarter of 300 queues busy, about 75. With 4 queues (the big one and 3 others,
-`pnpm bench 3 20000 10`) and with 301:
+`pnpm bench 3 20000 10`) and with 301, signed in, measured on 0.1.2 on 29 Nov 2026:
 
 | Measure, 4 → 301 queues | Bullship |
 | --- | ---: |

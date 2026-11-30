@@ -94,7 +94,7 @@ export function UsersSection() {
         </div>
       )}
       <div className="st-table" role="table" aria-label="Members">
-        <div className="st-tr st-th" role="row">
+        <div className="st-tr st-th st-mem" role="row">
           <span role="columnheader">Person</span>
           <span role="columnheader">Role</span>
           <span role="columnheader">Added</span>
@@ -106,7 +106,7 @@ export function UsersSection() {
           const lastAdmin = u.role === 'admin' && admins === 1
           const seen = activity?.lastActive[u.id]
           return (
-            <div className="st-tr" role="row" key={u.id}>
+            <div className="st-tr st-mem" role="row" key={u.id}>
               <span className="who" role="cell">
                 <Avatar name={u.name || u.email} size="lg" />
                 <span className="who-text">

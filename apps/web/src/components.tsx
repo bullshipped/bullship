@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowUp, ChevronRight, Ellipsis, PanelLeftClose, PanelLeftOpen, Search, SearchX } from 'lucide-react'
 import { createPortal } from 'react-dom'
 import { REDACTED, type HealthTone } from '@bullship/shared'
@@ -585,15 +585,34 @@ export interface MenuItem {
 export function RowMenu({ label, items }: { label: string; items: MenuItem[] }) {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
-  useEffect(() => {
+  // Rows sit in tables and cards that clip what overflows them, so the menu is fixed to the
+  // viewport under its button, or above it when the button is too near the bottom. Placed before
+  // the first paint, so it never jumps, and again when the window resizes; scrolling closes it
+  // rather than leaving it behind.
+  useLayoutEffect(() => {
     if (!open) return
+    const place = () => {
+      const menu = ref.current?.querySelector<HTMLElement>('.menu')
+      const r = ref.current?.querySelector('.row-more')?.getBoundingClientRect()
+      if (!menu || !r) return
+      const below = r.bottom + 4 + menu.offsetHeight <= innerHeight - 8 || r.top - 4 - menu.offsetHeight < 8
+      menu.style.top = `${below ? r.bottom + 4 : r.top - 4 - menu.offsetHeight}px`
+      menu.style.right = `${document.documentElement.clientWidth - r.right}px`
+      menu.style.transformOrigin = below ? 'top right' : 'bottom right'
+    }
+    place()
     const onDown = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && setOpen(false)
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false)
+    const close = () => setOpen(false)
     document.addEventListener('mousedown', onDown)
     document.addEventListener('keydown', onKey)
+    window.addEventListener('scroll', close, true)
+    window.addEventListener('resize', place)
     return () => {
       document.removeEventListener('mousedown', onDown)
       document.removeEventListener('keydown', onKey)
+      window.removeEventListener('scroll', close, true)
+      window.removeEventListener('resize', place)
     }
   }, [open])
   return (
@@ -609,7 +628,7 @@ export function RowMenu({ label, items }: { label: string; items: MenuItem[] }) 
         <Ellipsis size={16} aria-hidden="true" />
       </button>
       {open && (
-        <div className="menu emenu ji-menu" role="menu">
+        <div className="menu emenu ji-menu row-menu" role="menu">
           {items.map((it) => (
             <button
               key={it.label}

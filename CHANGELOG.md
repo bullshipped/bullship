@@ -13,6 +13,14 @@ Bullship's releases, newest first. Upgrading is described in the docs under
 - The connection name lines up with the page's top bar, and the connection and account menus open
   above the page's tables instead of underneath them.
 
+### Settings
+- The `⋯` menu beside Reset password, and the one on API tokens and alert destinations, opens in
+  full on top of the page. On the last row it used to be cut off by the table's edge, so its
+  Remove item couldn't be seen. Near the bottom of the window it opens upwards.
+- Members and API tokens fit narrower windows: they drop Added and Last used first, then put a
+  row's role and buttons on a second line, instead of cutting off the buttons at the row's end. On
+  a phone the list of settings sits above the section.
+
 ## 0.3.2 (2026-11-29)
 
 ### Site

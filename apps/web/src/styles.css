@@ -778,6 +778,8 @@ button.above-chip:hover:not(:disabled) { background: var(--fg); opacity: 0.9; }
 button.icon-sm { width: 28px; padding: 0; }
 .emenu-wrap { position: relative; }
 .emenu { top: calc(100% + 4px); right: 0; width: 248px; }
+/* Fixed to the viewport by RowMenu, so the table or card around the row can't clip it. */
+.emenu.row-menu { position: fixed; }
 .emenu button { width: 100%; }
 .emenu button.indent { padding-left: 30px; }
 .emenu button:disabled { color: var(--faint); }
@@ -1319,6 +1321,8 @@ button.cn-add { height: var(--control-h); }
 .st-page { max-width: 1120px; gap: 24px; }
 .st-grid { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 40px; align-items: start; }
 .st-nav { position: sticky; top: 64px; display: grid; gap: 18px; }
+/* On a phone the sections list sits above the section, like the sidebar above the page. */
+@media (max-width: 760px) { .st-grid { grid-template-columns: minmax(0, 1fr); gap: 24px; } .st-nav { position: static; } }
 .st-group { display: grid; gap: 1px; }
 .st-group-label { padding: 0 10px 6px; color: var(--faint); font-size: 11.5px; }
 .st-nav a { display: flex; align-items: center; gap: 9px; height: 32px; padding: 0 10px; border-radius: 6px; color: var(--muted); font-size: 13.5px; }
@@ -1375,6 +1379,35 @@ button.row-more { width: var(--control-h); height: var(--control-h); flex: none;
 .st-who-name > .truncate { min-width: 0; }
 .st-you { flex: none; margin-left: 8px; padding: 1px 6px; border-radius: 4px; background: var(--hover); color: var(--muted); font-size: 11px; font-weight: 500; }
 .st-tr.st-tok { grid-template-columns: minmax(260px, 1fr) 90px 110px 110px 40px; }
+/*
+ * Members and API tokens drop their least needed columns as their table narrows, and then put a
+ * row's controls on a second line, so every row fits its table and nothing at its end is cut off.
+ * The widths are each row's columns, gaps and padding added up.
+ */
+.st-table { container-type: inline-size; }
+@container (max-width: 811px) {
+  .st-tr.st-mem { grid-template-columns: minmax(200px, 1fr) 120px 110px 150px; }
+  .st-mem > :nth-child(3) { display: none; }
+}
+@container (max-width: 655px) {
+  .st-tr.st-mem { grid-template-columns: minmax(160px, 1fr) 120px 150px; }
+  .st-mem > :nth-child(4) { display: none; }
+}
+@container (max-width: 493px) {
+  .st-tr.st-mem { grid-template-columns: 120px minmax(0, 1fr); }
+  .st-mem > :first-child { grid-column: 1 / -1; }
+  .st-mem.st-th { position: absolute; width: 1px; height: 1px; padding: 0; border: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+}
+@container (max-width: 697px) {
+  .st-tr.st-tok { grid-template-columns: minmax(200px, 1fr) 90px 110px 40px; }
+  .st-tok > :nth-child(4) { display: none; }
+}
+@container (max-width: 515px) {
+  .st-tr.st-tok { grid-template-columns: 90px minmax(0, 1fr) 40px; }
+  .st-tok > :first-child { grid-column: 1 / 3; }
+  .st-tok > :nth-child(5) { grid-area: 1 / 3; }
+  .st-tok.st-th { position: absolute; width: 1px; height: 1px; padding: 0; border: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+}
 .st-tok-name { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .st-tok-name .who-text { display: grid; min-width: 0; }
 .st-tok-sub { font-size: 12px; }

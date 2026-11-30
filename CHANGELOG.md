@@ -5,6 +5,10 @@ Bullship's releases, newest first. Upgrading is described in the docs under
 
 ## Unreleased
 
+### Upgrading
+- The Docker image tag `:0.3` stays on 0.3.2. Change it to `:0.4`, in `docker run` or in
+  `compose.yaml`, to get this release and its patches.
+
 ### Sidebar
 - The sidebar collapses to a narrow rail of icons, from the button at the start of every page's
   top bar or the `[` key, and opens again the same way. Each queue keeps its health dot, Alerts

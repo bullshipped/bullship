@@ -97,6 +97,10 @@ export async function openPostgres(url: string, schema = SCHEMA): Promise<Db & {
   })
   // A database that drops idle connections must not stop Bullship; the pool opens new ones.
   pool.on('error', (error) => console.error(`PostgreSQL: ${error.message}`))
+  // The pool listens only to idle connections. One held by a transaction or Better Auth's Kysely
+  // that the database ends emits 'error' too, and without a listener that would end the process;
+  // its query fails with the error and answers 503.
+  pool.on('connect', (client) => client.on('error', () => {}))
   try {
     await pool.query(`CREATE SCHEMA IF NOT EXISTS ${schema}`)
   } catch (error) {

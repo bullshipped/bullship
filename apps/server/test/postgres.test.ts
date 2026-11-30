@@ -12,7 +12,7 @@ import { AuditLog } from '../src/audit.ts'
 import { createAuth } from '../src/auth.ts'
 import { ConnectionMonitor } from '../src/connection-health.ts'
 import { ConnectionStore } from '../src/connections.ts'
-import { dbFiles, Lease, openPostgres } from '../src/db.ts'
+import { DatabaseError, dbFiles, Lease, openPostgres } from '../src/db.ts'
 import { HistoryService } from '../src/history.ts'
 import { QueueService } from '../src/queues.ts'
 import { RedactionStore } from '../src/redaction.ts'
@@ -295,5 +295,27 @@ test('a database that goes away answers 503 without its details, and works again
   } finally {
     await admin.end()
     await c.close()
+  }
+})
+
+test('a connection the database ends while a transaction holds it fails that transaction only', { skip }, async () => {
+  const db = await openPostgres(url!, await schemaFor('held'))
+  const admin = new pg.Client({ connectionString: url })
+  await admin.connect()
+  try {
+    await assert.rejects(
+      db.tx(async (tx) => {
+        const { pid } = (await tx.get<{ pid: number }>('SELECT pg_backend_pid() AS pid'))!
+        // Waits until the backend has gone, so the held connection hears it between queries.
+        await admin.query('SELECT pg_terminate_backend($1, 5000)', [pid])
+        await new Promise((resolve) => setTimeout(resolve, 50))
+        await tx.get('SELECT 1')
+      }),
+      DatabaseError
+    )
+    assert.deepEqual(await db.get('SELECT 1 AS one'), { one: 1 })
+  } finally {
+    await admin.end()
+    await db.close()
   }
 })

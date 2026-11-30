@@ -67,6 +67,14 @@ Bullship's releases, newest first. Upgrading is described in the docs under
 - Until queues have enough jobs to compare run times, the default order puts the busiest first
   instead of A to Z, so sorting by Queue now changes what you see.
 
+### MCP
+- `get_job` takes `trace: true` to return the job's trace as well. Agents get the same spans as
+  the Trace tab: the request that added the job, each attempt and the calls inside it, one line
+  each with its start, duration and error. Up to 100 spans are listed. Attributes and events,
+  redacted like the Trace tab, are shown for the call `traceCall` names and up to four other
+  calls that failed, with each value cut at 1,000 characters. With traces off, `trace` says so
+  instead of being left out.
+
 ## 0.4.1 (2026-11-30)
 
 ### Sign-in

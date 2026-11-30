@@ -201,6 +201,35 @@ test('shows the request that added a job, each attempt and the failing call, wit
       assert.ok(!raw.includes(secret), `${secret} in ${file}`)
   }
 
+  // An agent asking get_job for the trace gets the same spans as lines, and the failed calls' attributes.
+  const res = await fetch(`${base}/api/mcp`, {
+    method: 'POST',
+    headers: { origin: base, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'get_job', arguments: { queue: 'invoices', id: job.id, trace: true } },
+    }),
+  })
+  const mcp = JSON.parse(((await res.json()) as any).result.content[0].text).trace
+  assert.deepEqual(
+    mcp.spans.map((l: string) => l.split(' · ')[0]),
+    names
+  )
+  assert.equal(mcp.spans.filter((l: string) => l.includes(' · attempt')).length, 2)
+  assert.ok(
+    mcp.spans.some((l: string) => /^ {6}UPDATE invoices · worker · \+.* · FAILED: canceling statement/.test(l)),
+    mcp.spans.join('\n')
+  )
+  const updates = mcp.details.filter((d: any) => d.span.startsWith('UPDATE invoices'))
+  assert.equal(updates.length, 2, 'both attempts’ failed calls have details')
+  assert.equal(updates[0].attributes['db.statement'], `UPDATE invoices SET token = '${REDACTED}' WHERE id = 1`)
+  assert.ok(
+    mcp.details.every((d: any) => d.span.startsWith('UPDATE invoices')),
+    'calls that went well, and the attempts whose stack attemptList has, are lines only'
+  )
+
   // A field hidden later is hidden in spans stored before.
   assert.equal(attr(update, 'app.customer'), 'acme')
   redaction.set({ defaults: true, fields: ['customer'] })

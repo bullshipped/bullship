@@ -22,6 +22,7 @@ import {
   type JobListResponse,
   type JobLogsResponse,
   type JobSummary,
+  type JobTraceResponse,
   type QueueDetail,
   type QueueListResponse,
   type QueueSummary,
@@ -50,6 +51,11 @@ const ICON = {
 const MAX_IN_FLIGHT = 4
 /** Characters of job data, return values and traces a tool answer includes. */
 const TEXT_MAX = 4_000
+/** Spans get_job lists with trace on, and failed spans it gives attributes and events for. */
+const TRACE_LINES = 100
+const TRACE_DETAILS = 5
+/** Characters of one span attribute or event value. */
+const ATTR_MAX = 1_000
 
 interface Tool {
   name: string
@@ -134,6 +140,41 @@ function jobLine(j: JobSummary) {
     ...(j.failedReason && { error: j.failedReason }),
     ...(j.delay && { delayMs: j.delay }),
     ...(j.priority && { priority: j.priority }),
+  }
+}
+
+/**
+ * A job's trace for an agent: one line per span in tree order, indented by depth, with its start
+ * after the first span and its duration; then the attributes and events of the call traceCall
+ * names and of the newest other calls that failed.
+ */
+function traceOf(r: JobTraceResponse, culprit?: string) {
+  if (!r.spans.length) return 'No spans for this job: its app may not send traces, or they are past retention.'
+  const first = Math.min(...r.spans.map((s) => s.start))
+  const shown = r.spans.slice(0, TRACE_LINES)
+  const cut = (v: string) => (v.length > ATTR_MAX ? `${v.slice(0, ATTR_MAX)}…` : v)
+  const pairs = (attrs: Array<[string, string]>) => Object.fromEntries(attrs.map(([k, v]) => [k, cut(v)]))
+  const detailed = [
+    ...shown.filter((s) => s.id === culprit),
+    // The job's own spans are left out: their error and stack trace are in attemptList already.
+    ...shown.filter((s) => s.error && !s.job && s.id !== culprit).sort((a, b) => b.start - a.start),
+  ].slice(0, TRACE_DETAILS)
+  return {
+    spans: shown.map(
+      (s) =>
+        `${'  '.repeat(s.depth)}${s.name} · ${s.service} · +${took(Math.round(s.start - first))} · ${took(Math.round(s.duration))}` +
+        (s.job === 'add' ? ' · added the job' : s.job === 'process' ? ' · attempt' : '') +
+        (s.error ? ` · FAILED${s.message ? `: ${s.message}` : ''}` : '')
+    ),
+    ...(r.spans.length > shown.length && { moreSpans: r.spans.length - shown.length }),
+    ...(r.truncated && { note: 'A trace reached 2,000 spans, so its later spans were not kept.' }),
+    details: detailed.map((s) => ({
+      span: `${s.name} · ${s.service} · +${took(Math.round(s.start - first))}`,
+      attributes: pairs(s.attributes),
+      ...(s.events.length && {
+        events: s.events.map((e) => ({ name: e.name, ...pairs(e.attributes) })),
+      }),
+    })),
   }
 }
 
@@ -265,12 +306,26 @@ const TOOLS: Tool[] = [
     name: 'get_job',
     title: 'Get a job',
     description:
-      "One job: its state, times, each attempt's error and stack trace, its data and options, and the return value. When Bullship receives traces, traceCall names the call in the latest attempt that failed, or else took longest, such as a database query that timed out. Long fields are cut at 4,000 characters.",
+      "One job: its state, times, each attempt's error and stack trace, its data and options, and the return value. When Bullship receives traces, traceCall names the call in the latest attempt that failed, or else took longest, such as a database query that timed out. Set trace to true for every call in the job's trace: the request that added it and each attempt's calls, one line each with its start and duration, and the attributes and events of the calls that failed. Long fields are cut at 4,000 characters.",
     role: 'viewer',
-    properties: JOB,
+    properties: {
+      ...JOB,
+      trace: { type: 'boolean', description: `Also return the job's trace, up to ${TRACE_LINES} spans` },
+    },
     required: ['queue', 'id'],
     async run(a, call) {
-      const j = (await call(`${await qp(a, call)}/jobs/${enc(str(a, 'id')!)}`)) as JobDetail
+      if (a.trace !== undefined && typeof a.trace !== 'boolean') throw new ToolError('trace must be true or false')
+      const path = `${await qp(a, call)}/jobs/${enc(str(a, 'id')!)}`
+      const j = (await call(path)) as JobDetail
+      const trace = a.trace
+        ? await call(`${path}/trace`).then(
+            (r) => traceOf(r as JobTraceResponse, j.trace?.culprit?.id),
+            (e: unknown) => {
+              if (e instanceof ToolError) return e.message
+              throw e
+            }
+          )
+        : undefined
       return {
         id: j.id,
         name: j.name,
@@ -307,6 +362,7 @@ const TOOLS: Tool[] = [
             message: j.trace.culprit.message,
           },
         }),
+        ...(trace !== undefined && { trace }),
       }
     },
   },

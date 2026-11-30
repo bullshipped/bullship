@@ -448,3 +448,96 @@ test('MCP removes failed jobs only by an exact name, and only once the count is 
   assert.deepEqual(await failed(), keep.sort())
   for (const id of junk) assert.equal(await redis.exists(`${prefix}:q:${id}`), 0)
 })
+
+test('editing and duplicating a job keep numbers JavaScript would round exactly as stored', async () => {
+  const id = (await call('POST', '/jobs', { name: 'snowflake' })).body.id as string
+  const key = `${prefix}:q:${id}`
+  // As a producer in another language writes it: a 64-bit id, a number past 2^53, a trailing zero.
+  await redis.hset(key, 'data', '{"userId":1234567890123456789,"cents":9007199254740993,"price":1.10}')
+
+  const copy = (await call('POST', `/jobs/${id}/duplicate`)).body.id as string
+  assert.equal(
+    await redis.hget(`${prefix}:q:${copy}`, 'data'),
+    '{"userId":1234567890123456789,"cents":9007199254740993,"price":1.10}'
+  )
+
+  // The page sends the edited text as it was typed; only price changes.
+  const res = await app.request(`${base}/api/c/t/queues/q/jobs/${id}/data`, {
+    method: 'PUT',
+    headers: { origin: base, 'content-type': 'application/json' },
+    body: '{"data":{"userId":1234567890123456789,"cents":9007199254740993,"price":1.15}}',
+  })
+  assert.equal(res.status, 200)
+  assert.equal(await redis.hget(key, 'data'), '{"userId":1234567890123456789,"cents":9007199254740993,"price":1.15}')
+})
+
+test('duplicating a job with a deduplication id adds a copy and leaves the original alone', async () => {
+  const { Queue } = await import('bullmq')
+  const queue = new Queue('dd', { connection: redis, prefix })
+  try {
+    const simple = await queue.add('sync', { n: 1 }, { deduplication: { id: 'customer-9' } })
+    // Replace mode: BullMQ deletes a delayed job holding the id when another job with it is added.
+    const debounced = await queue.add(
+      'sync',
+      { n: 2 },
+      { delay: 60_000, deduplication: { id: 'order-1', ttl: 60_000, replace: true, extend: true } }
+    )
+    for (const job of [simple, debounced]) {
+      const res = await app.request(`${base}/api/c/t/queues/dd/jobs/${job.id}/duplicate`, {
+        method: 'POST',
+        headers: { origin: base },
+      })
+      const copy = ((await res.json()) as { id: string }).id
+      assert.notEqual(copy, job.id)
+      assert.ok(await redis.exists(`${prefix}:dd:${copy}`))
+      assert.ok(await redis.exists(`${prefix}:dd:${job.id}`), `job ${job.id} is still there`)
+    }
+    assert.notEqual(
+      await redis.zscore(`${prefix}:dd:delayed`, debounced.id!),
+      null,
+      'the debounced job still waits its delay'
+    )
+  } finally {
+    await queue.close()
+  }
+})
+
+test('deleting a parent job, alone or in bulk, keeps its children in their queues', async () => {
+  const { FlowProducer } = await import('bullmq')
+  const flows = new FlowProducer({ connection: redis, prefix })
+  try {
+    const add = (name: string) =>
+      flows.add({ name, queueName: 'parents', children: [{ name: 'kid', queueName: 'kids', data: {} }] })
+    const one = await add('one')
+    const two = await add('two')
+    const detail = await app.request(`${base}/api/c/t/queues/parents/jobs/${one.job.id}`)
+    assert.equal(((await detail.json()) as { children: number }).children, 1)
+
+    const remove = (path: string, body?: unknown) =>
+      app.request(`${base}/api/c/t/queues/parents${path}`, {
+        method: 'POST',
+        headers: { origin: base, 'content-type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      })
+    assert.equal((await remove(`/jobs/${one.job.id}/remove`)).status, 200)
+    assert.equal((await remove('/jobs-bulk/remove', { ids: [two.job.id] })).status, 200)
+    assert.equal(await redis.exists(`${prefix}:parents:${one.job.id}`, `${prefix}:parents:${two.job.id}`), 0)
+    for (const kid of [one.children![0].job, two.children![0].job])
+      assert.notEqual(await redis.lpos(`${prefix}:kids:wait`, kid.id!), null, `child ${kid.id} still waits`)
+  } finally {
+    await flows.close()
+  }
+})
+
+test('adding a job keeps numbers in its data exactly as sent', async () => {
+  const res = await app.request(`${base}/api/c/t/queues/q/jobs`, {
+    method: 'POST',
+    headers: { origin: base, 'content-type': 'application/json' },
+    body: '{"name":"snowflake","data":{"userId":1234567890123456789,"price":1.10},"delay":1000.0,"attempts":2}',
+  })
+  assert.equal(res.status, 200)
+  const key = `${prefix}:q:${((await res.json()) as { id: string }).id}`
+  assert.equal(await redis.hget(key, 'data'), '{"userId":1234567890123456789,"price":1.10}')
+  assert.equal(JSON.parse((await redis.hget(key, 'opts'))!).attempts, 2)
+  assert.equal(await redis.hget(key, 'delay'), '1000')
+})

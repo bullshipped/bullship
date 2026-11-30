@@ -1777,11 +1777,19 @@ export class QueueService {
   async jobDetail(connectionId: string, queue: string, id: string): Promise<JobDetail> {
     const redis = await this.pool.get(connectionId)
     const base = this.queueKey(connectionId, queue)
-    const [row, state] = await Promise.all([
+    const [row, state, kids] = await Promise.all([
       scripts(redis).bsDetail(`${base}${id}`, `${base}${id}:logs`, LIMITS.maxFieldBytes) as Promise<
         Array<string | number>
       >,
       jobState(redis, base, id),
+      // A parent's children, in any queue: still to run, finished, and failed.
+      redis
+        .pipeline()
+        .scard(`${base}${id}:dependencies`)
+        .hlen(`${base}${id}:processed`)
+        .hlen(`${base}${id}:failed`)
+        .zcard(`${base}${id}:unsuccessful`)
+        .exec(),
     ])
     if (Number(row[0]) !== 1) throw new NotFoundError(`Job not found: ${id}`)
     const field = (value: unknown, bytes: unknown): TextField => {
@@ -1863,6 +1871,7 @@ export class QueueService {
       returnvalue: returnvalue && redactField(returnvalue, rules, rules.returnvalue).field,
       attempts,
       parent: parentId && parentQueue ? { queue: parentQueue, id: parentId } : undefined,
+      children: (kids ?? []).reduce((n, [, count]) => n + (Number(count) || 0), 0),
       logCount: Number(row[20]),
       worker: processedBy || undefined,
       redacted: data.hidden || undefined,
@@ -2330,7 +2339,7 @@ export class QueueService {
    * nothing. skipVersionCheck saves an INFO per write, but makes BullMQ take Redis for 5.0, where its
    * getState and isJobInState copy whole lists into Lua: writes find states with jobState instead.
    */
-  async mutate<T>(connectionId: string, queue: string, action: (q: Queue) => Promise<T>): Promise<T> {
+  async mutate<T>(connectionId: string, queue: string, action: (q: Queue, redis: Redis) => Promise<T>): Promise<T> {
     const redis = await this.pool.get(connectionId)
     if (!(await redis.exists(`${this.queueKey(connectionId, queue)}meta`)))
       throw new NotFoundError(`Queue not found: ${queue}`)
@@ -2343,7 +2352,7 @@ export class QueueService {
     })
     q.on('error', () => {})
     try {
-      return await action(q)
+      return await action(q, redis)
     } finally {
       await q.close().catch(() => {})
       // Some writes (drain, changePriority) add no event, so changedQueues hears of them from here.

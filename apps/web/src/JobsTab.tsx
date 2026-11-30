@@ -510,7 +510,8 @@ export function JobsTab(props: {
       title: `Delete ${bulk.count} ${filtered ? 'matching ' : ''}${state} jobs?`,
       body: (
         <p>
-          Permanently deletes them from {queue}. There is no undo.{bulk.note}
+          Permanently deletes them from {queue}. There is no undo.{bulk.note} Child jobs of a deleted parent are kept
+          and still run.
         </p>
       ),
       confirmLabel: `Delete ${bulk.count}`,
@@ -903,7 +904,12 @@ export function JobsTab(props: {
               onClick={() =>
                 ask({
                   title: `Delete ${formatCount(selected.size)} jobs?`,
-                  body: <p>Deletes the selected jobs from {queue}. This cannot be undone.</p>,
+                  body: (
+                    <p>
+                      Deletes the selected jobs from {queue}. This cannot be undone. Child jobs of a deleted parent are
+                      kept and still run.
+                    </p>
+                  ),
                   confirmLabel: 'Delete',
                   danger: true,
                 }).then((ok) => void (ok && onSelected('remove', 'Deleted')))

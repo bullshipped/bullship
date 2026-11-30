@@ -36,7 +36,9 @@ import {
   HISTORY_SORTS,
   JOB_SORTS,
   JOB_STATES,
+  isRawNumber,
   JOB_TABS,
+  parseExact,
   QUEUE_FILTERS,
   QUEUE_SORTS,
 } from '@bullship/shared'
@@ -541,34 +543,47 @@ export function createApi(
       const { job, state } = await jobIn(queue, id)
       if (action === 'retry') await job.retry(state === 'completed' ? 'completed' : 'failed')
       else if (action === 'promote') await job.promote()
-      else await job.remove()
+      // BullMQ would also delete a parent's children, in any queue; they stay and still run.
+      else await job.remove({ removeChildren: false })
     })
     return c.json({ ok: true })
   })
 
-  /** Adds a new job with the same name, data and options. Returns the new job's id. */
+  /**
+   * Adds a new job with the same name, data and options, except deduplication. Returns the new
+   * job's id. The data is copied from its stored text, so numbers JavaScript would round stay exact.
+   */
   q.post('/:queue/jobs/:id/duplicate', async (c) => {
     const id = c.req.param('id')
-    const newId = await service.mutate(c.req.param('conn')!, c.req.param('queue'), async (queue) => {
+    const newId = await service.mutate(c.req.param('conn')!, c.req.param('queue'), async (queue, redis) => {
       const { job } = await jobIn(queue, id)
       if (service.hidesData(job.data)) throw new BadRequest(HIDDEN_DATA)
       if (typeof job.name !== 'string') throw new UnreadableJob(`Job ${id} has no name, so BullMQ can't add a copy`)
-      // A custom jobId would make BullMQ return the existing job; repeat options belong to a scheduler.
+      // A custom jobId, or a deduplication id another job still holds, would make BullMQ add nothing
+      // and return that job; with replace on it would delete it instead. Repeat options belong to a
+      // scheduler.
       const {
         jobId: _jobId,
         repeat: _repeat,
         repeatJobKey: _key,
         parent: _parent,
+        deduplication: _dedup,
+        debounce: _debounce,
         ...opts
       } = job.opts as Record<string, unknown>
-      return (await queue.add(job.name, job.data, opts)).id
+      const data = await redis.hget(queue.toKey(id), 'data')
+      return (await queue.add(job.name, data ? parseExact(data) : {}, opts)).id
     })
     return c.json({ id: newId })
   })
 
   /** Adds a job: body { name, data?, delay?, priority?, attempts? }. Returns the new job's id. */
   q.post('/:queue/jobs', async (c) => {
-    const body = ((await c.req.json().catch(() => undefined)) ?? {}) as Record<string, unknown>
+    // Parsed keeping each number's text, so ids past 2^53 in the data aren't rounded.
+    const body = ((await c.req
+      .text()
+      .then(parseExact)
+      .catch(() => undefined)) ?? {}) as Record<string, unknown>
     const name = typeof body.name === 'string' ? body.name.trim() : ''
     if (!name) throw new BadRequest('Give the job a name')
     const opts = {
@@ -609,8 +624,12 @@ export function createApi(
   /** Replaces the job's data (body { data }) with BullMQ's updateData. */
   q.put('/:queue/jobs/:id/data', async (c) => {
     const id = c.req.param('id')
-    const body = (await c.req.json().catch(() => undefined)) as { data?: unknown } | undefined
-    if (!body || !('data' in body)) throw new BadRequest('Give the new data as { data }')
+    // Parsed keeping each number's text, so ids past 2^53 aren't rounded on the way to Redis.
+    const body = (await c.req
+      .text()
+      .then(parseExact)
+      .catch(() => undefined)) as { data?: unknown } | undefined
+    if (!body || typeof body !== 'object' || !('data' in body)) throw new BadRequest('Give the new data as { data }')
     await service.mutate(c.req.param('conn')!, c.req.param('queue'), async (queue) => {
       const { job, state } = await jobIn(queue, id)
       if (service.hidesData(job.data)) throw new BadRequest(HIDDEN_DATA)
@@ -654,7 +673,7 @@ export function createApi(
               } else if (action === 'promote') {
                 if (state !== 'delayed') throw new Error()
                 await job.promote()
-              } else await job.remove()
+              } else await job.remove({ removeChildren: false })
               done++
             } catch {
               skipped.push(id)
@@ -1092,7 +1111,8 @@ function num(c: Context, name: string, fallback: number): number {
 /** A whole number from a JSON body, at least min (and at most max); undefined when left out. */
 function whole(value: unknown, what: string, min: number, max = Number.MAX_SAFE_INTEGER): number | undefined {
   if (value === undefined || value === null || value === '') return undefined
-  const n = Number(value)
+  // parseExact keeps a number such as 1000.0 or 1e3 as its text.
+  const n = Number(isRawNumber(value) ? value.rawJSON : value)
   if (!Number.isInteger(n) || n < min || n > max)
     throw new BadRequest(
       `${what} must be a whole number from ${min}${max < Number.MAX_SAFE_INTEGER ? ` to ${max}` : ' up'}`

@@ -53,6 +53,21 @@ Bullship's releases, newest first. Upgrading is described in the docs under
 - When the oldest attempts have no times, the page says why under the timeline instead of only in
   a tooltip: BullMQ trimmed their events (with the time of the oldest event the stream keeps and
   its `streams.events.maxLen`), or they are further back than Bullship reads for one job.
+- Editing a job's data, duplicating a job, and its Data, Return value and Options tabs keep every
+  number as stored. Before, integers past 2^53, such as 64-bit ids written by producers in other
+  languages, lost their last digits and `1.10` became `1.1`: saving an edit to one field wrote the
+  rounded numbers of every field back to Redis, Duplicate queued a copy with them, and Add job
+  rounded the numbers typed into its data. A browser older than Safari 18.4 or Firefox 135 shows
+  such data as stored text and can't save it.
+- Duplicate leaves out the job's deduplication option, so it always adds a copy. Before, while the
+  original still held its deduplication id it added nothing and opened the original as if it were
+  the copy, and with `replace` on it deleted the original delayed job instead.
+- Deleting a parent job, from its page or in bulk, keeps its child jobs, in whatever queue: those
+  that haven't run still run. Before, BullMQ deleted them all with it and the dialog didn't say
+  so. The dialog now says how many children the job has and that they stay, and for a child, that
+  its parent stops waiting for it.
+- A job whose data or return value is a list shows a row per item. Before, it said "No data" or "No
+  return value".
 
 ### Flows
 - An opened flow lists each parent's jobs in the order they started, earliest first, with jobs

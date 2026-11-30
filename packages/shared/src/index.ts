@@ -365,6 +365,8 @@ export interface JobDetail {
   returnvalue?: TextField
   attempts: JobAttempt[]
   parent?: { queue: string; id: string }
+  /** How many child jobs this job has in flows, in any queue, whether or not they have run. */
+  children: number
   logCount: number
   /** processedBy: the worker's name option, or its connection name. */
   worker?: string
@@ -557,6 +559,7 @@ export * from './verdict.ts'
 export * from './grouping.ts'
 export * from './alerts.ts'
 export * from './history.ts'
+export * from './json.ts'
 import type { GroupingSettings, QueueGroup } from './grouping.ts'
 
 /** One job in a flow, in depth-first order, each parent's children in the order they started. */

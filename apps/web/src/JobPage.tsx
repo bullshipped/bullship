@@ -6,7 +6,7 @@
 import { Check, Clock, Copy, Pencil, RotateCcw, Trash2, Zap } from 'lucide-react'
 import { Fragment, useEffect, useState, type ReactNode } from 'react'
 import type { JobAttempt, JobDetail, JobLogsResponse, TextField } from '@bullship/shared'
-import { JOB_TABS } from '@bullship/shared'
+import { JOB_TABS, parseExact } from '@bullship/shared'
 import { api, formatBytes, formatCount, post, usePolled } from './api.ts'
 import { useDenied } from './auth.tsx'
 import { Elapsed, Frame, KV, NotFound, Pager, QueueName, RowMenu, Skeleton, useConfirm } from './components.tsx'
@@ -21,7 +21,7 @@ const LOG_PAGE = 200
 export function pretty(field: TextField): string {
   if (field.truncated) return field.value
   try {
-    return JSON.stringify(JSON.parse(field.value), null, 2)
+    return JSON.stringify(parseExact(field.value), null, 2)
   } catch {
     return field.value
   }
@@ -559,9 +559,9 @@ function DataView({
             onClick={() => {
               let value: unknown
               try {
-                value = JSON.parse(draft)
+                value = parseExact(draft)
               } catch (e) {
-                setErr(`Not valid JSON: ${(e as Error).message}`)
+                setErr(e instanceof SyntaxError ? `Not valid JSON: ${e.message}` : (e as Error).message)
                 return
               }
               onSave(value).then(
@@ -611,7 +611,7 @@ function FieldKV({ field, empty }: { field: TextField; empty: string }) {
     )
   let value: unknown = field.value
   try {
-    value = JSON.parse(field.value)
+    value = parseExact(field.value)
   } catch {}
   return <KV value={value} empty={empty} />
 }
@@ -756,9 +756,21 @@ export function JobPage({
       await ask({
         title: `Delete job #${id}?`,
         body: (
-          <>
+          <p>
             Its data and logs are deleted from <code>{queue}</code>.
-          </>
+            {job?.children === 1 &&
+              ' Its child job is not deleted: it stays in its queue, and still runs if it hasn’t yet.'}
+            {!!job?.children &&
+              job.children > 1 &&
+              ` Its ${formatCount(job.children)} child jobs are not deleted: they stay in their queues, and any that haven’t run still run.`}
+            {job?.parent && (
+              <>
+                {' '}
+                If its parent #{job.parent.id} in <code>{job.parent.queue}</code> still waits for it, the parent stops
+                waiting and runs once its other children finish.
+              </>
+            )}
+          </p>
         ),
         confirmLabel: 'Delete job',
         danger: true,

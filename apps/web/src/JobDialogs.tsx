@@ -2,7 +2,7 @@
 // shared dialog; the submit button stays disabled until the form is valid.
 import { Check, ChevronDown } from 'lucide-react'
 import { useState } from 'react'
-import type { JobDetail } from '@bullship/shared'
+import { parseExact, type JobDetail } from '@bullship/shared'
 import { api, usePolled } from './api.ts'
 import { Dialog, Field, InputBox } from './Dialog.tsx'
 import { wall } from './prefs.ts'
@@ -94,9 +94,9 @@ export function AddJobDialog({
   let parsed: unknown
   let dataError: string | undefined
   try {
-    parsed = JSON.parse(data || '{}')
+    parsed = parseExact(data || '{}')
   } catch (e) {
-    dataError = `Not valid JSON: ${(e as Error).message}`
+    dataError = e instanceof SyntaxError ? `Not valid JSON: ${e.message}` : (e as Error).message
   }
   const d = delayOr(delay, unit)
   const p = wholeOr(priority, 0, PRIORITY_MAX)

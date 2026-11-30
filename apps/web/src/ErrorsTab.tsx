@@ -221,7 +221,12 @@ export function ErrorsTab(props: {
           }
         : {
             title: `Delete ${n} failed jobs?`,
-            body: <p>Permanently deletes the jobs that failed with this error from {queue}. This cannot be undone.</p>,
+            body: (
+              <p>
+                Permanently deletes the jobs that failed with this error from {queue}. This cannot be undone. Child jobs
+                of a deleted parent are kept.
+              </p>
+            ),
             confirmLabel: `Delete ${n}`,
             danger: true,
           }

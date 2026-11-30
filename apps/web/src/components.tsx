@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { ArrowUp, ChevronRight, Ellipsis, PanelLeftClose, PanelLeftOpen, Search, SearchX } from 'lucide-react'
 import { createPortal } from 'react-dom'
-import { REDACTED, type HealthTone } from '@bullship/shared'
+import { isRawNumber, REDACTED, type HealthTone } from '@bullship/shared'
 import { useReach } from './api.ts'
 import { setRail, usePrefs, wall } from './prefs.ts'
 import { isTyping, useRoute } from './router.ts'
@@ -596,11 +596,13 @@ export function NotFound({ title, children, back }: { title: ReactNode; children
 export function KV({ value, empty }: { value: unknown; empty: string }) {
   const rows: Array<[string, unknown]> = []
   const walk = (v: unknown, key: string) => {
-    if (v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length) {
+    if (v && typeof v === 'object' && !Array.isArray(v) && !isRawNumber(v) && Object.keys(v).length) {
       for (const [k, x] of Object.entries(v)) walk(x, key ? `${key}.${k}` : k)
     } else rows.push([key || 'value', v])
   }
-  walk(value, '')
+  // A list at the top (a worker returning ids, say) is a row per item; nested lists stay one row.
+  if (Array.isArray(value)) value.forEach((x, i) => walk(x, `[${i}]`))
+  else walk(value, '')
   if (!rows.length || (rows.length === 1 && rows[0][0] === 'value' && typeof rows[0][1] === 'object'))
     return <p className="faint kv-none">{empty}</p>
   return (
@@ -615,7 +617,7 @@ export function KV({ value, empty }: { value: unknown; empty: string }) {
               </span>
             </span>
           ) : (
-            <span className={typeof v === 'number' || typeof v === 'boolean' ? 'v jn' : 'v js'}>
+            <span className={typeof v === 'number' || typeof v === 'boolean' || isRawNumber(v) ? 'v jn' : 'v js'}>
               {JSON.stringify(v)}
             </span>
           )}

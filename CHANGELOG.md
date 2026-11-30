@@ -3,6 +3,14 @@
 Bullship's releases, newest first. Upgrading is described in the docs under
 [Upgrading](https://bullship.app/docs/upgrading/).
 
+## Unreleased
+
+### Queues
+- The attention bar is now a badge beside the Queues title, and it shows only while a queue needs
+  attention: with every queue fine the page no longer says "No queues need attention". Being in
+  the title's row, the badge comes and goes without moving anything below it. Its list still
+  opens underneath on a click, and stays shut when the badge comes back by itself.
+
 ## 0.4.0 (2026-11-30)
 
 ### PostgreSQL

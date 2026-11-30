@@ -197,9 +197,10 @@ export function HomePage({
       after={<LiveDot failed={!!error} />}
     >
       <div className={`page home${httpStatus === 503 ? ' stale' : ''}`} hidden={hold}>
-        <h1>Queues</h1>
+        <AttentionBar conn={conn} data={attention}>
+          <h1>Queues</h1>
+        </AttentionBar>
         <LoadError error={error} status={httpStatus} since={updatedAt} />
-        <AttentionBar conn={conn} data={attention} />
         {data?.truncated && (
           <div className="notice">Showing the first {formatCount(data.filterCounts.all)} queues found.</div>
         )}
@@ -465,48 +466,50 @@ function attentionOf(data: QueueListResponse): QueueListResponse {
 }
 
 /**
- * Queues that are failing, stalled or degraded, worst first. Collapsed it is one line; open,
- * each queue gets its headline and reason, read from its own detail only while open.
+ * The page title, with a badge beside it while queues are failing, stalled or degraded, worst
+ * first. The badge sits in the title's row, so it comes and goes without moving the page. Open,
+ * a list below gives each queue its headline and reason, read from its own detail only while open.
  */
-function AttentionBar({ conn, data }: { conn: string; data?: QueueListResponse }) {
-  const [open, setOpen] = useState(() => localStorage.getItem(ATTENTION_KEY) === '1')
-  if (!data) return null
-  // With nothing to show the bar stays, as one quiet line, so the page doesn't jump each time
-  // the first queue starts or the last one stops needing attention.
-  if (data.total === 0)
-    return (
-      <section className="att-bar calm" aria-label="Queues that need attention">
-        <div className="att-toggle">
-          <span className="att-count">
-            <Dot tone="success" />
-            No queues need attention
-          </span>
-        </div>
-      </section>
-    )
-  const worst = data.queues.some((q) => verdictOf(q).tone === 'danger')
-  const n = data.total
+function AttentionBar({ conn, data, children }: { conn: string; data?: QueueListResponse; children: ReactNode }) {
+  // Open is what the user last chose, but a list that would appear on its own when a queue starts
+  // needing attention mid-visit stays shut, so the page below never jumps without a click.
+  const [open, setOpen] = useState<boolean>()
+  if (data && open === undefined) setOpen(data.total > 0 && localStorage.getItem(ATTENTION_KEY) === '1')
+  if (data?.total === 0 && open) setOpen(false)
+  const n = data?.total ?? 0
+  const worst = !!data?.queues.some((q) => verdictOf(q).tone === 'danger')
   const toggle = () => {
     localStorage.setItem(ATTENTION_KEY, open ? '0' : '1')
     setOpen(!open)
   }
   return (
-    <section className={open ? 'att-bar open' : 'att-bar'} aria-label="Queues that need attention">
-      <button type="button" className="att-toggle" aria-expanded={open} aria-controls="att-list" onClick={toggle}>
-        <span className="att-count">
-          <Dot tone={worst ? 'danger' : 'warning'} />
-          {n === 1 ? '1 queue needs attention' : `${formatCount(n)} queues need attention`}
-        </span>
-        <span className="att-names mono">
-          {data.queues.map((q) => q.name).join(', ')}
-          {n > data.queues.length ? ', …' : ''}
-        </span>
-        <span className="att-chev">
-          {open ? 'Hide' : 'Show'}
-          <ChevronDown size={14} aria-hidden="true" />
-        </span>
-      </button>
-      {open && (
+    <>
+      <div className="home-head">
+        {children}
+        {data && n > 0 && (
+          <section className="att-badge" aria-label="Queues that need attention">
+            <button
+              type="button"
+              className="att-toggle"
+              data-tone={worst ? 'danger' : 'warning'}
+              aria-expanded={!!open}
+              aria-controls="att-list"
+              onClick={toggle}
+            >
+              <i aria-hidden="true" />
+              <span className="att-count">
+                {n === 1 ? '1 queue needs attention' : `${formatCount(n)} queues need attention`}
+              </span>
+              <span className="att-names mono">
+                {data.queues.map((q) => q.name).join(', ')}
+                {n > data.queues.length ? ', …' : ''}
+              </span>
+              <ChevronDown className="att-chev" size={14} aria-hidden="true" />
+            </button>
+          </section>
+        )}
+      </div>
+      {data && open && (
         <div className="att-list" id="att-list">
           {data.queues.map((q) => (
             <AttentionRow key={q.name} conn={conn} summary={q} />
@@ -518,7 +521,7 @@ function AttentionBar({ conn, data }: { conn: string; data?: QueueListResponse }
           )}
         </div>
       )}
-    </section>
+    </>
   )
 }
 

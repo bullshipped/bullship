@@ -1,5 +1,7 @@
 // The main flows, signed in as the admin, on the queues e2e/serve.ts seeds. They run in order:
 // later flows see the jobs earlier ones retried or added.
+import { Queue } from 'bullmq'
+import { Redis } from 'ioredis'
 import { expect, open, test } from './fixtures.ts'
 
 test('the queue list puts the queue that needs attention first, and filters by name', async ({ page, shot }) => {
@@ -16,6 +18,43 @@ test('the queue list puts the queue that needs attention first, and filters by n
   await expect(rows).toHaveCount(1)
   await rows.first().click()
   await expect(page.getByRole('heading', { level: 1, name: 'email.send' })).toBeVisible()
+})
+
+test('the attention badge shows only while a queue needs attention, and never moves the page', async ({
+  page,
+  shot,
+}, info) => {
+  test.setTimeout(120_000)
+  await open(page, '#/c/default', 'Queues')
+  const main = page.getByRole('main')
+  const badge = main.getByRole('region', { name: 'Queues that need attention' })
+  await expect(badge).toContainText('1 queue needs attention')
+  // Where the overview's top edge sits on every frame from here on.
+  await page.evaluate(() => {
+    const w = globalThis as any
+    w.tops = new Set<number>()
+    const sample = () => {
+      w.tops.add(w.document.querySelector('[aria-label="Overview"]').getBoundingClientRect().top)
+      w.requestAnimationFrame(sample)
+    }
+    sample()
+  })
+
+  // reports.daily stalls on its waiting jobs; with them gone every queue is fine, and nothing says so.
+  const connection = new Redis(process.env.REDIS_URL || 'redis://localhost:6379', { maxRetriesPerRequest: null })
+  const reports = new Queue('reports.daily', { connection, prefix: `bse2e${info.project.name}` })
+  try {
+    await reports.drain()
+    await expect(badge).toHaveCount(0, { timeout: 60_000 })
+    await expect(main).not.toContainText(/queues? needs? attention/)
+    await shot('queue-list-healthy')
+  } finally {
+    for (let i = 1; i <= 3; i++) await reports.add('daily', { day: i })
+    await reports.close()
+    await connection.quit()
+  }
+  await expect(badge).toContainText('1 queue needs attention', { timeout: 60_000 })
+  expect(await page.evaluate(() => [...(globalThis as any).tops]), 'the overview never moved').toHaveLength(1)
 })
 
 test('the queue page lists each state, and a filter narrows the failed jobs', async ({ page, shot }) => {

@@ -330,17 +330,24 @@ a.qrow { color: var(--fg); text-decoration: none; }
 /* Home: attention bar and filter row */
 .page.home { max-width: 1920px; gap: 20px; }
 .filter-label { font-weight: 500; margin-right: var(--space-2); }
-.att-bar { border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--panel); overflow: hidden; }
-.att-toggle { display: flex; align-items: center; justify-content: flex-start; gap: 12px; width: 100%; height: 40px; padding: 0 12px 0 14px; border-radius: 0; background: transparent; box-shadow: none; font-weight: 400; }
-button.att-toggle:hover:not(:disabled) { background: var(--hover); }
-.att-bar.calm .att-count { font-weight: 400; color: var(--muted); }
-.att-count { display: flex; align-items: center; gap: 8px; font-weight: 500; white-space: nowrap; }
-.att-names { color: var(--muted); font-size: var(--text-sm); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 0; flex: 1; text-align: left; }
-.att-chev { display: flex; align-items: center; gap: 4px; color: var(--muted); font-size: var(--text-sm); }
-.att-chev svg { transition: transform 0.15s var(--ease-out); }
-.att-bar.open .att-chev svg { transform: rotate(180deg); }
-@media (prefers-reduced-motion: reduce) { .att-chev svg { transition: none; } }
-.att-list { border-top: 1px solid var(--border); }
+/* The title's row is as tall as the title, so the attention badge beside it never moves the page. */
+.home-head { display: flex; align-items: center; gap: 12px; height: 32px; min-width: 0; }
+.home-head h1 { flex: none; }
+.att-badge { display: flex; min-width: 0; }
+/* A pill tinted by the worst queue's tone, like the job page's status pill. */
+button.att-toggle { --t: var(--amber); gap: 8px; min-width: 0; height: var(--control-h); padding: 0 8px 0 10px; border-radius: 999px; color: var(--fg); background: color-mix(in oklab, var(--t) 8%, var(--panel)); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--t) 30%, transparent); font-weight: 400; animation: att-in 0.18s var(--ease-out); }
+button.att-toggle[data-tone='danger'] { --t: var(--red); }
+button.att-toggle:hover:not(:disabled) { background: color-mix(in oklab, var(--t) 14%, var(--panel)); }
+button.att-toggle > i { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--t); }
+@keyframes att-in { from { opacity: 0; scale: 0.96; } }
+@media (prefers-reduced-motion: reduce) { button.att-toggle { animation: none; } }
+.att-count { font-weight: 500; white-space: nowrap; }
+.att-names { color: var(--muted); font-size: var(--text-sm); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 0; max-width: 480px; }
+.att-chev { flex: none; color: var(--muted); transition: transform 0.15s var(--ease-out); }
+.att-toggle[aria-expanded='true'] .att-chev { transform: rotate(180deg); }
+@media (prefers-reduced-motion: reduce) { .att-chev { transition: none; } }
+@media (max-width: 760px) { .att-names { display: none; } }
+.att-list { border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--panel); overflow: hidden; }
 .att-row { display: flex; align-items: center; gap: 12px; padding: 8px 12px 8px 14px; border-top: 1px solid var(--border); }
 .att-row:first-child { border-top: 0; }
 .att-row:hover { background: var(--hover); }

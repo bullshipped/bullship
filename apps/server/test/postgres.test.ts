@@ -269,17 +269,23 @@ test('redaction and connections changed on one instance reach the other', { skip
 
 test('a database that goes away answers 503 without its details, and works again after', { skip }, async () => {
   const c = await instance('down')
+  const admin = new pg.Client({ connectionString: url })
+  await admin.connect()
   try {
     const first = await c.call('/auth/sign-up/email', {
       body: { name: 'Ada', email: 'ada@example.com', password: 'correct horse battery' },
     })
+    // The session lookup's query fails, as on a pooled connection the database already ended:
+    // Better Auth's 500 becomes the 503 every other query gives.
+    await admin.query('ALTER TABLE bullship_test_down.session RENAME TO session_gone')
+    const failed = await c.call('/c/t/alerts', { cookie: first.cookie })
+    await admin.query('ALTER TABLE bullship_test_down.session_gone RENAME TO session')
+    assert.equal(failed.status, 503)
+    assert.doesNotMatch(JSON.stringify(failed.body), /session_gone|postgres|password/i)
     // Every pooled connection is ended from the server side, as when the database restarts.
-    const admin = new pg.Client({ connectionString: url })
-    await admin.connect()
     await admin.query(
       "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND datname = current_database() AND query NOT ILIKE '%pg_stat_activity%'"
     )
-    await admin.end()
     // The pool drops the dead connections and opens new ones.
     const after = await c.call('/c/t/alerts', { cookie: first.cookie })
     assert.ok([200, 503].includes(after.status), String(after.status))
@@ -287,6 +293,7 @@ test('a database that goes away answers 503 without its details, and works again
     const again = await c.call('/c/t/alerts', { cookie: first.cookie })
     assert.equal(again.status, 200)
   } finally {
+    await admin.end()
     await c.close()
   }
 })

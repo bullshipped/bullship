@@ -9,7 +9,7 @@ import type { BetterAuthOptions } from 'better-auth'
 import type { Context, MiddlewareHandler } from 'hono'
 import { atLeast, ROLES, type MeResponse, type Role, type TokenRole } from '@bullship/shared'
 import { BoundedCache } from './cache.ts'
-import { dirFiles, sqliteDb, type Db, type Files } from './db.ts'
+import { DatabaseError, dirFiles, sqliteDb, type Db, type Files } from './db.ts'
 import type { Mailer } from './mail.ts'
 import { TokenStore } from './tokens.ts'
 
@@ -352,7 +352,16 @@ export async function createAuth(opts: {
         return { ...cached.user }
       }
       const seen = generation
-      const session = await auth.api.getSession({ headers })
+      let session
+      try {
+        session = await auth.api.getSession({ headers })
+      } catch (error) {
+        // Better Auth answers a failed query, such as one on a pooled connection the database
+        // ended, with a 500 that wraps it. In Postgres it is the same 503 as every other query.
+        const e = error as Error & { statusCode?: number }
+        if (opts.db && e.statusCode === 500 && e.cause instanceof Error) throw new DatabaseError(e.cause)
+        throw error
+      }
       if (!session) return null
       const { id, name, email, role } = session.user as typeof session.user & { role?: string }
       noteSeen(id)

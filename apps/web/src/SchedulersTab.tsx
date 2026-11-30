@@ -39,8 +39,10 @@ function when(ms: number, now: number) {
   if (Math.abs(days) < 7) return `${weekday(ms)} ${hhmm(ms)}`
   return `${dayMonth(ms)} ${hhmm(ms)}`
 }
-/** "8 min", "15 h 38 min", "5 d". */
+/** "5 s", "8 min", "15 h 38 min", "5 d". */
 function span(ms: number) {
+  if (ms < 1000) return `${Math.max(0, Math.round(ms))} ms`
+  if (ms < MIN - 500) return `${Math.round(ms / 1000)} s`
   const m = Math.max(1, Math.round(ms / MIN))
   if (m < 60) return `${m} min`
   if (m < 1440) return m % 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m / 60} h`
@@ -109,7 +111,20 @@ function shortReason(reason = '') {
   return i > 0 ? `${reason.slice(0, i)} · ${reason.slice(i + 1).trim()}` : reason
 }
 function nextPill(s: SchedulerRow) {
-  return s.next ? `next ${weekday(s.next)} ${dayMonth(s.next)} ${hhmm(s.next)}` : 'no more runs'
+  return s.next ? `next ${weekday(s.next)} ${dayMonth(s.next)} ${hhmm(s.next)}` : s.ended ? 'ended' : 'no more runs'
+}
+/** Why an ended scheduler adds no more jobs. */
+function endedText(s: SchedulerRow, now: number) {
+  if (s.limit && (s.iterationCount ?? 0) >= s.limit) return `ran ${formatCount(s.limit)} of ${formatCount(s.limit)}`
+  if (s.endDate && s.endDate <= now) return `end date ${when(s.endDate, now)}`
+  return 'its next job is gone'
+}
+const runCount = (n: number) => `${formatCount(n)} ${n === 1 ? 'run' : 'runs'}`
+/** Says so when the server listed only the schedulers that run soonest. */
+export function moreText(listed: number, total: number) {
+  return total > listed
+    ? `Showing the ${formatCount(listed)} of ${formatCount(total)} schedulers that run soonest.`
+    : ''
 }
 
 function useNow(ms: number) {
@@ -159,7 +174,7 @@ export function SchedulersTab(props: {
 
   return (
     <div className="schedulers">
-      <Summary rows={data.schedulers} now={now} />
+      <Summary rows={data.schedulers} total={data.total} now={now} />
       <SchedulerList
         conn={conn}
         queue={queue}
@@ -171,9 +186,9 @@ export function SchedulersTab(props: {
         reload={reload}
       />
       <p className="wk-foot">
-        Schedulers are defined in code with <code>upsertJobScheduler</code>. Run now adds one job from the template
-        without changing the schedule. Remove is in the ⋯ menu. Click a row to see the job it adds. Last runs come from
-        the newest {formatCount(data.scanned)} finished jobs.
+        {moreText(rows.length, data.total)} Schedulers are defined in code with <code>upsertJobScheduler</code>. Run now
+        adds one job from the template without changing the schedule. Remove is in the ⋯ menu. Click a row to see the
+        job it adds. Last runs come from the newest {formatCount(data.scanned)} finished jobs.
       </p>
     </div>
   )
@@ -326,6 +341,11 @@ export function SchedulerList(props: {
                     <div>{s.next <= now ? 'due now' : `in ${span(s.next - now)}`}</div>
                     <div className="sc-sub">{when(s.next, now)}</div>
                   </>
+                ) : s.ended ? (
+                  <>
+                    <div className="faint">Ended</div>
+                    <div className="sc-sub">{endedText(s, now)}</div>
+                  </>
                 ) : (
                   <span className="faint">No more runs</span>
                 )}
@@ -391,23 +411,34 @@ export function SchedulerList(props: {
 }
 
 /** The four-cell strip. `queues` is set on the Schedulers page, where rows span queues. */
-export function Summary({ rows, now, queues }: { rows: SchedulerRow[]; now: number; queues?: number }) {
+export function Summary({
+  rows,
+  total,
+  now,
+  queues,
+}: {
+  rows: SchedulerRow[]
+  total: number
+  now: number
+  queues?: number
+}) {
   const perDay = rows.reduce((n, s) => n + s.upcomingCount, 0)
   const next = rows.filter((s) => s.next).sort((a, b) => a.next! - b.next!)[0]
   const ran = rows.filter((s) => s.runs.length)
   const failed = ran.filter((s) => s.runs[0].failed)
   const ending = rows
-    .filter((s) => s.limit || s.endDate)
+    .filter((s) => !s.ended && (s.limit || s.endDate))
     .sort((a, b) => (a.endDate ?? Infinity) - (b.endDate ?? Infinity))
   const end = ending[0]
   return (
     <div className="card stats wk-stats">
       <div className="stat">
         <span className="stat-label">Schedulers</span>
-        <span className="stat-value">{formatCount(rows.length)}</span>
+        <span className="stat-value">{formatCount(total)}</span>
         <span className="stat-sub">
-          {queues !== undefined && `on ${formatCount(queues)} queue${queues === 1 ? '' : 's'} · `}about{' '}
-          {formatCount(perDay)} {perDay === 1 ? 'job' : 'jobs'} a day
+          {queues !== undefined && `on ${formatCount(queues)} queue${queues === 1 ? '' : 's'} · `}
+          {total > rows.length && `${formatCount(rows.length)} listed add `}about {formatCount(perDay)}{' '}
+          {perDay === 1 ? 'job' : 'jobs'} a day
         </span>
       </div>
       <div className="stat">
@@ -487,7 +518,7 @@ function MiniDay({ s, from, now }: { s: SchedulerRow; from: number; now: number 
           <i />
         </span>
         <span className="lbl">
-          every {span(every)} · {formatCount(s.upcomingCount)} runs
+          every {span(every)} · {runCount(s.upcomingCount)}
         </span>
         <span className="ends" aria-hidden="true">
           <i />
@@ -565,7 +596,7 @@ function Sheet({
               <span className="muted">· {s.next <= now ? 'due now' : `in ${span(s.next - now)}`}</span>
             </>
           ) : (
-            <span className="faint">none</span>
+            <span className="faint">{s.ended ? `none, ended: ${endedText(s, now)}` : 'none'}</span>
           )}
         </Fact>
         <Fact label="Limit">
@@ -697,7 +728,7 @@ function DayTrack({ s, from, now }: { s: SchedulerRow; from: number; now: number
           // Too many runs to draw one by one (the server lists the first 300): a striped band to the end.
           <span className="band" style={{ left: pos(next), right: 0 }}>
             <span>
-              every {span(interval(s))} · {formatCount(s.upcomingCount)} runs
+              every {span(interval(s))} · {runCount(s.upcomingCount)}
             </span>
           </span>
         ) : (

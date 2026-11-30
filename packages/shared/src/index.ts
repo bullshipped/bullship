@@ -455,8 +455,10 @@ export interface SchedulerRow {
   every?: number
   offset?: number
   tz?: string
-  /** When it runs next (the score in the repeat set). */
+  /** When it runs next (the score in the repeat set); unset once it has ended. */
   next?: number
+  /** BullMQ will add no more jobs: it reached its limit or end date, or its next job was removed. */
+  ended?: boolean
   /** Jobs added so far. */
   iterationCount?: number
   limit?: number
@@ -474,7 +476,10 @@ export interface SchedulerRow {
 
 export interface SchedulersResponse {
   now: number
+  /** Soonest next run first, at most 500 per queue. */
   schedulers: SchedulerRow[]
+  /** Schedulers there are, which can be more than `schedulers` lists. */
+  total: number
   /** Newest finished jobs read, per state, to find runs. */
   scanned: number
 }

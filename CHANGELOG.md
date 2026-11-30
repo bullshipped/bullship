@@ -106,6 +106,19 @@ Bullship's releases, newest first. Upgrading is described in the docs under
 - A viewer, or a visitor with `BULLSHIP_AUTH=viewer`, sees in the Danger zone why its buttons are
   off, not only in a tooltip.
 
+### Schedulers
+- A scheduler that ran its `limit`, passed its end date, or lost its next job shows as ended,
+  with no next run. BullMQ keeps such a scheduler with the time of its last job, so it read "due
+  now" with one more run forever and led the Next run card and Ending soon.
+- Upcoming runs match what BullMQ adds: a limited scheduler no longer counts one run too many
+  while its job is overdue, an every-N scheduler whose job is overdue no longer skips the slot
+  after it, and an every-N scheduler counts the run it adds just before its end date.
+- Schedules faster than a minute read "every 5 s · 17,280 runs" rather than "every 1 min · 5,000
+  runs", and "jobs a day" counts every run instead of stopping at 5,000 per scheduler.
+- A queue lists up to 500 schedulers, those that run soonest, instead of 100, and the Schedulers
+  card counts all of them and says when not all are listed. Before, the rest were left out without
+  a word.
+
 ### Metrics
 - The Finished column sorts by the jobs it shows, completed and failed. It used to sort by
   completed jobs only, so a queue with many failures could sit below one that finished fewer jobs.

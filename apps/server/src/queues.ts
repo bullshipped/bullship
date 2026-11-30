@@ -56,7 +56,7 @@ import {
   verdictOf,
   type GroupingSettings,
 } from '@bullship/shared'
-import { CronExpressionParser } from 'cron-parser'
+import { CronExpression, CronExpressionParser, CronFieldCollection } from 'cron-parser'
 import {
   ERROR_GROUPS,
   ERROR_TAB,
@@ -118,6 +118,8 @@ export const LIMITS = {
   schedulerRunScan: 5_000,
   /** Run times listed per scheduler for the next 24 h. */
   schedulerUpcoming: 300,
+  /** Schedulers read per queue, soonest next run first; the response says how many there are. */
+  schedulerRows: 500,
   /** Flows: in-progress roots read in all, newest finished jobs read per queue and state to find
    * finished roots, jobs walked per flow in the list and when one is opened, and children above
    * which a parent's children are summed per job name. */
@@ -1897,14 +1899,17 @@ export class QueueService {
    * "<queue>:repeat:<id>" (the same fields getJobScheduler returns) and its next run from the
    * "repeat" set. Upcoming runs come from cron-parser, which BullMQ itself uses; last runs from
    * the newest finished jobs (SCHEDULER_RUNS), so a rarely-run scheduler in a busy queue may
-   * show none.
+   * show none. BullMQ keeps a scheduler that reached its limit or end date in the set, with the
+   * time of its last job: when that job has started or is gone, nothing adds another, so the
+   * scheduler is shown as ended with no next run.
    */
   async schedulers(connectionId: string, queue: string): Promise<SchedulersResponse> {
     const redis = await this.pool.get(connectionId)
     const base = this.queueKey(connectionId, queue)
     const now = Date.now()
-    const [entries, runsJson] = await Promise.all([
-      redis.zrange(`${base}repeat`, 0, LIMITS.maxPageSize - 1, 'WITHSCORES'),
+    const [entries, total, runsJson] = await Promise.all([
+      redis.zrange(`${base}repeat`, 0, LIMITS.schedulerRows - 1, 'WITHSCORES'),
+      redis.zcard(`${base}repeat`),
       scripts(redis).bsSchedulerRuns(base, LIMITS.schedulerRunScan, 10, 120),
     ])
     const pipeline = redis.pipeline()
@@ -1923,9 +1928,13 @@ export class QueueService {
         'data',
         'opts'
       )
+      // The job for the next run, "repeat:<id>:<next>".
+      pipeline.hmget(`${base}repeat:${entries[i]}:${entries[i + 1]}`, 'timestamp', 'processedOn')
     }
-    const rows = (await pipeline.exec()) ?? []
-    throwIfLost(rows)
+    const replies = (await pipeline.exec()) ?? []
+    throwIfLost(replies)
+    const rows = replies.filter((_, i) => i % 2 === 0)
+    const nextJobs = replies.filter((_, i) => i % 2 === 1).map(([, v]) => v as Array<string | null>)
     const runs = JSON.parse(runsJson) as Record<string, Array<[string, number, number, number, string]>>
     const num = (v: string | null | undefined) => (v ? Number(v) : undefined)
     const json = (v: string | null | undefined, fallback: unknown) => {
@@ -1942,6 +1951,10 @@ export class QueueService {
       const [name, pattern, every, tz, ic, limit, startDate, endDate, offset, data, opts] =
         (value as Array<string | null>) ?? []
       const id = entries[i * 2]
+      const next = Number(entries[i * 2 + 1]) || undefined
+      // Its job is gone, or started a while ago (a worker adds the next job as it starts one).
+      const [added, started] = nextJobs[i] ?? []
+      const ended = next !== undefined && next < now && (!added || Number(started || Infinity) < now - 5_000)
       const row = {
         id,
         name: name ?? id,
@@ -1949,7 +1962,7 @@ export class QueueService {
         every: num(every),
         offset: num(offset),
         tz: tz ?? undefined,
-        next: Number(entries[i * 2 + 1]) || undefined,
+        next: ended ? undefined : next,
         iterationCount: num(ic),
         limit: num(limit),
         startDate: num(startDate),
@@ -1957,9 +1970,12 @@ export class QueueService {
         data: redactValue(json(data, {}), rules.keys, rules.data).value,
         opts: (json(opts, {}) ?? {}) as Record<string, unknown>,
       }
-      const { times, count } = upcomingRuns(row, now, now + 86_400_000, LIMITS.schedulerUpcoming)
+      const { times, count } = ended
+        ? { times: [], count: 0 }
+        : upcomingRuns(row, now, now + 86_400_000, LIMITS.schedulerUpcoming)
       return {
         ...row,
+        ...(ended && { ended }),
         upcoming: times,
         upcomingCount: count,
         runs: (runs[id] ?? [])
@@ -1974,7 +1990,7 @@ export class QueueService {
           .slice(0, 10),
       }
     })
-    return { now, schedulers, scanned: LIMITS.schedulerRunScan }
+    return { now, schedulers, total, scanned: LIMITS.schedulerRunScan }
   }
 
   /**
@@ -1990,12 +2006,16 @@ export class QueueService {
     throwIfLost(counts)
     const withAny = names.filter((_, i) => Number(counts[i]?.[1]) > 0)
     const schedulers: SchedulersResponse['schedulers'] = []
+    let total = 0
     for (let i = 0; i < withAny.length; i += 8) {
       const batch = withAny.slice(i, i + 8)
       const results = await Promise.all(batch.map((name) => this.schedulers(connectionId, name)))
-      results.forEach((r, j) => schedulers.push(...r.schedulers.map((s) => ({ ...s, queue: batch[j] }))))
+      results.forEach((r, j) => {
+        schedulers.push(...r.schedulers.map((s) => ({ ...s, queue: batch[j] })))
+        total += r.total
+      })
     }
-    return { now: Date.now(), schedulers, scanned: LIMITS.schedulerRunScan }
+    return { now: Date.now(), schedulers, total, scanned: LIMITS.schedulerRunScan }
   }
 
   /** The queues an alert rule's scope covers now; [""] for the connection itself. */
@@ -2712,9 +2732,13 @@ function parseClientLine(line: string): Record<string, string> {
 }
 
 /**
- * A scheduler's run times in [from, to): every N ms on BullMQ's grid (multiples of `every`,
- * plus the offset), or the cron pattern in its timezone. Stops at the end date and the run
- * limit. Lists at most `max` times and counts up to 5,000.
+ * A scheduler's run times in [from, to), as BullMQ adds them: every N ms on the grid through
+ * `next`, or the cron pattern in its timezone. Lists at most `max` times; `count` is all of them.
+ *
+ * BullMQ adds the next job when a worker takes the current one, so: an overdue job (`next` before
+ * `from`) runs when a worker takes it, and the next run is the first slot after that; `ic` already
+ * counts the job waiting for `next`; and an every-N scheduler adds a job while the clock is still
+ * before its end date, so it runs once more after the end date.
  */
 export function upcomingRuns(
   s: {
@@ -2732,33 +2756,50 @@ export function upcomingRuns(
   to: number,
   max: number
 ): { times: number[]; count: number } {
-  const end = Math.min(to, s.endDate ?? Infinity)
-  let left = s.limit ? Math.max(0, s.limit - (s.iterationCount ?? 0) + 1) : Infinity
+  const ahead = s.next !== undefined && s.next >= from
+  const left = s.limit ? Math.max(0, s.limit - (s.iterationCount ?? 0) + (ahead ? 1 : 0)) : Infinity
   const times: number[] = []
-  let count = 0
-  const push = (t: number) => {
-    if (t < from || t >= end || left <= 0) return
-    left--
-    count++
-    if (times.length < max) times.push(t)
-  }
   if (s.every) {
-    const first = s.next && s.next >= from ? s.next : Math.floor(from / s.every) * s.every + s.every + (s.offset ?? 0)
-    for (let t = first; t < end && count < 5_000 && left > 0; t += s.every) push(t)
-  } else if (s.pattern) {
-    try {
-      const start = Math.max(from, s.startDate ?? 0) - 1
-      const it = CronExpressionParser.parse(s.pattern, { currentDate: new Date(start), tz: s.tz })
-      while (count < 5_000 && left > 0) {
-        const t = it.next().getTime()
-        if (t >= end) break
-        push(t)
-      }
-    } catch {
-      // An unparseable pattern or no more runs: list none.
-    }
+    const every = s.every
+    const end = Math.min(to, s.endDate !== undefined ? s.endDate + every + 1 : Infinity)
+    const anchor = s.next ?? s.offset ?? 0
+    const first = ahead ? s.next! : anchor + (Math.floor((from - anchor) / every) + 1) * every
+    const count = first < end ? Math.min(left, Math.floor((end - 1 - first) / every) + 1) : 0
+    for (let i = 0; i < Math.min(count, max); i++) times.push(first + i * every)
+    return { times, count }
   }
-  return { times, count }
+  if (!s.pattern) return { times, count: 0 }
+  let count = 0
+  try {
+    const start = Math.max(from, s.startDate ?? 0)
+    const end = Math.min(to, s.endDate !== undefined ? s.endDate + 1 : Infinity)
+    const expr = CronExpressionParser.parse(s.pattern, { currentDate: new Date(start - 1), tz: s.tz })
+    while (times.length < Math.min(max, left)) {
+      const t = expr.next().getTime()
+      if (t >= end) return { times, count: times.length }
+      times.push(t)
+    }
+    if (times.length >= left) return { times, count: left }
+    // Stepping through every run takes 1.5 s for a pattern that runs each second, so count by
+    // hour: an hour the pattern matches has every minute × second combination it allows.
+    const { minute, second } = expr.fields
+    const hours = new CronExpression(CronFieldCollection.from(expr.fields, { minute: [0], second: [0] }), {
+      currentDate: new Date(start - 3_600_000),
+      tz: s.tz,
+    })
+    for (let h = hours.next().getTime(); h < end && count < left; h = hours.next().getTime()) {
+      if (h >= start && h + 3_600_000 <= end) count += minute.values.length * second.values.length
+      else
+        for (const m of minute.values)
+          for (const sec of second.values) {
+            const t = h + Number(m) * 60_000 + Number(sec) * 1000
+            if (t >= start && t < end) count++
+          }
+    }
+  } catch {
+    // An unparseable pattern or no more runs: keep what was found.
+  }
+  return { times, count: Math.min(count, left) }
 }
 
 /**

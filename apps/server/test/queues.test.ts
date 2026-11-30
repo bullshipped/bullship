@@ -343,9 +343,21 @@ describe('schedulers tab', () => {
     assert.deepEqual(upcomingRuns({ pattern: '0 10 * * *', tz: 'Europe/Berlin' }, from, day, 300).times, [
       Date.UTC(2026, 10, 25, 9),
     ])
-    // 28 of 30 added; the 28th is the one waiting, so 3 runs are left.
-    assert.equal(upcomingRuns({ every: HOUR, limit: 30, iterationCount: 28 }, from, day, 300).count, 3)
-    assert.equal(upcomingRuns({ every: HOUR, endDate: from + 5 * HOUR }, from, day, 300).count, 5)
+    // 28 of 30 added: the 28th waits for its time, so 3 runs are left; once it is overdue it is
+    // no longer ahead, and 2 more follow it, on the grid through it after the time a worker takes it.
+    const lim = { every: HOUR, limit: 30, iterationCount: 28 }
+    assert.equal(upcomingRuns({ ...lim, next: from + HOUR - 1 }, from, day, 300).count, 3)
+    assert.deepEqual(upcomingRuns({ ...lim, next: from - 2 * HOUR + 7_000 }, from, day, 300).times, [
+      from + 7_000,
+      from + HOUR + 7_000,
+    ])
+    // A worker adds the next job while the clock is before the end date, so it runs once after it.
+    assert.equal(upcomingRuns({ every: HOUR, next: from + 1, endDate: from + 5 * HOUR }, from, day, 300).count, 6)
+    // Counted in full, not stopped at the listed or 5,000 runs: every 5 s and a cron each second.
+    assert.equal(upcomingRuns({ every: 5_000, next: from + 1 }, from, day, 300).count, 17_280)
+    assert.equal(upcomingRuns({ pattern: '* * * * * *' }, from, day, 300).count, 86_400)
+    assert.equal(upcomingRuns({ pattern: '*/10 * 9-17 * * 1-5', tz: 'Asia/Kolkata' }, from, day, 300).count, 3_240)
+    assert.equal(upcomingRuns({ pattern: '* * * * * *', limit: 10, iterationCount: 4 }, from, day, 300).count, 6)
   })
 
   test("reads the template and finds each scheduler's runs by job id", async () => {
@@ -382,6 +394,28 @@ describe('schedulers tab', () => {
       )
       assert.ok(all.schedulers.every((s) => s.queue))
     } finally {
+      await queue.close()
+    }
+  })
+  test('a scheduler that ran its limit has ended: no next run and no upcoming runs', async () => {
+    const name = 'sched-ended'
+    const queue = new Queue(name, { connection: { url }, prefix })
+    const worker = new Worker(name, async () => {}, { connection: { url }, prefix })
+    try {
+      await queue.upsertJobScheduler('twice', { every: 50, limit: 2 }, { opts: { removeOnComplete: true } })
+      await queue.upsertJobScheduler('later', { every: 3_600_000, limit: 2, startDate: Date.now() + 3_600_000 })
+      while ((await redis.hget(`${prefix}:${name}:repeat:twice`, 'ic')) !== '2' || (await queue.count()) > 1)
+        await new Promise((r) => setTimeout(r, 20))
+      await new Promise((r) => setTimeout(r, 100))
+      const res = await service.schedulers('t', name)
+      const twice = res.schedulers.find((s) => s.id === 'twice')!
+      assert.deepEqual([twice.ended, twice.next, twice.upcomingCount], [true, undefined, 0])
+      // The other's first job waits for its start date: it and the one after it are still to come.
+      const later = res.schedulers.find((s) => s.id === 'later')!
+      assert.deepEqual([later.ended, later.upcomingCount], [undefined, 2])
+      assert.equal(res.total, 2)
+    } finally {
+      await worker.close()
       await queue.close()
     }
   })

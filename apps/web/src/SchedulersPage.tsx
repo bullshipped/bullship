@@ -8,7 +8,7 @@ import { verdictOf } from '@bullship/shared'
 import { formatCount, usePolled } from './api.ts'
 import { Dot, Frame, PageSkeleton, useConfirm } from './components.tsx'
 import { go, homeHref, schedulersHref, withParams } from './router.ts'
-import { SchedulerList, Summary } from './SchedulersTab.tsx'
+import { SchedulerList, Summary, moreText } from './SchedulersTab.tsx'
 
 const enc = encodeURIComponent
 export const schedulersPath = (conn: string) => `/c/${enc(conn)}/schedulers`
@@ -107,7 +107,7 @@ export function SchedulersPage({
           </div>
         ) : (
           <div className="schedulers">
-            <Summary rows={rows} now={now} queues={queues.length} />
+            <Summary rows={rows} total={data.total} now={now} queues={queues.length} />
             <div className="gs-bar">
               <div className="gs-chips" role="group" aria-label="Queue">
                 <button type="button" aria-pressed={!sq} onClick={() => set({ sq: undefined })}>
@@ -153,8 +153,8 @@ export function SchedulersPage({
               reload={reload}
             />
             <p className="wk-foot">
-              Every job scheduler (<code>upsertJobScheduler</code>) on this connection. Click a row to see the job it
-              adds; the queue link opens that queue's Schedulers tab.
+              {moreText(rows.length, data.total)} Every job scheduler (<code>upsertJobScheduler</code>) on this
+              connection. Click a row to see the job it adds; the queue link opens that queue's Schedulers tab.
             </p>
           </div>
         )}

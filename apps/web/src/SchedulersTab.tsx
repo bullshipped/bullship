@@ -2,12 +2,12 @@
 // keys in Redis. Rows show the schedule in words, the next 24 hours, and the last 10 runs, which
 // are the scheduler's jobs (ids "repeat:<scheduler id>:<millis>"). A row opens into a sheet with
 // the template the scheduler adds and each recent run.
-import { ChevronRight, Copy, Ellipsis, Play, Trash2 } from 'lucide-react'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { ChevronRight, Copy, Play, Trash2 } from 'lucide-react'
+import { useEffect, useState, type ReactNode } from 'react'
 import type { HealthTone, SchedulerRow, SchedulerRun, SchedulersResponse } from '@bullship/shared'
 import { api, formatCount, post, usePolled } from './api.ts'
 import { useDenied } from './auth.tsx'
-import { Dot, KV, PageSkeleton } from './components.tsx'
+import { Dot, KV, PageSkeleton, RowMenu } from './components.tsx'
 import { hhmm } from './jobFilters.ts'
 import { jobHref, queueHref } from './router.ts'
 import { wall } from './prefs.ts'
@@ -360,7 +360,17 @@ export function SchedulerList(props: {
                     <Play size={14} aria-hidden="true" />
                     Run now
                   </button>
-                  <SchedulerMenu denied={denied} onRemove={() => void remove(s)} />
+                  <RowMenu
+                    items={[
+                      {
+                        label: 'Remove scheduler',
+                        icon: <Trash2 size={14} aria-hidden="true" />,
+                        danger: true,
+                        disabled: denied,
+                        onClick: () => void remove(s),
+                      },
+                    ]}
+                  />
                 </div>
               </td>
             </tr>
@@ -718,54 +728,5 @@ function DayTrack({ s, from, now }: { s: SchedulerRow; from: number; now: number
         <span style={{ left: '100%' }}>tmrw {hhmm(from + DAY)}</span>
       </div>
     </>
-  )
-}
-
-function SchedulerMenu({ denied, onRemove }: { denied: string | false; onRemove: () => void }) {
-  const [open, setOpen] = useState(false)
-  const ref = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    if (!open) return
-    const onDown = (e: PointerEvent) => !ref.current?.contains(e.target as Node) && setOpen(false)
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false)
-    document.addEventListener('pointerdown', onDown)
-    document.addEventListener('keydown', onKey)
-    ref.current?.querySelector<HTMLElement>('.emenu button')?.focus()
-    return () => {
-      document.removeEventListener('pointerdown', onDown)
-      document.removeEventListener('keydown', onKey)
-    }
-  }, [open])
-  return (
-    <div className="emenu-wrap" ref={ref}>
-      <button
-        type="button"
-        className="row-more"
-        aria-label="More actions"
-        aria-haspopup="menu"
-        aria-expanded={open}
-        onClick={() => setOpen(!open)}
-      >
-        <Ellipsis size={16} aria-hidden="true" />
-      </button>
-      {open && (
-        <div className="menu emenu sc-menu" role="menu">
-          <button
-            type="button"
-            role="menuitem"
-            className="danger-text"
-            disabled={!!denied}
-            title={denied || undefined}
-            onClick={() => {
-              setOpen(false)
-              onRemove()
-            }}
-          >
-            <Trash2 size={14} aria-hidden="true" />
-            Remove scheduler
-          </button>
-        </div>
-      )}
-    </div>
   )
 }

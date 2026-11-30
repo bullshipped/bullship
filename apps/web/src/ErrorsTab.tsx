@@ -16,7 +16,7 @@ import {
   RotateCcw,
   Trash2,
 } from 'lucide-react'
-import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useState, type ReactNode } from 'react'
 import type {
   ErrorStateEntry,
   ErrorTabGroup,
@@ -27,7 +27,7 @@ import type {
 } from '@bullship/shared'
 import { ERROR_WINDOWS } from '@bullship/shared'
 import { api, formatAgo, formatCount, usePolled } from './api.ts'
-import { Skeleton } from './components.tsx'
+import { Skeleton, useMenu } from './components.tsx'
 import { Json, pretty } from './JobPage.tsx'
 import { hhmm } from './jobFilters.ts'
 import { go, isTyping, jobHref, queueHref } from './router.ts'
@@ -732,21 +732,8 @@ function ErrorMenu(props: {
   onDelete: () => void
 }) {
   const { g } = props
-  const [open, setOpen] = useState(false)
+  const [open, setOpen, ref] = useMenu()
   const denied = useDenied('operator')
-  const ref = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    if (!open) return
-    const onDown = (e: PointerEvent) => !ref.current?.contains(e.target as Node) && setOpen(false)
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false)
-    document.addEventListener('pointerdown', onDown)
-    document.addEventListener('keydown', onKey)
-    ref.current?.querySelector<HTMLElement>('.emenu button')?.focus()
-    return () => {
-      document.removeEventListener('pointerdown', onDown)
-      document.removeEventListener('keydown', onKey)
-    }
-  }, [open])
   const pick = (fn: () => void) => () => {
     setOpen(false)
     fn()

@@ -15,8 +15,7 @@ import type {
 import { verdictOf } from '@bullship/shared'
 import { formatCount, formatSpan, post, shortId, usePolled } from './api.ts'
 import { useDenied } from './auth.tsx'
-import { Dot, Frame, NewRowsPill, PageSkeleton, Skeleton, useAutoUpdate } from './components.tsx'
-import { JobMenu } from './JobPage.tsx'
+import { Dot, Frame, NewRowsPill, PageSkeleton, RowMenu, Skeleton, useAutoUpdate } from './components.tsx'
 import { flowsHref, go, homeHref, jobHref, queueHref, withParams } from './router.ts'
 import { wall } from './prefs.ts'
 
@@ -382,7 +381,7 @@ export function FlowsPage({ conn, connName, params }: { conn: string; connName: 
                                 Retry child
                               </button>
                             )}
-                            <JobMenu
+                            <RowMenu
                               items={[
                                 {
                                   label: 'Open parent job',

@@ -21,6 +21,14 @@ Bullship's releases, newest first. Upgrading is described in the docs under
   row's role and buttons on a second line, instead of cutting off the buttons at the row's end. On
   a phone the list of settings sits above the section.
 
+### Menus
+- Every `⋯` menu, on Schedulers, a queue's Errors and Schedulers tabs, a job, Flows, Alerts and
+  Connections, now opens the same way as those in Settings: in full on top of the page and inside
+  the window. A scheduler's menu on the last row used to be cut off by the table, and an error
+  type's long menu ran past the bottom of the window; it now opens above its button. Each menu
+  stays with its button as the page scrolls, puts the keyboard on its first item, and closes on
+  Escape.
+
 ## 0.3.2 (2026-11-29)
 
 ### Site

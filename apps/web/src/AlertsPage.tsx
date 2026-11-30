@@ -52,8 +52,7 @@ import {
 import { AlertChart, hm, readingParts } from './AlertChart.tsx'
 import { api, formatCount, usePolled } from './api.ts'
 import { useDenied } from './auth.tsx'
-import { Dot, Frame, PageSkeleton, Skeleton, useConfirm } from './components.tsx'
-import { JobMenu } from './JobPage.tsx'
+import { Dot, Frame, PageSkeleton, RowMenu, Skeleton, useConfirm } from './components.tsx'
 import { DestinationDialog } from './DestinationDialog.tsx'
 import { useTabTrap } from './Dialog.tsx'
 import { alertsHref, go, homeHref, queueHref, settingsHref, withParams } from './router.ts'
@@ -595,7 +594,7 @@ interface Actions {
 
 function RuleMenu({ r, denied, actions }: { r: AlertRuleView; denied: string | false; actions: Actions }) {
   return (
-    <JobMenu
+    <RowMenu
       items={[
         {
           label: 'Edit rule',

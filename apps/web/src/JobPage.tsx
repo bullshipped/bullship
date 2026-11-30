@@ -3,13 +3,13 @@
 // data and options, and a properties rail on the right. Everything comes from the job hash, its
 // logs, and the queue's event stream for earlier attempts' times while the stream still has them;
 // the trace from spans the server received, when it receives them.
-import { Check, Clock, Copy, Ellipsis, Pencil, RotateCcw, Trash2, Zap } from 'lucide-react'
-import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Check, Clock, Copy, Pencil, RotateCcw, Trash2, Zap } from 'lucide-react'
+import { Fragment, useEffect, useState, type ReactNode } from 'react'
 import type { JobAttempt, JobDetail, JobLogsResponse, TextField } from '@bullship/shared'
 import { JOB_TABS } from '@bullship/shared'
 import { api, formatBytes, formatCount, post, usePolled } from './api.ts'
 import { useDenied } from './auth.tsx'
-import { Elapsed, Frame, KV, NotFound, Pager, Skeleton, useConfirm } from './components.tsx'
+import { Elapsed, Frame, KV, NotFound, Pager, RowMenu, Skeleton, useConfirm } from './components.tsx'
 import { ChangeJobDialog, UNSTARTED } from './JobDialogs.tsx'
 import { spanDur, TraceTab } from './TraceTab.tsx'
 import { go, homeHref, isTyping, jobHref, queueHref, settingsHref, withParams } from './router.ts'
@@ -629,67 +629,6 @@ function Progress({ job }: { job: JobDetail }) {
 
 type Tab = 'error' | 'return' | 'progress' | 'trace' | 'logs' | 'data' | 'options'
 
-export function JobMenu({
-  items,
-}: {
-  items: Array<{ label: string; icon: ReactNode; onClick: () => void; danger?: boolean; disabled?: string | false }>
-}) {
-  const [open, setOpen] = useState(false)
-  const ref = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    if (!open) return
-    const onDown = (e: PointerEvent) => !ref.current?.contains(e.target as Node) && setOpen(false)
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
-      // Escape closes the menu only; without this the page's handler goes back to the queue.
-      e.stopPropagation()
-      setOpen(false)
-    }
-    document.addEventListener('pointerdown', onDown)
-    document.addEventListener('keydown', onKey)
-    ref.current?.querySelector<HTMLElement>('.emenu button')?.focus()
-    return () => {
-      document.removeEventListener('pointerdown', onDown)
-      document.removeEventListener('keydown', onKey)
-    }
-  }, [open])
-  return (
-    <div className="emenu-wrap" ref={ref}>
-      <button
-        type="button"
-        className="row-more"
-        aria-label="More actions"
-        aria-haspopup="menu"
-        aria-expanded={open}
-        onClick={() => setOpen(!open)}
-      >
-        <Ellipsis size={16} aria-hidden="true" />
-      </button>
-      {open && (
-        <div className="menu emenu ji-menu" role="menu">
-          {items.map((it) => (
-            <button
-              key={it.label}
-              type="button"
-              role="menuitem"
-              className={it.danger ? 'danger-text' : undefined}
-              disabled={!!it.disabled}
-              title={it.disabled || undefined}
-              onClick={() => {
-                setOpen(false)
-                it.onClick()
-              }}
-            >
-              {it.icon}
-              {it.label}
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
-  )
-}
-
 export function JobPage({
   conn,
   connName,
@@ -940,7 +879,7 @@ export function JobPage({
                   </button>
                 )}
                 <CopyButton text={id} label="Copy ID" />
-                <JobMenu
+                <RowMenu
                   items={[
                     ...(UNSTARTED.has(job.state)
                       ? [

@@ -777,9 +777,8 @@ button.above-chip:hover:not(:disabled) { background: var(--fg); opacity: 0.9; }
 .err-actions > a.btn.sm, .err-actions > button.sm { height: var(--control-h); }
 button.icon-sm { width: 28px; padding: 0; }
 .emenu-wrap { position: relative; }
-.emenu { top: calc(100% + 4px); right: 0; width: 248px; }
-/* Fixed to the viewport by RowMenu, so the table or card around the row can't clip it. */
-.emenu.row-menu { position: fixed; }
+/* Fixed to the viewport and placed by useMenu, so the table or card around the row can't clip it. */
+.emenu { position: fixed; width: 248px; }
 .emenu button { width: 100%; }
 .emenu button.indent { padding-left: 30px; }
 .emenu button:disabled { color: var(--faint); }

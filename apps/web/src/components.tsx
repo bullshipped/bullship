@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { ArrowUp, ChevronRight, Ellipsis, PanelLeftClose, PanelLeftOpen, Search, SearchX } from 'lucide-react'
 import { createPortal } from 'react-dom'
 import { REDACTED, type HealthTone } from '@bullship/shared'
@@ -581,40 +581,65 @@ export interface MenuItem {
   onClick: () => void
 }
 
-/** The ⋯ button at the end of a row, with a small menu of less common actions. */
-export function RowMenu({ label, items }: { label: string; items: MenuItem[] }) {
+/**
+ * Opens and closes a ⋯ menu: put the returned ref on its .emenu-wrap, holding a .row-more button
+ * and, while open, a .menu.emenu. Rows sit in tables and cards that clip what overflows them, so
+ * the menu is fixed to the viewport under its button, or above it when it doesn't fit below.
+ * It's placed before the first paint, so it never jumps, and follows its button as the window
+ * resizes or the page scrolls, closing once scrolling takes the button under the top bar or out
+ * of the window.
+ * Opening it focuses its first item; a click outside or Escape closes it, and Escape goes no
+ * further (the job page goes back on Escape).
+ */
+export function useMenu(): [boolean, (open: boolean) => void, RefObject<HTMLDivElement | null>] {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
-  // Rows sit in tables and cards that clip what overflows them, so the menu is fixed to the
-  // viewport under its button, or above it when the button is too near the bottom. Placed before
-  // the first paint, so it never jumps, and again when the window resizes; scrolling closes it
-  // rather than leaving it behind.
   useLayoutEffect(() => {
     if (!open) return
+    const button = () => ref.current?.querySelector('.row-more')?.getBoundingClientRect()
     const place = () => {
-      const menu = ref.current?.querySelector<HTMLElement>('.menu')
-      const r = ref.current?.querySelector('.row-more')?.getBoundingClientRect()
+      const menu = ref.current?.querySelector<HTMLElement>('.emenu')
+      const r = button()
       if (!menu || !r) return
-      const below = r.bottom + 4 + menu.offsetHeight <= innerHeight - 8 || r.top - 4 - menu.offsetHeight < 8
-      menu.style.top = `${below ? r.bottom + 4 : r.top - 4 - menu.offsetHeight}px`
+      const h = menu.offsetHeight
+      const below = r.bottom + 4 + h <= innerHeight - 8
+      const above = !below && r.top - 4 - h >= 8
+      const top = below ? r.bottom + 4 : above ? r.top - 4 - h : Math.max(8, innerHeight - 8 - h)
+      menu.style.top = `${top}px`
       menu.style.right = `${document.documentElement.clientWidth - r.right}px`
-      menu.style.transformOrigin = below ? 'top right' : 'bottom right'
+      menu.style.transformOrigin = above ? 'bottom right' : 'top right'
     }
     place()
-    const onDown = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && setOpen(false)
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false)
-    const close = () => setOpen(false)
-    document.addEventListener('mousedown', onDown)
+    const follow = () => {
+      const r = button()
+      const topbar = document.querySelector('.topbar')?.getBoundingClientRect().bottom ?? 0
+      if (!r || r.bottom < topbar || r.top > innerHeight || r.right < 0 || r.left > innerWidth) setOpen(false)
+      else place()
+    }
+    ref.current?.querySelector<HTMLElement>('.emenu button:not(:disabled)')?.focus({ preventScroll: true })
+    const onDown = (e: PointerEvent) => !ref.current?.contains(e.target as Node) && setOpen(false)
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      e.stopPropagation()
+      setOpen(false)
+    }
+    document.addEventListener('pointerdown', onDown)
     document.addEventListener('keydown', onKey)
-    window.addEventListener('scroll', close, true)
+    window.addEventListener('scroll', follow, true)
     window.addEventListener('resize', place)
     return () => {
-      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('pointerdown', onDown)
       document.removeEventListener('keydown', onKey)
-      window.removeEventListener('scroll', close, true)
+      window.removeEventListener('scroll', follow, true)
       window.removeEventListener('resize', place)
     }
   }, [open])
+  return [open, setOpen, ref]
+}
+
+/** The ⋯ button at the end of a row, with a small menu of less common actions. */
+export function RowMenu({ label = 'More actions', items }: { label?: string; items: MenuItem[] }) {
+  const [open, setOpen, ref] = useMenu()
   return (
     <div className="emenu-wrap" ref={ref}>
       <button
@@ -628,7 +653,7 @@ export function RowMenu({ label, items }: { label: string; items: MenuItem[] }) 
         <Ellipsis size={16} aria-hidden="true" />
       </button>
       {open && (
-        <div className="menu emenu ji-menu row-menu" role="menu">
+        <div className="menu emenu ji-menu" role="menu">
           {items.map((it) => (
             <button
               key={it.label}

@@ -1,7 +1,7 @@
 // The Connections page: every Redis server Bullship reads, a list on the left and the selected one
 // (?c=) on the right, with its health from a PING every 10 s and INFO. Admins add (?add=1), edit
 // (?edit=<id>) and remove saved connections; env connections are read only.
-import { Check, ChevronDown, Ellipsis, RotateCcw, Server, Trash2, TriangleAlert, X, CircleMinus } from 'lucide-react'
+import { Check, ChevronDown, RotateCcw, Server, Trash2, TriangleAlert, X, CircleMinus } from 'lucide-react'
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
@@ -18,7 +18,7 @@ import {
   type RedisFacts,
 } from '@bullship/shared'
 import { api, formatAgo, formatCount, usePolled } from './api.ts'
-import { Dot, Frame, PageSkeleton } from './components.tsx'
+import { Dot, Frame, PageSkeleton, RowMenu } from './components.tsx'
 import { Dialog, Field, InputBox, useTabTrap } from './Dialog.tsx'
 import { connectionsHref, go, homeHref, settingsHref, withParams } from './router.ts'
 
@@ -321,7 +321,6 @@ function Detail({
 }) {
   const [testing, setTesting] = useState(false)
   const [tested, setTested] = useState<string>()
-  const [menu, setMenu] = useState(false)
   const status = h?.status ?? 'checking'
   const f = h?.facts ?? {}
   const test = async () => {
@@ -376,35 +375,16 @@ function Detail({
                 <button type="button" onClick={onEdit}>
                   Edit
                 </button>
-                <div className="emenu-wrap">
-                  <button
-                    type="button"
-                    className="row-more"
-                    aria-label="More actions"
-                    aria-haspopup="menu"
-                    aria-expanded={menu}
-                    onClick={() => setMenu(!menu)}
-                    onBlur={() => setTimeout(() => setMenu(false), 150)}
-                  >
-                    <Ellipsis size={16} aria-hidden="true" />
-                  </button>
-                  {menu && (
-                    <div className="menu emenu ji-menu" role="menu">
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className="danger-text"
-                        onClick={() => {
-                          setMenu(false)
-                          onRemove()
-                        }}
-                      >
-                        <Trash2 size={14} aria-hidden="true" />
-                        Remove connection
-                      </button>
-                    </div>
-                  )}
-                </div>
+                <RowMenu
+                  items={[
+                    {
+                      label: 'Remove connection',
+                      icon: <Trash2 size={14} aria-hidden="true" />,
+                      danger: true,
+                      onClick: onRemove,
+                    },
+                  ]}
+                />
               </>
             )
           )}

@@ -42,7 +42,8 @@ const KEEP_MINUTES_MS = 2 * DAY + HOUR
 const MIN_COMPARE = 20
 const SORT_KEY: Record<HistorySort, (r: HistoryQueueRow) => number | null> = {
   queue: () => 0,
-  completed: (r) => r.completed,
+  // The Finished column: completed and failed jobs.
+  completed: (r) => r.completed + r.failed,
   failed: (r) => (r.completed + r.failed ? r.failed / (r.completed + r.failed) : null),
   wait: (r) => r.wait?.p95 ?? null,
   run: (r) => r.run?.p95 ?? null,
@@ -676,8 +677,14 @@ export class HistoryService {
       if (opts.sort === 'queue') return sign * a.queue.localeCompare(b.queue)
       const x = key(a)
       const y = key(b)
-      // Queues without a value go last whichever way the column sorts.
-      if (x === null || y === null) return x === y ? a.queue.localeCompare(b.queue) : x === null ? 1 : -1
+      // Queues without a value go last whichever way the column sorts. Without a change (too few
+      // jobs to compare, as on a new install), the busiest come first, so Queue A to Z differs.
+      if (x === null || y === null) {
+        if (x !== y) return x === null ? 1 : -1
+        if (opts.sort === 'change')
+          return b.completed + b.failed - (a.completed + a.failed) || a.queue.localeCompare(b.queue)
+        return a.queue.localeCompare(b.queue)
+      }
       return sign * (x - y) || a.queue.localeCompare(b.queue)
     })
     const pageSize = Math.min(100, Math.max(1, opts.pageSize))

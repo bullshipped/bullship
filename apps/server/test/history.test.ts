@@ -32,7 +32,7 @@ async function done(
   finishedOn: number,
   ran: number,
   waited: number,
-  extra: { delay?: number; atm?: number } = {}
+  extra: { delay?: number; atm?: number; failed?: boolean } = {}
 ) {
   const base = `${prefix}:${queue}:`
   const id = String(++nextId)
@@ -49,8 +49,9 @@ async function done(
     delay: '0',
     opts: JSON.stringify({ attempts: 1, delay }),
     atm: String(extra.atm ?? 1),
+    ...(extra.failed && { failedReason: 'Error: boom' }),
   })
-  await redis.zadd(`${base}completed`, finishedOn, id)
+  await redis.zadd(`${base}${extra.failed ? 'failed' : 'completed'}`, finishedOn, id)
 }
 
 test('counts each minute, keeps wait and run percentiles, and tells a quiet minute from a missed one', async () => {
@@ -125,6 +126,44 @@ test('the Metrics page puts the queue that got slower first, ignores changes on 
     [['m-few', null]]
   )
   assert.equal(page.completed, 63)
+})
+
+test("the Metrics page's Finished column sorts by the jobs it shows, and queues without a change come busiest first", async () => {
+  const minute = 60_000
+  // An hour, six hours back, apart from the tests above.
+  const t = Math.floor(Date.now() / minute) * minute - 6 * 60 * minute
+  for (let i = 0; i < 5; i++) await done('f-done', t - 50 * minute + i * minute, 100, 10)
+  for (let i = 0; i < 8; i++) await done('f-failing', t - 50 * minute + i * minute, 100, 10, { failed: i >= 2 })
+  const own = await HistoryService.open(new QueueService(pool), { dataDir: join(dataDir, 'finished') })
+  for (let at = t - 60 * minute; at <= t; at += 15_000) await own.tick(at, ['t'])
+
+  const page = await own.connection(
+    't',
+    '1h',
+    { sort: 'completed', dir: 'desc', page: 1, pageSize: 5, search: 'f-' },
+    t
+  )
+  assert.deepEqual(
+    page.queues.map((q) => [q.queue, q.completed + q.failed]),
+    [
+      ['f-failing', 8],
+      ['f-done', 5],
+    ]
+  )
+  // No range before to compare with, so neither has a change: the default sort puts the busier first, not A to Z.
+  const byChange = await own.connection(
+    't',
+    '1h',
+    { sort: 'change', dir: 'desc', page: 1, pageSize: 5, search: 'f-' },
+    t
+  )
+  assert.deepEqual(
+    byChange.queues.map((q) => [q.queue, q.runChange]),
+    [
+      ['f-failing', null],
+      ['f-done', null],
+    ]
+  )
 })
 
 test('full rereads of queues named in sequence spread over the 5 minutes instead of coming in one burst', () => {

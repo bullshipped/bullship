@@ -55,6 +55,12 @@ Bullship's releases, newest first. Upgrading is described in the docs under
 - A viewer, or a visitor with `BULLSHIP_AUTH=viewer`, sees in the Danger zone why its buttons are
   off, not only in a tooltip.
 
+### Metrics
+- The Finished column sorts by the jobs it shows, completed and failed. It used to sort by
+  completed jobs only, so a queue with many failures could sit below one that finished fewer jobs.
+- Until queues have enough jobs to compare run times, the default order puts the busiest first
+  instead of A to Z, so sorting by Queue now changes what you see.
+
 ## 0.4.1 (2026-11-30)
 
 ### Sign-in

@@ -51,6 +51,7 @@ const store = await startup(`reading ${where('connections.json')}`, () =>
   })
 )
 
+const audit = await startup(`opening ${where('audit.db')}`, () => AuditLog.open(config.dataDir, db))
 const auth = await startup(`opening ${where('auth.db')}`, () =>
   createAuth({
     enabled: config.auth,
@@ -65,6 +66,8 @@ const auth = await startup(`opening ${where('auth.db')}`, () =>
     apiToken: config.apiToken,
     admin: config.admin,
     providers: config.providers,
+    // Joining, connecting and disconnecting Google or GitHub, in Settings › Activity.
+    activity: (entry) => audit.record(entry),
   })
 )
 
@@ -79,7 +82,6 @@ const alerts = await startup(`opening ${where('alerts.db')}`, () =>
     mail,
   })
 )
-const audit = await startup(`opening ${where('audit.db')}`, () => AuditLog.open(config.dataDir, db))
 alerts.start()
 const history = config.historyDays
   ? await startup(`opening ${where('history.db')}`, () =>

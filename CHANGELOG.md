@@ -5,6 +5,10 @@ Bullship's releases, newest first. Upgrading is described in the docs under
 
 ## Unreleased
 
+### Sign-in
+- Settings › Activity records people joining, connecting or disconnecting Google or GitHub, as
+  0.4.0 said it did. In 0.4.0 those entries were never written.
+
 ### Queues
 - The attention bar is now a badge beside the Queues title, and it shows only while a queue needs
   attention: with every queue fine the page no longer says "No queues need attention". Being in

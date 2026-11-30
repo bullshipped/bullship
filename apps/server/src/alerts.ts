@@ -287,17 +287,51 @@ export class AlertService {
   }
 
   /**
-   * Unnamed webhooks used to take their whole host name as their label, which everyone sees, and
-   * some services put the secret in a subdomain. Such labels become the site's name.
+   * Unnamed webhooks and email destinations used to take their whole host name or address as their
+   * label, which everyone sees, and some services put the secret in a subdomain. Such labels become
+   * the site's name or "Email". Rule history, which viewers read, keeps a label and an error per
+   * failed send: older versions wrote those with the host or address in them, so they are cleaned too.
    */
   private async relabel() {
-    const rows = await this.db.all<{ id: string; label: string; target: string }>(
-      "SELECT id, label, target FROM destinations WHERE kind = 'webhook'"
+    const rows = await this.db.all<{ id: string; kind: DestinationKind; label: string; target: string; extra: string }>(
+      'SELECT id, kind, label, target, extra FROM destinations'
     )
+    const renamed = new Map<string, string>()
+    const sealed: Array<{ labels: string[]; target: string; secret?: string }> = []
     for (const row of rows) {
-      const host = hostnameOf(this.plain(row.target))
-      if (host && row.label === host && siteOf(host) !== host)
-        await this.db.run('UPDATE destinations SET label = ? WHERE id = ?', siteOf(host), row.id)
+      const target = this.plain(row.target)
+      const secret = (JSON.parse(row.extra) as Extra).secret
+      const d = { labels: [row.label], target, secret: secret && this.plain(secret) }
+      sealed.push(d)
+      const host = row.kind === 'webhook' ? hostnameOf(target) : undefined
+      const label =
+        host && row.label === host && siteOf(host) !== host
+          ? siteOf(host)
+          : row.kind === 'email' && target && row.label === target
+            ? 'Email'
+            : undefined
+      if (!label) continue
+      d.labels.push(label)
+      renamed.set(row.label, label)
+      await this.db.run('UPDATE destinations SET label = ? WHERE id = ?', label, row.id)
+    }
+    const events = await this.db.all<{ id: number; json: string }>(
+      "SELECT id, json FROM events WHERE kind IN ('fired', 'resolved', 'delivered')"
+    )
+    for (const row of events) {
+      const e = JSON.parse(row.json) as AlertEvent
+      const rename = (label: string) => renamed.get(label) ?? label
+      // With the destination the error came from; a removed or renamed one could be any of them.
+      const clean = (label: string, error: string) => {
+        const from = sealed.filter((d) => d.labels.includes(label))
+        return (from.length ? from : sealed).reduce((out, d) => scrub(out, d.target, d.secret), error)
+      }
+      const json = JSON.stringify({
+        ...e,
+        sent: e.sent.map(rename),
+        failed: e.failed.map((f) => ({ label: rename(f.label), error: clean(f.label, f.error) })),
+      })
+      if (json !== row.json) await this.db.run('UPDATE events SET json = ? WHERE id = ?', json, row.id)
     }
   }
 
@@ -399,7 +433,8 @@ export class AlertService {
       // Without SMTP, a saved email destination would look like it works and notify nobody.
       if (!this.mail) throw new ConnectionInputError(NO_SMTP)
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(target)) throw new ConnectionInputError('Enter an email address')
-      label ||= target
+      // Everyone sees labels; only admins see who gets alerts.
+      label ||= 'Email'
     } else if (input.kind === 'pagerduty') {
       if (!/^[\w-]{20,64}$/.test(target))
         throw new ConnectionInputError('Enter the integration key of a PagerDuty Events API v2 service')

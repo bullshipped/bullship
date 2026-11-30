@@ -18,7 +18,7 @@ import { createApi } from '../src/app.ts'
 import { ConnectionMonitor } from '../src/connection-health.ts'
 import { createAuth } from '../src/auth.ts'
 import { ConnectionStore } from '../src/connections.ts'
-import { dbFiles, openPostgres, type Db } from '../src/db.ts'
+import { dbFiles, openPostgres, openSqlite, type Db } from '../src/db.ts'
 import { QueueService } from '../src/queues.ts'
 import { RedisPool } from '../src/redis-pool.ts'
 import { CLIENTS, routeProviders, startStandIn } from './stand-in.ts'
@@ -220,13 +220,8 @@ async function makeApp(viewerOnly: boolean) {
   }
   const files = db ? await dbFiles(db) : undefined
   // Encrypted, as most installs keep them; nothing is ever sent (the mailer is a stand-in).
-  const alerts = await AlertService.open(pool, service, {
-    dataDir,
-    db,
-    files,
-    secretKey: 'permissions test key',
-    mail: async () => {},
-  })
+  const opts = { dataDir, db, files, secretKey: 'permissions test key', mail: async () => {} }
+  let alerts = await AlertService.open(pool, service, opts)
   const ids: string[] = []
   for (const d of DESTINATIONS) ids.push((await alerts.addDestination(d)).id)
   const rule = await alerts.create(
@@ -243,6 +238,31 @@ async function makeApp(viewerOnly: boolean) {
     },
     'test'
   )
+  // As an install upgraded from 0.4.1 left them: unnamed destinations labelled with their whole
+  // host or address, and a rule history whose failed sends named both.
+  const host = `${SUBDOMAIN}.m.example.io`
+  const store = db ?? (await openSqlite(join(dataDir, 'alerts.db')))
+  await store.run("UPDATE destinations SET label = ? WHERE kind = 'webhook' AND label = 'example.io'", host)
+  await store.run("UPDATE destinations SET label = ? WHERE kind = 'email' AND label <> 'Pager'", SECRETS.email)
+  await store.run(
+    'INSERT INTO events (conn, rule, at, kind, json) VALUES (?, ?, ?, ?, ?)',
+    't',
+    rule.id,
+    Date.now(),
+    'fired',
+    JSON.stringify({
+      at: Date.now(),
+      kind: 'fired',
+      target: 'q',
+      sent: [SECRETS.email],
+      failed: [
+        { label: host, error: `getaddrinfo ENOTFOUND ${host}` },
+        { label: 'Pager', error: `Can't send mail - all recipients were rejected: 550 <${SECRETS.email}>` },
+      ],
+    })
+  )
+  if (!db) await store.close()
+  alerts = await AlertService.open(pool, service, opts)
   const api = createApi(
     pool,
     service,
@@ -259,8 +279,10 @@ async function makeApp(viewerOnly: boolean) {
 // Secret parts of alert destinations, wherever services put them: a bot token or topic in the
 // path, a key in the query, a password in the userinfo, a subdomain, a routing key, a signing key.
 // The email address isn't a credential, but only admins see who gets alerts.
+// Each starts with letters: leaked() looks for the first 4 characters, which as digits could turn
+// up in any timestamp. A bot token is "<bot id>:<secret>"; the id alone is no secret.
 const SECRETS = {
-  botToken: '7351122409:AAH4kX0bsBotTokenPart',
+  botToken: 'AAH4kX0bsBotTokenPart',
   topic: 'Tq3xTopic-b7f3c19e',
   slack: 'XoXoSlackHookSecret42',
   query: 'Qz8wQueryKey',
@@ -275,7 +297,7 @@ const DESTINATIONS: NewDestination[] = [
   {
     kind: 'webhook',
     label: 'Bot',
-    target: `https://chat.example.net/b${SECRETS.botToken}/send?to=1`,
+    target: `https://chat.example.net/bot7351122409:${SECRETS.botToken}/send?to=1`,
     secret: SECRETS.signing,
   },
   { kind: 'webhook', label: 'Topic', target: `https://push.example.org/${SECRETS.topic}` },
@@ -289,8 +311,14 @@ const DESTINATIONS: NewDestination[] = [
   { kind: 'webhook', target: `https://${SUBDOMAIN}.m.example.io/` },
   { kind: 'pagerduty', label: 'On-call', target: SECRETS.routingKey },
   { kind: 'email', label: 'Pager', target: SECRETS.email },
+  // Unnamed, so its label comes from the address.
+  { kind: 'email', target: SECRETS.email },
   // A test send here fails with an error that names the host (.invalid never resolves).
-  { kind: 'webhook', label: 'Nowhere', target: `https://${SUBDOMAIN}.bullship.invalid/b${SECRETS.botToken}` },
+  {
+    kind: 'webhook',
+    label: 'Nowhere',
+    target: `https://${SUBDOMAIN}.bullship.invalid/bot7351122409:${SECRETS.botToken}`,
+  },
 ]
 /** The secrets in a response, including the first characters of each. */
 function leaked(text: string, admin: boolean): string[] {

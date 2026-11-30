@@ -14,9 +14,11 @@ Bullship's releases, newest first. Upgrading is described in the docs under
   path, such as a token or a private topic, should rotate that secret after upgrading and update
   the destination.
 - A webhook added without a name is named after its site, such as `example.com`, rather than
-  its whole host name, which some services make secret too; existing ones named so are renamed at
+  its whole host name, which some services make secret too, and an email destination added
+  without a name is named `Email` rather than its address; existing ones named so are renamed at
   start. Errors from failed alert sends, which a rule's history shows to viewers, leave out the
-  destination's address and its host's subdomains.
+  destination's address and its host's subdomains, and history recorded by earlier versions is
+  cleaned the same way at start.
 
 ### Jobs
 - Bullship's writes leave a queue's BullMQ settings alone. Every write, even one that failed with

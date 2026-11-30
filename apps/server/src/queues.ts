@@ -71,6 +71,7 @@ import {
   JOB_RUNS,
   JOBS_NOW,
   QUEUE_BACKLOG,
+  OLDEST_WAITING,
   JOB_SUMMARIES,
   QUEUE_LIST,
   LAST_EVENTS,
@@ -99,8 +100,9 @@ export const LIMITS = {
   maxEventScan: 20_000,
   /** Queues whose event streams one heavy script batch reads for the stalled-jobs alert metric. */
   stalledBatch: 8,
-  /** Newest waiting jobs read to estimate how fast a stalled backlog grows. */
+  /** Newest waiting jobs read to estimate how fast a stalled backlog grows, and the window arrivals are counted over. */
   backlogSample: 50,
+  backlogWindowMs: 5 * 60_000,
   /** Jobs one job filter script reads: a filter reads every job in the tab, this many per script. */
   filterScan: 5_000,
   /** A payload text filter's script stops after reading this many bytes of payloads (about 25 ms of Redis time). */
@@ -183,7 +185,8 @@ type ScriptClient = Redis & {
   bsNow(prefix: string, ...ids: string[]): Promise<string[]>
   bsDetail(jobKey: string, logsKey: string, max: number): Promise<unknown[]>
   bsErrors(failedKey: string, prefix: string, sample: number, since: number | '', keys: string): Promise<unknown[]>
-  bsBacklog(prefix: string, sample: number): Promise<number[]>
+  bsBacklog(prefix: string, sample: number, since: number): Promise<number[]>
+  bsOldest(prefix: string): Promise<number>
   bsList(prefix: string, ...args: Array<string | number>): Promise<string>
   bsSort(prefix: string, ...args: Array<string | number>): Promise<string[] | number[]>
   bsFresh(prefix: string, ...args: Array<string | number>): Promise<number>
@@ -230,6 +233,7 @@ function scripts(client: Redis): ScriptClient {
     client.defineCommand('bsFlowRoots', { numberOfKeys: 1, lua: FLOW_ROOTS })
     client.defineCommand('bsFlowTree', { numberOfKeys: 1, lua: FLOW_TREE })
     client.defineCommand('bsBacklog', { numberOfKeys: 1, lua: QUEUE_BACKLOG })
+    client.defineCommand('bsOldest', { numberOfKeys: 1, lua: OLDEST_WAITING })
     client.defineCommand('bsList', { numberOfKeys: 1, lua: QUEUE_LIST })
     client.defineCommand('bsStalled', { numberOfKeys: 1, lua: STALLED_EVENTS })
     client.defineCommand('bsHistory', { numberOfKeys: 1, lua: HISTORY_READING })
@@ -263,8 +267,8 @@ export interface ScrapedConnection {
     workers: number | null
     completedTotal: number | null
     failedTotal: number | null
-    /** When the oldest job in the wait list was added (ms), or null when the list is empty. */
-    oldestWaitingAddedAt: number | null
+    /** When the waiting job that has waited longest became ready to run (ms), or null when none waits. */
+    oldestReadyAt: number | null
   }>
   truncated: boolean
 }
@@ -863,7 +867,7 @@ export class QueueService {
   /**
    * The queue list's overview of these queues (cached when it is all of them: the same reads a page
    * load makes), plus one pipeline of O(1) reads per queue: BullMQ's running completed and failed
-   * totals, and the oldest waiting job's id, then a second pipeline for those jobs' timestamps.
+   * totals, and when the waiting job that has waited longest became ready (OLDEST_WAITING).
    */
   private async scrapeQueues(
     connectionId: string,
@@ -874,29 +878,21 @@ export class QueueService {
     const all = everyQueue
       ? await this.allQueues(connectionId, this.backgroundNames)
       : await this.overview(connectionId, names)
-    const redis = await this.pool.get(connectionId)
+    const redis = scripts(await this.pool.get(connectionId))
     const prefix = this.prefix(connectionId)
-    const pipeline = redis.pipeline()
+    const pipeline = redis.pipeline() as ReturnType<Redis['pipeline']> & { bsOldest(prefix: string): void }
     for (const q of all) {
       const base = `${prefix}:${q.name}:`
       pipeline.hget(`${base}metrics:completed`, 'count')
       pipeline.hget(`${base}metrics:failed`, 'count')
-      // BullMQ pushes new jobs on the left, so the oldest waiting job is at the right end.
-      pipeline.lindex(`${base}wait`, -1)
+      pipeline.bsOldest(base)
     }
     const results = (await pipeline.exec()) ?? []
     throwIfLost(results)
     const value = (i: number) => (results[i]?.[0] ? null : (results[i]?.[1] as string | null))
-    const oldest = all.map((_, i) => value(i * 3 + 2))
-    const stamps = redis.pipeline()
-    all.forEach((q, i) => oldest[i] && stamps.hget(`${prefix}:${q.name}:${oldest[i]}`, 'timestamp'))
-    const times = stamps.length ? ((await stamps.exec()) ?? []) : []
-    throwIfLost(times)
-    let t = 0
     const queues = all.map((q, i) => {
       const completed = value(i * 3)
       const failed = value(i * 3 + 1)
-      const added = oldest[i] ? Number(times[t++]?.[1]) || null : null
       return {
         name: q.name,
         counts: q.counts,
@@ -904,7 +900,7 @@ export class QueueService {
         workers: q.workers,
         completedTotal: completed === null ? null : Number(completed),
         failedTotal: failed === null ? null : Number(failed),
-        oldestWaitingAddedAt: added,
+        oldestReadyAt: Number(value(i * 3 + 2)) || null,
       }
     })
     return queues
@@ -1321,15 +1317,23 @@ export class QueueService {
       this.workers(connectionId, queue),
       this.clientList(connectionId).then((list) => list !== null),
       redis.exists(`${base}meta`),
-      scripts(redis).bsBacklog(base, LIMITS.backlogSample),
+      scripts(redis).bsBacklog(base, LIMITS.backlogSample, Date.now() - LIMITS.backlogWindowMs),
     ])
     if (!exists) throw new NotFoundError(`Queue not found: ${queue}`)
     const now = Date.now()
-    const [oldest, sampled, sampledTs, lastFinished, nextRun] = backlogRow.map(Number)
+    const [oldest, sampled, recent, firstRecent, newest, lastFinished, nextRun] = backlogRow.map(Number)
+    const windowMin = LIMITS.backlogWindowMs / 60_000
     const backlog = {
       oldestWaitingAt: oldest || undefined,
-      // Jobs added per minute, from the newest waiting jobs' timestamps; only meaningful while nothing consumes them.
-      addedPerMin: sampled >= 2 && sampledTs ? sampled / Math.max(1, (now - sampledTs) / 60_000) : undefined,
+      // Jobs added per minute over the window, from the newest waiting jobs; only meaningful while
+      // nothing consumes them. When every sampled job is that recent, they arrived faster than the
+      // sample can span the window, so the rate is over the time since the earliest of them.
+      addedPerMin: !sampled
+        ? undefined
+        : recent < sampled
+          ? recent / windowMin
+          : recent / Math.max(1 / 60, (now - firstRecent) / 60_000),
+      lastAddedAt: newest || undefined,
       lastFinishedAt: lastFinished || undefined,
       nextScheduledAt: nextRun || undefined,
     }
@@ -2062,17 +2066,12 @@ export class QueueService {
         return { values }
       }
       case 'oldest': {
-        // BullMQ adds to the head of wait and workers take from the tail, so the tail waited longest.
-        const ids = await run((p, q) => p.lindex(`${keyOf(q)}wait`, -1))
-        // Only queues with a waiting job are asked for its timestamp; the rest read 0.
-        const waitingIds = targets.flatMap((q, i) => (ids[i]?.[1] ? [[q, ids[i][1] as string]] : []))
-        const p = redis.pipeline()
-        for (const [q, id] of waitingIds) p.hget(`${keyOf(q)}${id}`, 'timestamp')
-        const stamps = waitingIds.length ? ((await p.exec()) ?? []) : []
-        for (const q of targets) values.set(q, 0)
-        waitingIds.forEach(([q], i) => {
-          const ts = Number(stamps[i]?.[1])
-          values.set(q, ts ? Math.max(0, Math.round((now - ts) / 1000)) : 0)
+        const p = scripts(redis).pipeline() as ReturnType<Redis['pipeline']> & { bsOldest(prefix: string): void }
+        for (const q of targets) p.bsOldest(keyOf(q))
+        const res = (await p.exec()) ?? []
+        targets.forEach((q, i) => {
+          const ready = Number(res[i]?.[1])
+          values.set(q, ready ? Math.max(0, Math.round((now - ready) / 1000)) : 0)
         })
         return { values }
       }

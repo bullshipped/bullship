@@ -175,27 +175,112 @@ return out
 `
 
 /**
+ * Lua helpers for when waiting jobs became ready to run. readyAt(base, id) returns that time (ms,
+ * 0 when the job is gone) and whether the job was added with lifo. A job is ready when it was
+ * added plus its delay; BullMQ sets the hash's delay to 0 when it promotes a delayed job, so the
+ * delay asked for is read from opts. A job that ran before (a retry, or one moved back after it
+ * stalled) is ready no earlier than its last start.
+ *
+ * oldestReady(base) returns the earliest ready time of a job in wait, paused or prioritized, 0 when
+ * none. Bounded: in a list, plain jobs go in on the left and lifo jobs on the right, so the oldest
+ * of each sits where the two meet: at the right end unless the tail is lifo, and then found by
+ * bisection (about 20 reads at a million jobs). In prioritized, score is priority * 2^32 + an
+ * insertion counter, so the first job of each priority is that priority's oldest; it reads the
+ * first job of up to 32 priorities.
+ */
+const OLDEST_LUA = `
+local function readyAt(base, id)
+  if not id or string.sub(id, 1, 2) == '0:' then return 0, false end
+  local f = redis.call('HMGET', base .. id, 'timestamp', 'delay', 'opts', 'processedOn')
+  local added = tonumber(f[1]) or 0
+  if added == 0 then return 0, false end
+  local delay, lifo = tonumber(f[2]) or 0, false
+  if f[3] and #f[3] < 65536 then
+    local ok, o = pcall(cjson.decode, f[3])
+    if ok and type(o) == 'table' then
+      if type(o.delay) == 'number' then delay = math.max(delay, o.delay) end
+      lifo = o.lifo == true
+    end
+  end
+  return math.max(added + delay, tonumber(f[4]) or 0), lifo
+end
+local function oldestReady(base)
+  local best = 0
+  local function take(r)
+    if r > 0 and (best == 0 or r < best) then best = r end
+  end
+  for _, list in ipairs({'wait', 'paused'}) do
+    local key = base .. list
+    local n = redis.call('LLEN', key)
+    local tail = n > 0 and redis.call('LRANGE', key, -10, -1) or {}
+    local edgeLifo = false
+    for i, id in ipairs(tail) do
+      local r, lifo = readyAt(base, id)
+      take(r)
+      if i == 1 then edgeLifo = lifo end
+    end
+    if edgeLifo and n > #tail then
+      -- The first lifo job is in [0, n - #tail], whose last index is lifo.
+      local lo, hi = 0, n - #tail
+      while lo < hi do
+        local mid = math.floor((lo + hi) / 2)
+        local _, lifo = readyAt(base, redis.call('LINDEX', key, mid))
+        if lifo then hi = mid else lo = mid + 1 end
+      end
+      take((readyAt(base, redis.call('LINDEX', key, lo))))
+      if lo > 0 then take((readyAt(base, redis.call('LINDEX', key, lo - 1)))) end
+    end
+  end
+  local pkey = base .. 'prioritized'
+  local first = redis.call('ZRANGE', pkey, 0, 0, 'WITHSCORES')
+  local levels = 0
+  while first[1] and levels < 32 do
+    take((readyAt(base, first[1])))
+    levels = levels + 1
+    local nextLevel = (math.floor(tonumber(first[2]) / 4294967296) + 1) * 4294967296
+    first = redis.call('ZRANGEBYSCORE', pkey, string.format('%.0f', nextLevel), '+inf', 'WITHSCORES', 'LIMIT', 0, 1)
+  end
+  return best
+end
+`
+
+/**
  * Backlog facts for one queue's health overview. KEYS[1] queue key prefix, ARGV[1] newest
- * waiting jobs to sample. Returns [oldestWaitingTs, sampled, oldestSampledTs, lastFinishedMs,
+ * waiting jobs to sample, ARGV[2] start of the window new arrivals are counted in (ms). Returns
+ * [oldestReadyMs, sampled, sampledInWindow, earliestInWindowMs, newestMs, lastFinishedMs,
  * nextSchedulerMs]; 0 means unknown. Reads a handful of keys, never whole lists.
  */
 export const QUEUE_BACKLOG = `
 local base = KEYS[1]
-local function ts(id)
-  if not id then return 0 end
-  return tonumber(redis.call('HGET', base .. id, 'timestamp') or 0) or 0
+${OLDEST_LUA}
+local oldest = oldestReady(base)
+-- New jobs go in on the left, so the left end holds the newest.
+local since = tonumber(ARGV[2])
+local sampled, recent, first, latest = 0, 0, 0, 0
+for _, id in ipairs(redis.call('LRANGE', base .. 'wait', 0, tonumber(ARGV[1]) - 1)) do
+  local r = readyAt(base, id)
+  if r > 0 then
+    sampled = sampled + 1
+    if r > latest then latest = r end
+    if r >= since then
+      recent = recent + 1
+      if first == 0 or r < first then first = r end
+    end
+  end
 end
--- BullMQ pushes new jobs on the left, so the oldest waiting job is at the right end.
-local oldest = ts(redis.call('LINDEX', base .. 'wait', -1))
-local newest = redis.call('LRANGE', base .. 'wait', 0, tonumber(ARGV[1]) - 1)
-local sampledTs = ts(newest[#newest])
 local last = 0
 for _, set in ipairs({'completed', 'failed'}) do
   local top = redis.call('ZREVRANGE', base .. set, 0, 0, 'WITHSCORES')
   if top[2] then last = math.max(last, tonumber(top[2])) end
 end
 local nextRun = redis.call('ZRANGE', base .. 'repeat', 0, 0, 'WITHSCORES')
-return {oldest, #newest, sampledTs, last, tonumber(nextRun[2] or 0)}
+return {oldest, sampled, recent, first, latest, last, tonumber(nextRun[2] or 0)}
+`
+
+/** Lua: oldestReady (see OLDEST_LUA) of one queue, for the alert metric and the Prometheus scrape. */
+export const OLDEST_WAITING = `
+${OLDEST_LUA}
+return oldestReady(KEYS[1])
 `
 
 /**
@@ -1161,6 +1246,7 @@ return out
  */
 export const HISTORY_READING = `
 local base, from, to, cap, edge = KEYS[1], ARGV[1], ARGV[2], tonumber(ARGV[3]), tonumber(ARGV[4])
+${OLDEST_LUA}
 local head, rows = {}, {}
 -- The newest event this reading covers: anything written after it is a change next time.
 local last = redis.call('XREVRANGE', base .. 'events', '+', '-', 'COUNT', 1)[1]
@@ -1201,16 +1287,7 @@ for _, state in ipairs({'completed', 'failed'}) do
 end
 local lengths = {wait = redis.call('LLEN', base .. 'wait'), paused = redis.call('LLEN', base .. 'paused')}
 local waiting = lengths.wait + lengths.paused + redis.call('ZCARD', base .. 'prioritized')
-local oldest = 0
-for _, list in ipairs({'wait', 'paused'}) do
-  local id = lengths[list] > 0 and redis.call('LINDEX', base .. list, -1) or nil
-  if id and string.sub(id, 1, 2) == '0:' then id = redis.call('LINDEX', base .. list, -2) end
-  if id then
-    local f = redis.call('HMGET', base .. id, 'timestamp', 'delay')
-    local ready = (tonumber(f[1]) or 0) + (tonumber(f[2]) or 0)
-    if ready > 0 and (oldest == 0 or ready < oldest) then oldest = ready end
-  end
-end
+local oldest = oldestReady(base)
 head[#head + 1] = waiting
 head[#head + 1] = oldest
 head[#head + 1] = last and last[1] or ''

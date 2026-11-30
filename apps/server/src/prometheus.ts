@@ -13,7 +13,10 @@ const FAMILIES = {
   bullmq_job_failed_total: ['counter', 'Jobs failed, from BullMQ worker metrics'],
   bullship_queue_paused: ['gauge', '1 when the queue is paused'],
   bullship_queue_workers: ['gauge', 'Workers connected to the queue (absent when Redis refuses CLIENT LIST)'],
-  bullship_queue_oldest_waiting_seconds: ['gauge', 'Age of the oldest job in the wait list, 0 when it is empty'],
+  bullship_queue_oldest_waiting_seconds: [
+    'gauge',
+    'How long the job that has waited longest (wait, paused or prioritized) has been ready to run, 0 when none waits',
+  ],
   bullship_connection_up: ['gauge', '1 when Bullship could read the connection on this scrape'],
   bullship_connection_queues: ['gauge', 'Queues found on the connection'],
   bullship_connection_scrape_seconds: ['gauge', 'Time Bullship took to read the connection'],
@@ -44,7 +47,7 @@ export async function prometheusText(service: QueueService, connectionIds: strin
       if (q.failedTotal !== null) add('bullmq_job_failed_total', labels, q.failedTotal)
       add('bullship_queue_paused', labels, q.isPaused ? 1 : 0)
       if (q.workers !== null) add('bullship_queue_workers', labels, q.workers)
-      const age = q.oldestWaitingAddedAt ? Math.max(0, (now - q.oldestWaitingAddedAt) / 1000) : 0
+      const age = q.oldestReadyAt ? Math.max(0, (now - q.oldestReadyAt) / 1000) : 0
       add('bullship_queue_oldest_waiting_seconds', labels, age)
     }
   })

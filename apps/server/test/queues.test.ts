@@ -798,6 +798,69 @@ describe('Prometheus', () => {
     assert.equal(value('bullship_connection_up{connection="missing"}'), 0)
     assert.equal(text.match(/^# TYPE bullmq_job_count gauge$/gm)?.length, 1)
   })
+
+  test('the queue page, the alert metric and Prometheus agree on the oldest waiting job and the backlog growth', async () => {
+    const now = Date.now()
+    const opened: Queue[] = []
+    const add = async (queue: string, ageMs: number, opts: Parameters<Queue['add']>[2] = {}, n = 1) => {
+      let q = opened.find((x) => x.name === queue)
+      if (!q) opened.push((q = new Queue(queue, { connection: redis, prefix })))
+      for (let i = 0; i < n; i++) {
+        const job = await q.add('j', {}, opts)
+        await redis.hset(`${prefix}:${queue}:${job.id}`, 'timestamp', String(now - ageMs))
+      }
+    }
+    // Only prioritized jobs: the oldest is behind newer jobs of a higher priority.
+    await add('old-prio', 60_000, { priority: 1 }, 2)
+    await add('old-prio', 7_200_000, { priority: 7 })
+    await add('old-prio', 120_000, { priority: 1 })
+    // Plain jobs from 2 h ago, then more lifo jobs than the tail read covers.
+    await add('old-lifo', 7_200_000, {}, 3)
+    await add('old-lifo', 30_000, { lifo: true }, 40)
+    // Only lifo jobs: the first one added is at the left end.
+    await add('all-lifo', 3_600_000, { lifo: true })
+    await add('all-lifo', 10_000, { lifo: true }, 20)
+    // Delayed by 10 min, added 10 min 30 s ago: it has waited 30 s, not 10 min.
+    await add('was-delayed', 630_000, { delay: 600_000 })
+    await (await opened.at(-1)!.getJob('1'))!.promote()
+    // 30 jobs all added 10 min ago and nothing since: not growing.
+    await add('static', 600_000, {}, 30)
+
+    const expected: Record<string, number> = {
+      'old-prio': 7_200,
+      'old-lifo': 7_200,
+      'all-lifo': 3_600,
+      'was-delayed': 30,
+      static: 600,
+    }
+    const names = Object.keys(expected)
+    const { values } = await service.alertReadings('t', 'oldest', names, 60_000)
+    const text = await prometheusText(new QueueService(pool), ['t'])
+    for (const name of names) {
+      const close = (s: number, what: string) => assert.ok(Math.abs(s - expected[name]) <= 5, `${name} ${what}: ${s} s`)
+      const d = await service.queueDetail('t', name)
+      close((d.generatedAt - d.backlog.oldestWaitingAt!) / 1000, 'page')
+      close(values.get(name)!, 'alert')
+      const line = text
+        .split('\n')
+        .find((l) => l.startsWith(`bullship_queue_oldest_waiting_seconds{connection="t",queue="${name}"}`))
+      close(Number(line?.split(' ').pop()), 'Prometheus')
+    }
+    const still = await service.queueDetail('t', 'static')
+    assert.equal(still.backlog.addedPerMin, 0)
+    assert.ok(Math.abs(still.backlog.lastAddedAt! - (now - 600_000)) < 1000)
+
+    // 200 jobs arriving within a few seconds is far more than 50 a minute, the sample size.
+    const fast = new Queue('fast', { connection: redis, prefix })
+    opened.push(fast)
+    for (let i = 0; i < 4; i++) {
+      await fast.addBulk(Array.from({ length: 50 }, () => ({ name: 'f', data: {} })))
+      await new Promise((r) => setTimeout(r, 250))
+    }
+    const rate = (await service.queueDetail('t', 'fast')).backlog.addedPerMin!
+    assert.ok(rate > 2_000, `fast backlog grows by ${rate} a minute`)
+    for (const q of opened) await q.close()
+  })
 })
 
 describe('alert readings', () => {

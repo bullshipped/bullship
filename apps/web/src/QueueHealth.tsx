@@ -48,13 +48,20 @@ export function verdict(q: QueueDetail, errors: QueueErrorsResponse | undefined)
       }
     case 'Stalled': {
       const rate = q.backlog.addedPerMin
+      const lastAdded = q.backlog.lastAddedAt
+      // Over the last 5 minutes; with none arriving, say since when instead of a rate.
+      const growth = rate
+        ? ` and the backlog grows by about ${formatCount(Math.max(1, Math.round(rate)))} a minute`
+        : rate === 0 && lastAdded
+          ? `, and none has been added since ${hhmm(lastAdded)}`
+          : ''
       return {
         ...v,
         // Bullship sees connected workers, not when the last one left, so it dates the stall by the last finished job.
         headline: q.backlog.lastFinishedAt
           ? `Nothing finished for ${formatCount(Math.max(1, Math.round((now - q.backlog.lastFinishedAt) / MIN)))} min`
           : 'No workers have connected',
-        why: `Nothing is processing. ${plural(waiting, 'job')} ${waiting === 1 ? 'is' : 'are'} waiting${rate ? ` and the backlog grows by about ${formatCount(Math.max(1, Math.round(rate)))} a minute` : ''}.`,
+        why: `Nothing is processing. ${plural(waiting, 'job')} ${waiting === 1 ? 'is' : 'are'} waiting${growth}.`,
       }
     }
     case 'Failing':
@@ -189,11 +196,13 @@ export function QueueHealth({
             <span className="stat-label">Waiting</span>
             <span className="stat-value">{formatCount(waiting)}</span>
             <span className="stat-sub">
-              {!oldest || waiting === 0
+              {waiting === 0
                 ? 'none waiting'
-                : stalled
-                  ? `growing since ${hhmm(oldest)}`
-                  : `oldest ${formatCount(Math.max(0, Math.round((q.generatedAt - oldest) / MIN)))} min`}
+                : !oldest
+                  ? 'age unknown'
+                  : stalled
+                    ? `waiting since ${hhmm(oldest)}`
+                    : `oldest ${formatCount(Math.max(0, Math.round((q.generatedAt - oldest) / MIN)))} min`}
             </span>
           </div>
           <div className="stat">

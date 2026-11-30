@@ -80,6 +80,14 @@ Bullship's releases, newest first. Upgrading is described in the docs under
 - On a phone, a queue's section tabs (Jobs to Settings) scroll sideways on their own, keep the open
   tab in view, and fade at the right edge while more tabs are hidden. Before, they were wider than
   the screen and the whole page scrolled sideways.
+- "Oldest waiting job" on the queue page, in alerts, in Prometheus
+  (`bullship_queue_oldest_waiting_seconds`) and in History counts prioritized jobs, and is no
+  longer reset by a `lifo` job or raised by time a job spent delayed. Before, a queue whose jobs
+  all had a priority showed "none waiting" and its alert never fired, one `lifo` job reset the age
+  to 0, and a job delayed for 10 minutes fired the alert the moment it became ready.
+- "The backlog grows by about N a minute" counts the jobs added in the last 5 minutes. A backlog
+  nothing is added to says when the last job arrived instead of growing, and a fast one is no
+  longer shown as at most 50 a minute.
 
 ### Deleting from a queue
 - Drain moved from a queue's Settings › Actions to its Danger zone, beside Clean and Obliterate.

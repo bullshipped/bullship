@@ -268,10 +268,12 @@ export interface QueueDetail extends QueueSummary {
   /** Jobs finished in minutes 61 to 65 ago (the spark's last 5 full minutes, an hour earlier), from worker metrics. */
   hourAgo: number | null
   backlog: {
-    /** When the oldest job in the wait list was added. */
+    /** When the job that has waited longest (wait, paused or prioritized) became ready to run: added plus its delay. */
     oldestWaitingAt?: number
-    /** Estimated jobs added per minute, from the newest waiting jobs. */
+    /** Estimated jobs added per minute over the last 5 minutes, from the newest waiting jobs; 0 when none arrived. */
     addedPerMin?: number
+    /** When the newest job in the wait list became ready to run. */
+    lastAddedAt?: number
     /** When the newest completed or failed job finished. */
     lastFinishedAt?: number
     /** The next job scheduler run. */

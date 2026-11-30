@@ -70,7 +70,8 @@ export const ALERT_METRICS: Record<AlertMetric, AlertMetricDef> = {
     windows: holdWindows,
     defaults: { op: 'above', threshold: 300, windowMs: 0 },
     threshold: true,
-    reads: 'Reads the timestamp of the job at the end of the wait list, the next one a worker takes.',
+    reads:
+      'Reads when the job that has waited longest in wait, paused or prioritized became ready: added plus its delay, so time spent delayed does not count.',
   },
   workers: {
     label: 'Workers',

@@ -12,6 +12,7 @@ import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { Hono } from 'hono'
 import { Redis } from 'ioredis'
+import type { NewDestination } from '@bullship/shared'
 import { AlertService } from '../src/alerts.ts'
 import { createApi } from '../src/app.ts'
 import { ConnectionMonitor } from '../src/connection-health.ts'
@@ -217,17 +218,84 @@ async function makeApp(viewerOnly: boolean) {
     dbs.push(db)
   }
   const files = db ? await dbFiles(db) : undefined
+  // Encrypted, as most installs keep them; nothing is ever sent (the mailer is a stand-in).
+  const alerts = await AlertService.open(pool, service, {
+    dataDir,
+    db,
+    files,
+    secretKey: 'permissions test key',
+    mail: async () => {},
+  })
+  const ids: string[] = []
+  for (const d of DESTINATIONS) ids.push((await alerts.addDestination(d)).id)
+  const rule = await alerts.create(
+    't',
+    {
+      name: 'Backlog',
+      metric: 'waiting',
+      scope: { kind: 'all' },
+      op: 'above',
+      threshold: 1,
+      windowMs: 0,
+      destinations: ids,
+      repeatMs: 0,
+    },
+    'test'
+  )
   const api = createApi(
     pool,
     service,
     await ConnectionStore.open(conns, pool, { dataDir, files, editable: !viewerOnly }),
     // With Google and GitHub sign-in set up (against the stand-in), so their endpoints are served.
     await createAuth({ enabled: !viewerOnly, viewerOnly, dataDir, db, files, url: base, providers: CLIENTS }),
-    await AlertService.open(pool, service, { dataDir, db, files }),
+    alerts,
     new ConnectionMonitor(pool, service),
     { dataDir }
   )
-  return { api, app: new Hono().route('/api', api) }
+  return { api, app: new Hono().route('/api', api), rule: rule.id, nowhere: ids.at(-1)! }
+}
+
+// Secret parts of alert destinations, wherever services put them: a bot token or topic in the
+// path, a key in the query, a password in the userinfo, a subdomain, a routing key, a signing key.
+// The email address isn't a credential, but only admins see who gets alerts.
+const SECRETS = {
+  botToken: '7351122409:AAH4kX0bsBotTokenPart',
+  topic: 'Tq3xTopic-b7f3c19e',
+  slack: 'XoXoSlackHookSecret42',
+  query: 'Qz8wQueryKey',
+  userinfo: 'Uq9zUserinfoPart',
+  signing: 'Sk3sSigningKey',
+  routingKey: 'Pd7Rk2routingkeysecret0123456789',
+  email: 'zq-oncall@corp.example',
+}
+/** In the host name: admins see the host; nobody else does. */
+const SUBDOMAIN = 'eo9hooksubdomain77'
+const DESTINATIONS: NewDestination[] = [
+  {
+    kind: 'webhook',
+    label: 'Bot',
+    target: `https://chat.example.net/b${SECRETS.botToken}/send?to=1`,
+    secret: SECRETS.signing,
+  },
+  { kind: 'webhook', label: 'Topic', target: `https://push.example.org/${SECRETS.topic}` },
+  { kind: 'slack', target: `https://hooks.slack.com/services/T0AAA/B0BBB/${SECRETS.slack}`, channel: '#ops' },
+  {
+    kind: 'webhook',
+    label: 'Basic',
+    target: `https://alerts:${SECRETS.userinfo}@hooks.example.com/in?key=${SECRETS.query}`,
+  },
+  // Unnamed, so its label comes from the URL.
+  { kind: 'webhook', target: `https://${SUBDOMAIN}.m.example.io/` },
+  { kind: 'pagerduty', label: 'On-call', target: SECRETS.routingKey },
+  { kind: 'email', label: 'Pager', target: SECRETS.email },
+  // A test send here fails with an error that names the host (.invalid never resolves).
+  { kind: 'webhook', label: 'Nowhere', target: `https://${SUBDOMAIN}.bullship.invalid/b${SECRETS.botToken}` },
+]
+/** The secrets in a response, including the first characters of each. */
+function leaked(text: string, admin: boolean): string[] {
+  const all = Object.values(SECRETS).filter((s) => !admin || s !== SECRETS.email)
+  if (!admin) all.push(SUBDOMAIN)
+  return all.filter((s) => text.includes(s.slice(0, 4)))
 }
 const base = 'http://bullship.test'
 const standIn = await startStandIn()
@@ -406,6 +474,39 @@ test('anyone may start a Google or GitHub sign-in and come back from one; only s
     for (const [method, path, body] of AUTH_PROVIDER_CLOSED) {
       const { status } = await send(who, method, path, body)
       if (status !== 404) wrong.push(`${who.name}: ${method} ${path} got ${status}, expected 404`)
+    }
+  }
+  assert.deepEqual(wrong, [])
+})
+
+test('no part of a destination’s secret reaches anyone but an admin, through any route or MCP tool', async () => {
+  const wrong: string[] = []
+  for (const who of callers.filter((c) => c.role)) {
+    const { rule, nowhere } = who.app === visitors.app ? visitors : signedIn
+    const admin = who.role === 'admin'
+    // Operators send test alerts; a failed send's error is kept in a rule's history, which viewers read.
+    if (who.role !== 'viewer') {
+      const { text } = await send(who, 'POST', '/c/t/alerts/test', { name: 'x', destinations: [nowhere] })
+      const found = leaked(text, false)
+      if (!text.includes('bullship.invalid') || found.length)
+        wrong.push(`${who.name}: a failed test send says ${text.slice(0, 160)}`)
+    }
+    // Every read, on the connection the alert rule is on.
+    for (const route of Object.keys(ROUTES).filter((r) => r.startsWith('GET '))) {
+      const path = route.slice(4).replace(':conn', 't').replace(':queue', 'q').replace('alerts/:id', `alerts/${rule}`)
+      const { text } = await send(who, 'GET', path.replace(':id', '1'))
+      const found = leaked(text, admin)
+      if (found.length) wrong.push(`${who.name}: ${route} shows ${found.join(', ')}`)
+    }
+    for (const name of Object.keys(TOOLS).filter((t) => TOOLS[t]!.need === 'viewer')) {
+      const { text } = await send(who, 'POST', '/mcp', {
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name, arguments: { ...ARGS, connection: 't' } },
+      })
+      const found = leaked(text, admin)
+      if (found.length) wrong.push(`${who.name}: MCP ${name} shows ${found.join(', ')}`)
     }
   }
   assert.deepEqual(wrong, [])

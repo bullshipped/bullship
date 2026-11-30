@@ -19,8 +19,10 @@ shows what the service answered.
 | Email | An address | Needs [`BULLSHIP_SMTP_URL`](/docs/configuration/#email); without it email destinations can't be added |
 | Webhook | Any `https://` or `http://` URL | A JSON `POST`, optionally signed. See [Webhooks](/docs/webhooks/) |
 
-Bullship shows a destination's URL or key only with its secret part hidden, such as
-`hooks.slack.com/services/••••`. With `BULLSHIP_SECRET_KEY` set, targets are encrypted on disk.
+Everyone sees a destination's name and kind, so they can pick it for a rule. Only admins see more
+of its target: the URL's host, such as `hooks.slack.com/••••`, or the email address. No part of a
+URL's path, query or password, a PagerDuty key or a signing secret is ever shown, and errors from
+failed sends leave them out too. With `BULLSHIP_SECRET_KEY` set, targets are encrypted on disk.
 
 ## Rules
 

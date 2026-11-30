@@ -808,7 +808,8 @@ export function createApi(
   })
 
   // Alerts: rules per connection, and the destinations every connection's rules send to.
-  api.get('/destinations', async (c) => c.json(await alerts.destinations()))
+  // Everyone gets their names, for the rule editor; only admins, who manage them, get more of the target.
+  api.get('/destinations', async (c) => c.json(await alerts.destinations(atLeast(c.get('user').role, 'admin'))))
   api.put('/destinations/:id', async (c) =>
     c.json(await alerts.updateDestination(c.req.param('id'), await body<Partial<NewDestination>>(c)))
   )
@@ -824,7 +825,7 @@ export function createApi(
   api.get('/c/:conn/alerts', async (c) => {
     service.assertConnection(c.req.param('conn'))
     if (c.req.query('summary')) return c.json({ firing: await alerts.firingCount(c.req.param('conn')) })
-    return c.json(await alerts.list(c.req.param('conn')))
+    return c.json(await alerts.list(c.req.param('conn'), atLeast(c.get('user').role, 'admin')))
   })
   api.post('/c/:conn/alerts', async (c) => {
     service.assertConnection(c.req.param('conn'))

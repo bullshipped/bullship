@@ -9,6 +9,7 @@ import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import { createHmac, randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
+import { isIP } from 'node:net'
 import { join } from 'node:path'
 import { dirFiles, openSqlite, type Db, type Files, type Lease } from './db.ts'
 import {
@@ -215,6 +216,7 @@ export class AlertService {
     const origin = await db.get<{ value: string }>("SELECT value FROM meta WHERE key = 'origin'")
     const alerts = new AlertService(db, pool, service, { ...opts, key, origin: origin?.value })
     if (key) await alerts.reseal(key)
+    await alerts.relabel()
     return alerts
   }
 
@@ -231,7 +233,11 @@ export class AlertService {
 
   // Destinations
 
-  async destinations(): Promise<Destination[]> {
+  /**
+   * Every destination, with its id, label and settings. Only admins, who manage them, also get the
+   * target with its secret part hidden: no part of a URL, key or address reaches anyone else.
+   */
+  async destinations(admin = false): Promise<Destination[]> {
     const rows = await this.db.all<Destination & { target: string; extra: string }>(
       'SELECT id, kind, label, target, extra FROM destinations ORDER BY kind, label'
     )
@@ -241,7 +247,7 @@ export class AlertService {
       const x = JSON.parse(extra) as Extra
       return {
         ...d,
-        masked: maskTarget(d.kind, this.plain(target)),
+        ...(admin && { masked: maskTarget(d.kind, this.plain(target)) }),
         rules: used.get(d.id) ?? 0,
         ...(x.channel && { channel: x.channel }),
         ...(d.kind === 'pagerduty' && { severity: x.severity ?? 'error' }),
@@ -280,6 +286,21 @@ export class AlertService {
     }
   }
 
+  /**
+   * Unnamed webhooks used to take their whole host name as their label, which everyone sees, and
+   * some services put the secret in a subdomain. Such labels become the site's name.
+   */
+  private async relabel() {
+    const rows = await this.db.all<{ id: string; label: string; target: string }>(
+      "SELECT id, label, target FROM destinations WHERE kind = 'webhook'"
+    )
+    for (const row of rows) {
+      const host = hostnameOf(this.plain(row.target))
+      if (host && row.label === host && siteOf(host) !== host)
+        await this.db.run('UPDATE destinations SET label = ? WHERE id = ?', siteOf(host), row.id)
+    }
+  }
+
   /** Changes a destination's name or settings, or its target when a new one is given. */
   async updateDestination(id: string, input: Partial<NewDestination>): Promise<Destination> {
     const row = await this.db.get<{ kind: DestinationKind; label: string; target: string; extra: string }>(
@@ -303,7 +324,7 @@ export class AlertService {
       JSON.stringify(this.sealExtra(checked.extra)),
       id
     )
-    return (await this.destinations()).find((d) => d.id === id)!
+    return (await this.destinations(true)).find((d) => d.id === id)!
   }
 
   /** Sends a sample message to one saved destination. */
@@ -320,7 +341,12 @@ export class AlertService {
       return { ok: true, status, ms: Date.now() - started }
     } catch (error) {
       const e = error as Error & { status?: number }
-      return { ok: false, ...(e.status && { status: e.status }), ms: Date.now() - started, error: e.message }
+      return {
+        ok: false,
+        ...(e.status && { status: e.status }),
+        ms: Date.now() - started,
+        error: scrub(e.message, checked.target, checked.extra.secret),
+      }
     }
   }
 
@@ -356,7 +382,7 @@ export class AlertService {
       this.seal(target),
       JSON.stringify(this.sealExtra(extra))
     )
-    return (await this.destinations()).find((x) => x.id === id)!
+    return (await this.destinations(true)).find((x) => x.id === id)!
   }
 
   private sealExtra(x: Extra): Extra {
@@ -399,7 +425,7 @@ export class AlertService {
       } else {
         const secret = String(input.secret ?? '').trim()
         if (secret) extra.secret = secret
-        label ||= url.hostname
+        label ||= siteOf(url.hostname)
       }
     }
     if (label.length > 60) throw new ConnectionInputError('Keep the name under 60 characters')
@@ -545,7 +571,7 @@ export class AlertService {
 
   // Views
 
-  async list(conn: string): Promise<AlertsResponse> {
+  async list(conn: string, admin = false): Promise<AlertsResponse> {
     const now = Date.now()
     const rules = await Promise.all((await this.allRules(conn)).map((r) => this.view(conn, r, now)))
     const fired = rules.reduce((sum, r) => sum + r.fired7d, 0)
@@ -555,7 +581,7 @@ export class AlertService {
       now,
       host: config ? hostOf(config.url) : '',
       rules,
-      destinations: await this.destinations(),
+      destinations: await this.destinations(admin),
       fired7d: fired,
       ...(noisiest?.fired7d && { noisiest: { name: noisiest.name, count: noisiest.fired7d } }),
     }
@@ -1013,16 +1039,17 @@ export class AlertService {
     ).filter((d) => !!d)
     const results = await Promise.all(
       rows.map(async (d) => {
+        const target = this.plain(d.target)
+        const extra = JSON.parse(d.extra) as Extra
+        if (extra.secret) extra.secret = this.plain(extra.secret)
         try {
-          const target = this.key ? this.key.open(d.target) : d.target
           if (!target || /^v[12]\./.test(target))
             throw new Error('BULLSHIP_SECRET_KEY changed, so the destination cannot be read')
-          const extra = JSON.parse(d.extra) as Extra
-          if (extra.secret) extra.secret = this.plain(extra.secret)
           await post(d.kind, target, extra, msg, this.mail)
           return { id: d.id, label: d.label }
         } catch (error) {
-          return { id: d.id, label: d.label, error: (error as Error).message }
+          // Kept in the rule's history, which viewers read.
+          return { id: d.id, label: d.label, error: scrub((error as Error).message, target, extra.secret) }
         }
       })
     )
@@ -1036,18 +1063,52 @@ export class AlertService {
 
 const windowText = (ms: number) => (ms % 3_600_000 === 0 ? `${ms / 3_600_000} h` : `${Math.round(ms / 60_000)} min`)
 
-/** A destination's target without its secret part: the URL's host and the start of its path, or a key's first characters. */
+/**
+ * What admins see of a destination's target: an email address, or a URL's host. Services keep
+ * secrets anywhere after the host, so no part of the path, query or userinfo is shown, and no part
+ * of a PagerDuty key.
+ */
 function maskTarget(kind: DestinationKind, target: string): string {
-  if (!target) return '••••'
-  if (kind === 'email') return target
-  if (kind === 'pagerduty') return `${target.slice(0, 4)}••••`
+  if (kind === 'email' && target) return target
+  const host = kind === 'pagerduty' ? undefined : hostnameOf(target) && new URL(target).host
+  return host ? `${host}/••••` : '••••••••'
+}
+
+function hostnameOf(url: string): string | undefined {
   try {
-    const u = new URL(target)
-    const first = u.pathname.split('/').filter(Boolean)[0]
-    return `${u.host}${first ? `/${first}` : ''}/••••`
+    return new URL(url).hostname || undefined
   } catch {
-    return '••••'
+    return undefined
   }
+}
+
+/** A host name's last two labels, such as example.com, as some services put a secret in the subdomain. */
+function siteOf(hostname: string): string {
+  return isIP(hostname.replace(/^\[|\]$/g, '')) ? hostname : hostname.split('.').slice(-2).join('.')
+}
+
+/**
+ * A failed send's error without the target or signing key in it, for people who may not see them:
+ * network errors name the host, and mail servers the address. The host keeps only its site's name.
+ */
+function scrub(message: string, target: string, secret?: string): string {
+  const parts = [target, secret ?? '']
+  const host = hostnameOf(target)
+  if (host) {
+    const u = new URL(target)
+    parts.push(
+      u.username,
+      u.password,
+      u.search.slice(1),
+      u.hash.slice(1),
+      ...u.pathname.split('/'),
+      ...u.searchParams.values()
+    )
+  }
+  let out = message
+  for (const part of parts.filter((p) => p.length >= 4).sort((a, b) => b.length - a.length))
+    out = out.replaceAll(part, '••••')
+  return host && siteOf(host) !== host ? out.replaceAll(host, `••••.${siteOf(host)}`) : out
 }
 
 /** Alert rules per connection. */

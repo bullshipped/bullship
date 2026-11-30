@@ -122,7 +122,7 @@ test('accounts, tokens, alerts and the activity log are shared by every instance
   const seen = await b!.call('/destinations', { cookie: first.cookie })
   assert.deepEqual(
     seen.body.map((d: any) => [d.label, d.masked]),
-    [['Hook', 'hooks.example.com/secret-path/••••']]
+    [['Hook', 'hooks.example.com/••••']]
   )
   const rule = await a!.call('/c/t/alerts', {
     cookie: first.cookie,

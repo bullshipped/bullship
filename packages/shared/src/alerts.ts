@@ -140,7 +140,7 @@ export interface Destination {
   id: string
   kind: DestinationKind
   label: string
-  /** The target with its secret part hidden, such as hooks.slack.com/services/T04…/•••• */
+  /** Admins only: the email address, or the URL's host alone, such as hooks.slack.com/•••• */
   masked?: string
   /** Rules on every connection that send here. */
   rules?: number

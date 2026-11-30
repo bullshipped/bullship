@@ -134,6 +134,12 @@ test(`a data directory written by ${from} works after upgrading to this version`
     body: { kind: 'webhook', label: 'Hook', target: 'https://hooks.example.com/bullship/abc', secret: 's3cret' },
   })
   assert.ok(hook.status < 300, JSON.stringify(hook.body))
+  // Unnamed, so it was labelled with its whole host name.
+  const unnamed = await old.call('/destinations', {
+    cookie,
+    body: { kind: 'webhook', target: 'https://eo9hooksubdomain77.m.example.io/' },
+  })
+  assert.ok(unnamed.status < 300, JSON.stringify(unnamed.body))
   const rule = await old.call('/c/default/alerts', {
     cookie,
     body: {
@@ -177,12 +183,18 @@ test(`a data directory written by ${from} works after upgrading to this version`
   assert.ok(second, JSON.stringify(conns))
   assert.equal((await now.call(`/c/${second.id}/queues`, { cookie })).status, 200)
 
-  // The destination keeps its secret and the rule still points at it.
+  // The destination keeps its secret and the rule still points at it. A label that was a whole
+  // host name keeps only the site's, and a viewer sees no part of either target.
   const dests = (await now.call('/destinations', { cookie })).body as any[]
   assert.deepEqual(
-    dests.map((d) => [d.id, d.kind, d.signed, d.rules]),
-    [[hook.body.id, 'webhook', true, 1]]
+    dests.map((d) => [d.id, d.kind, d.label, d.signed, d.rules]),
+    [
+      [hook.body.id, 'webhook', 'Hook', true, 1],
+      [unnamed.body.id, 'webhook', 'example.io', false, 0],
+    ]
   )
+  const seen = JSON.stringify((await now.call('/destinations', { cookie: vic.cookie })).body)
+  assert.ok(!seen.includes('hooks.example.com') && !seen.includes('eo9hooksubdomain77'), seen)
   const rules = (await now.call('/c/default/alerts', { cookie })).body.rules as any[]
   assert.deepEqual(
     rules.map((r) => [r.name, r.destinations]),

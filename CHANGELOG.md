@@ -5,6 +5,19 @@ Bullship's releases, newest first. Upgrading is described in the docs under
 
 ## Unreleased
 
+### Security
+- Viewers and operators, including their API tokens and visitors with `BULLSHIP_AUTH=viewer`,
+  see only an alert destination's name and kind. Admins see only the URL's host, or the email
+  address. Before, everyone who could open Bullship saw the first segment of a destination URL's
+  path, which some services use for the secret itself, and the first characters of a PagerDuty
+  key. Versions 0.1.0 to 0.4.1 are affected. Admins who saved a webhook URL with a secret in its
+  path, such as a token or a private topic, should rotate that secret after upgrading and update
+  the destination.
+- A webhook added without a name is named after its site, such as `example.com`, rather than
+  its whole host name, which some services make secret too; existing ones named so are renamed at
+  start. Errors from failed alert sends, which a rule's history shows to viewers, leave out the
+  destination's address and its host's subdomains.
+
 ### Jobs
 - A job's page shows the times of earlier attempts that BullMQ retried without a backoff. BullMQ
   records those retries as the job going back to waiting, which Bullship took for a stall, so

@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict'
 import { after, before, describe, test } from 'node:test'
 import { Queue, Worker } from 'bullmq'
+import { CronExpressionParser } from 'cron-parser'
 import { Redis } from 'ioredis'
 import { prometheusText } from '../src/prometheus.ts'
 import { LIMITS, QueueService, healthOf, summarizeFlow, upcomingRuns } from '../src/queues.ts'
@@ -445,6 +446,21 @@ describe('schedulers tab', () => {
     assert.equal(upcomingRuns({ pattern: '* * * * * *' }, from, day, 300).count, 86_400)
     assert.equal(upcomingRuns({ pattern: '*/10 * 9-17 * * 1-5', tz: 'Asia/Kolkata' }, from, day, 300).count, 3_240)
     assert.equal(upcomingRuns({ pattern: '* * * * * *', limit: 10, iterationCount: 4 }, from, day, 300).count, 6)
+
+    // Across the days clocks change, cron runs match cron-parser stepping through each one.
+    for (const [pattern, tz, at] of [
+      ['7 * * * *', 'Europe/Berlin', '2026-10-24T23:00:01Z'],
+      ['*/20 * 2 * * *', 'America/New_York', '2026-03-08T04:30:00Z'],
+      ['15,45 */2 * * *', 'Australia/Lord_Howe', '2026-04-04T14:31:07Z'],
+      ['0 */7 * * * *', 'Europe/London', '2026-03-28T22:59:59Z'],
+    ]) {
+      const start = Date.parse(at)
+      const it = CronExpressionParser.parse(pattern, { currentDate: new Date(start - 1), tz })
+      const each: number[] = []
+      for (let t = it.next().getTime(); t < start + 24 * HOUR; t = it.next().getTime()) each.push(t)
+      const runs = upcomingRuns({ pattern, tz }, start, start + 24 * HOUR, 300)
+      assert.deepEqual([runs.count, runs.times], [each.length, each.slice(0, 300)], `${pattern} in ${tz}`)
+    }
   })
 
   test("reads the template and finds each scheduler's runs by job id", async () => {

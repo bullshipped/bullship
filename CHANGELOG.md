@@ -158,6 +158,9 @@ Bullship's releases, newest first. Upgrading is described in the docs under
 - A queue lists up to 500 schedulers, those that run soonest, instead of 100, and the Schedulers
   card counts all of them and says when not all are listed. Before, the rest were left out without
   a word.
+- People looking at the same queue's schedulers share one reading for 9 seconds, and a cron's
+  runs are counted per day and hour instead of one by one, so the Schedulers tab and page no longer
+  hold up Bullship's other requests while they work out the next 24 hours.
 
 ### Metrics
 - The Finished column sorts by the jobs it shows, completed and failed. It used to sort by

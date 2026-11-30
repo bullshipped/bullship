@@ -349,6 +349,9 @@ export class QueueService {
   })
   // Scripts that read many jobs: identical calls within 2 s share one run, and see heavy().
   private readonly heavyResults = new SharedResults<unknown>({ max: 128, ttlMs: 2_000 })
+  // Each queue's schedulers, shared for a little under the 10 s the Schedulers tab and page poll at:
+  // working out a day of runs for 500 schedulers takes up to a few hundred ms of the event loop.
+  private readonly schedulerResults = new SharedResults<SchedulersResponse>({ max: 256, ttlMs: 9_000 })
   private readonly heavyQueue = new Map<string, Promise<unknown>>()
   private readonly heavyByCaller = new Map<string, number>()
   /** Filtered pages by view and the `now` they were read at, so polls of a page on screen don't read the whole tab again. */
@@ -1975,7 +1978,13 @@ export class QueueService {
    * time of its last job: when that job has started or is gone, nothing adds another, so the
    * scheduler is shown as ended with no next run.
    */
-  async schedulers(connectionId: string, queue: string): Promise<SchedulersResponse> {
+  schedulers(connectionId: string, queue: string): Promise<SchedulersResponse> {
+    return this.schedulerResults.run(`${connectionId}\u0000${queue}\u0000`, () =>
+      this.readSchedulers(connectionId, queue)
+    )
+  }
+
+  private async readSchedulers(connectionId: string, queue: string): Promise<SchedulersResponse> {
     const redis = await this.pool.get(connectionId)
     const base = this.queueKey(connectionId, queue)
     const now = Date.now()
@@ -2427,6 +2436,7 @@ export class QueueService {
       this.touched.set(`${connectionId}\u0000${queue}`, Date.now())
       this.counts.invalidate(connectionId)
       this.heavyResults.invalidate(`${connectionId}\u0000`)
+      this.schedulerResults.invalidate(`${connectionId}\u0000${queue}\u0000`)
     }
   }
 
@@ -2526,6 +2536,7 @@ export class QueueService {
     this.lastList.delete(connectionId)
     this.counts.invalidate(connectionId)
     this.heavyResults.invalidate(`${connectionId}\u0000`)
+    this.schedulerResults.invalidate(`${connectionId}\u0000`)
   }
 }
 
@@ -2859,33 +2870,80 @@ export function upcomingRuns(
   try {
     const start = Math.max(from, s.startDate ?? 0)
     const end = Math.min(to, s.endDate !== undefined ? s.endDate + 1 : Infinity)
-    const expr = CronExpressionParser.parse(s.pattern, { currentDate: new Date(start - 1), tz: s.tz })
-    while (times.length < Math.min(max, left)) {
-      const t = expr.next().getTime()
-      if (t >= end) return { times, count: times.length }
-      times.push(t)
-    }
-    if (times.length >= left) return { times, count: left }
-    // Stepping through every run takes 1.5 s for a pattern that runs each second, so count by
-    // hour: an hour the pattern matches has every minute × second combination it allows.
-    const { minute, second } = expr.fields
-    const hours = new CronExpression(CronFieldCollection.from(expr.fields, { minute: [0], second: [0] }), {
-      currentDate: new Date(start - 3_600_000),
-      tz: s.tz,
-    })
-    for (let h = hours.next().getTime(); h < end && count < left; h = hours.next().getTime()) {
-      if (h >= start && h + 3_600_000 <= end) count += minute.values.length * second.values.length
+    const take = Math.min(max, left)
+    const { fields } = CronExpressionParser.parse(s.pattern, { tz: s.tz })
+    const [hours, minutes, seconds] = [fields.hour, fields.minute, fields.second].map((f) => f.values.map(Number))
+    // The runs inside an hour, as ms past the hour, in order (cron-parser sorts each field).
+    const inHour = minutes.flatMap((m) => seconds.map((sec) => m * 60_000 + sec * 1000))
+    // Runs in the hour starting at h; a whole hour after the listed times is only counted.
+    const hour = (h: number) => {
+      if (h >= start && h + 3_600_000 <= end && times.length >= take) count += inHour.length
       else
-        for (const m of minute.values)
-          for (const sec of second.values) {
-            const t = h + Number(m) * 60_000 + Number(sec) * 1000
-            if (t >= start && t < end) count++
-          }
+        for (const o of inHour) {
+          const t = h + o
+          if (t < start) continue
+          if (t >= end) break
+          count++
+          if (times.length < take) times.push(t)
+        }
+    }
+    // Stepping through each run with cron-parser takes about 40 µs a run, 1.5 s for a pattern that
+    // runs each second. When the clocks don't change within a day of the window, it finds only the
+    // days the pattern matches and works out their hours; otherwise it steps through each hour. An
+    // hour's runs are its minutes × seconds, the hour start plus each.
+    const after = (f: Partial<Record<'hour' | 'minute' | 'second', number[]>>, at: number) =>
+      new CronExpression(CronFieldCollection.from(fields, f as Parameters<typeof CronFieldCollection.from>[1]), {
+        currentDate: new Date(at),
+        tz: s.tz,
+      })
+    const offset = utcOffset(s.tz)
+    const fixed = offset(start - 26 * 3_600_000)
+    if (fixed === offset(end + 26 * 3_600_000)) {
+      const days = after({ hour: [hours[0]], minute: [minutes[0]], second: [seconds[0]] }, start - 25 * 3_600_000)
+      for (let f = days.next().getTime(); f < end && count < left; f = days.next().getTime()) {
+        const midnight = f - ((((f + fixed) % 86_400_000) + 86_400_000) % 86_400_000)
+        for (const h of hours) hour(midnight + h * 3_600_000)
+      }
+    } else if ((offset(end + 26 * 3_600_000) - fixed) % 3_600_000 === 0) {
+      const byHour = after({ minute: [0], second: [0] }, start - 3_600_000)
+      for (let h = byHour.next().getTime(); h < end && count < left; h = byHour.next().getTime()) hour(h)
+    } else {
+      // Clocks that move by half an hour (Lord Howe Island): each run, up to 5,000.
+      const each = after({}, start - 1)
+      for (let t = each.next().getTime(); t < end && count < Math.min(left, 5_000); t = each.next().getTime()) {
+        count++
+        if (times.length < take) times.push(t)
+      }
     }
   } catch {
     // An unparseable pattern or no more runs: keep what was found.
   }
   return { times, count: Math.min(count, left) }
+}
+
+const offsetFormats = new Map<string, Intl.DateTimeFormat>()
+
+/** A function giving a timezone's offset from UTC in ms at a moment; the server's own without one. */
+function utcOffset(tz: string | undefined) {
+  let format = offsetFormats.get(tz ?? '')
+  if (!format) {
+    if (offsetFormats.size > 100) offsetFormats.clear()
+    format = new Intl.DateTimeFormat('en-US', {
+      timeZone: tz,
+      hourCycle: 'h23',
+      year: 'numeric',
+      month: 'numeric',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: 'numeric',
+      second: 'numeric',
+    })
+    offsetFormats.set(tz ?? '', format)
+  }
+  return (t: number) => {
+    const p = Object.fromEntries(format!.formatToParts(t).map((x) => [x.type, Number(x.value)]))
+    return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) - Math.floor(t / 1000) * 1000
+  }
 }
 
 /**

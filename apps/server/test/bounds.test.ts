@@ -102,6 +102,10 @@ const size = (r: unknown): number =>
         : 8
 before(async () => {
   await seed('big', PER_STATE)
+  // Workers bound neither log lines nor progress: 20 lines of 1 MB, and a progress of 2 MB.
+  const huge = 'x'.repeat(1024 * 1024)
+  await redis.rpush(`${prefix}:big:f1:logs`, ...Array<string>(20).fill(huge))
+  await redis.hset(`${prefix}:big:f1`, 'progress', JSON.stringify({ huge: huge + huge }))
   const client = await pool.get('t')
   const send = client.sendCommand.bind(client)
   client.sendCommand = ((cmd: any, stream?: any) => {
@@ -195,7 +199,9 @@ test('every read sends a bounded number of commands and gets bounded replies, ho
     // A route that is off here (history, traces) answers 404 before reading Redis.
     if (m.status !== 200 && m.status !== 404) wrong.push(`${path}: answered ${m.status} ${JSON.stringify(m.body)}`)
     if (m.commands > budget) wrong.push(`${path}: ${m.commands} commands, over ${budget}`)
-    if (m.biggestReply > 256 * 1024) wrong.push(`${path}: a ${m.biggestReply}-byte reply`)
+    // A job's page holds up to five fields at the field cap: data, opts, returnvalue, failedReason, progress.
+    const replyCap = path.endsWith('/jobs/f1') ? 5 * LIMITS.maxFieldBytes + 64 * 1024 : 256 * 1024
+    if (m.biggestReply > replyCap) wrong.push(`${path}: a ${m.biggestReply}-byte reply`)
     for (const s of m.sent) {
       const why = unbounded(s)
       if (why) wrong.push(`${path}: sent ${why}`)

@@ -93,7 +93,7 @@ function clock(ms: number) {
 const day = (ms: number) =>
   wall(ms).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }).replace(',', '')
 
-type Tone = 'danger' | 'success' | 'info' | undefined
+type Tone = 'danger' | 'success' | 'info' | 'warning' | undefined
 
 function statusOf(job: JobDetail): { tone: Tone; text: string; short: string } {
   const of = job.maxAttempts ? ` of ${job.maxAttempts}` : ''
@@ -108,6 +108,7 @@ function statusOf(job: JobDetail): { tone: Tone; text: string; short: string } {
     case 'completed':
       return { tone: 'success', short: 'Completed', text: `Completed on attempt ${last?.n ?? 1}${of}` }
     case 'active':
+      if (job.lockExpired) return { tone: 'warning', short: 'Stalled', text: `Stalled on attempt ${last?.n ?? 1}${of}` }
       return { tone: 'info', short: 'Running', text: `Running attempt ${last?.n ?? 1}${of}` }
     case 'delayed':
       return {
@@ -198,7 +199,8 @@ function Timeline({ job, now }: { job: JobDetail; now: number }) {
   const firstStart = first?.startedAt
   const started = firstStart ?? job.processedOn
   const end = job.state === 'failed' || job.state === 'completed' ? job.finishedOn : undefined
-  const tone: Tone = job.state === 'failed' ? 'danger' : job.state === 'completed' ? 'success' : 'info'
+  const tone: Tone =
+    job.state === 'failed' ? 'danger' : job.state === 'completed' ? 'success' : job.lockExpired ? 'warning' : 'info'
   const running = job.state === 'active'
   const n = ran.length
 
@@ -257,6 +259,8 @@ function Timeline({ job, now }: { job: JobDetail; now: number }) {
           label={
             started && end ? (
               `took ${dur(end - started)}${n > 1 ? ` · ${n} attempts` : ''}`
+            ) : started && job.lockExpired ? (
+              'stalled'
             ) : started && running ? (
               <>
                 running <Elapsed since={started} />
@@ -269,7 +273,10 @@ function Timeline({ job, now }: { job: JobDetail; now: number }) {
         />
         <div className="ji-cell end">
           <span className="ji-label">
-            <i className={`ji-dot${running ? ' pulse' : ''}`} data-tone={end || running ? tone : undefined} />
+            <i
+              className={`ji-dot${running && !job.lockExpired ? ' pulse' : ''}`}
+              data-tone={end || running ? tone : undefined}
+            />
             {job.state === 'failed' ? 'Failed' : 'Finished'}
           </span>
           {end ? (
@@ -284,9 +291,15 @@ function Timeline({ job, now }: { job: JobDetail; now: number }) {
               <b className="ji-time not-yet">Not yet</b>
               <span className="ji-sub">
                 {running && job.processedOn ? (
-                  <>
-                    running for <Elapsed since={job.processedOn} />
-                  </>
+                  job.lockExpired ? (
+                    <>
+                      started <Elapsed since={job.processedOn} /> ago, no worker
+                    </>
+                  ) : (
+                    <>
+                      running for <Elapsed since={job.processedOn} />
+                    </>
+                  )
                 ) : (
                   ' '
                 )}
@@ -335,7 +348,7 @@ function Lifecycle({ job, now }: { job: JobDetail; now: number }) {
               style={right ? { right: `calc(100% - ${pct(a.finishedAt ?? now)})` } : { left: pct(a.startedAt) }}
             >
               Attempt {a.n}
-              <em> · {a.finishedAt ? dur(a.finishedAt - a.startedAt) : 'running'}</em>
+              <em> · {a.finishedAt ? dur(a.finishedAt - a.startedAt) : job.lockExpired ? 'stalled' : 'running'}</em>
             </span>
           )
         })}
@@ -352,8 +365,16 @@ function Lifecycle({ job, now }: { job: JobDetail; now: number }) {
           return (
             <Fragment key={a.n}>
               <i
-                className={`ji-seg${a.outcome === 'active' ? ' pulse' : ''}`}
-                data-tone={a.outcome === 'failed' ? 'danger' : a.outcome === 'completed' ? 'success' : 'info'}
+                className={`ji-seg${a.outcome === 'active' && !job.lockExpired ? ' pulse' : ''}`}
+                data-tone={
+                  a.outcome === 'failed'
+                    ? 'danger'
+                    : a.outcome === 'completed'
+                      ? 'success'
+                      : job.lockExpired
+                        ? 'warning'
+                        : 'info'
+                }
                 style={{ left: pct(a.startedAt), width: w(a.startedAt, end) }}
                 data-tip={`${clock(a.startedAt)} → ${a.finishedAt ? clock(a.finishedAt) : 'now'} · ${dur(end - a.startedAt)}`}
               />
@@ -640,17 +661,34 @@ function Progress({ job }: { job: JobDetail }) {
           <b>{pct}%</b>
         </div>
       ) : job.progress ? (
-        <FieldKV field={{ value: job.progress, bytes: job.progress.length, truncated: false }} empty="No progress" />
+        <FieldKV
+          field={{
+            value: job.progress,
+            bytes: job.progressBytes ?? job.progress.length,
+            truncated: !!job.progressBytes,
+          }}
+          empty="No progress"
+        />
       ) : (
         <p className="ji-empty">No progress reported yet.</p>
       )}
       <p className="ji-note">
         From <code>job.updateProgress</code>.
-        {job.worker && (
+        {job.lockExpired ? (
           <>
             {' '}
-            Running on <code>{job.worker}</code>, which renews the job's lock while it works.
+            No worker holds this job's lock any more: {job.worker ? <code>{job.worker}</code> : 'its worker'} stopped
+            renewing it, most likely because it crashed or was shut down. BullMQ moves the job back to waiting (or fails
+            it after <code>maxStalledCount</code> stalls) when a worker of this queue next checks for stalled jobs;
+            until one runs, it stays here.
           </>
+        ) : (
+          job.worker && (
+            <>
+              {' '}
+              Running on <code>{job.worker}</code>, which renews the job's lock while it works.
+            </>
+          )
         )}
       </p>
     </div>

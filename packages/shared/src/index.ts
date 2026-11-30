@@ -302,6 +302,10 @@ export interface JobSummary {
   failedReason?: string
   /** Size of the job's data in bytes; the data itself is only loaded on the detail page. */
   dataBytes: number
+  /** The id is in the state's list or set but the job's hash is gone; the other fields are empty. */
+  missing?: true
+  /** Active, but no worker holds the job's lock: its worker died, and the job stays active until a live worker of the queue checks for stalled jobs. */
+  lockExpired?: true
 }
 
 /** How far a job filter has got, sent with ?stream=1 after each batch: jobs read, jobs in the tab, matches so far. */
@@ -364,6 +368,8 @@ export interface JobDetail {
   runsAt?: number
   priority: number
   progress?: string
+  /** The full size of progress when it was cut. */
+  progressBytes?: number
   data: TextField
   opts: TextField
   returnvalue?: TextField
@@ -374,6 +380,8 @@ export interface JobDetail {
   logCount: number
   /** processedBy: the worker's name option, or its connection name. */
   worker?: string
+  /** Active, but no worker holds the job's lock (see JobSummary.lockExpired). */
+  lockExpired?: true
   /** Some of the job's data is hidden by Settings › Redaction, so it can't be edited or duplicated here. */
   redacted?: boolean
   /** How many finished jobs the job's removeOnComplete/removeOnFail keep: "1,000", "all", "none". */

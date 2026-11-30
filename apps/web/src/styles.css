@@ -460,6 +460,7 @@ a.btn.sm { height: 24px; padding: 0 8px; font-size: var(--text-sm); }
 .ji-pill[data-tone='danger'], .ji-dot[data-tone='danger'], .ji-seg[data-tone='danger'] { --t: var(--red); }
 .ji-pill[data-tone='success'], .ji-dot[data-tone='success'], .ji-seg[data-tone='success'] { --t: var(--green); }
 .ji-pill[data-tone='info'], .ji-dot[data-tone='info'], .ji-seg[data-tone='info'] { --t: var(--blue); }
+.ji-pill[data-tone='warning'], .ji-dot[data-tone='warning'], .ji-seg[data-tone='warning'] { --t: var(--pill-warning-fg); }
 .ji-actions { display: flex; gap: 8px; align-items: center; }
 .ji-actions > button { height: var(--control-h); }
 .ji-menu { width: 200px; }

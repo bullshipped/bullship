@@ -977,16 +977,26 @@ function JobRow(props: {
         />
       </td>
       <td className="mono job-id" title={id.at ? `${j.id} · run at ${id.at}` : j.id}>
-        <Dot tone={STATE_TONE[j.state]} />
+        <Dot tone={j.lockExpired ? 'warning' : STATE_TONE[j.state]} />
         {/* A scheduler run shows its scheduler's name in full; the run time is in the tooltip. */}
         <a className="plain" href={props.href} onClick={(e) => e.stopPropagation()}>
           <span className="job-id-name">#{id.name}</span>
         </a>
       </td>
-      <td className="mono" title={j.name}>
-        {left && <span className="left-tag">{left === 'gone' ? 'Gone' : `Now ${left}`}</span>}
-        {j.name}
-      </td>
+      {j.missing ? (
+        <td
+          className="faint"
+          title="This id is still in the queue's lists, but the job's hash is gone (removed, expired or evicted from Redis)"
+        >
+          {left && <span className="left-tag">{left === 'gone' ? 'Gone' : `Now ${left}`}</span>}
+          Job data missing
+        </td>
+      ) : (
+        <td className="mono" title={j.name}>
+          {left && <span className="left-tag">{left === 'gone' ? 'Gone' : `Now ${left}`}</span>}
+          {j.name}
+        </td>
+      )}
       {props.showState && (
         <td className={j.state === 'failed' ? 'danger-text' : 'muted'}>
           {j.state[0].toUpperCase() + j.state.slice(1)}
@@ -1006,6 +1016,13 @@ function JobRow(props: {
       <td className="num">
         {ran !== undefined ? (
           formatMs(ran)
+        ) : j.lockExpired && !left ? (
+          <span
+            className="caption warn-text"
+            title="No worker holds this job's lock: its worker stopped. It stays active until a worker of this queue checks for stalled jobs."
+          >
+            stalled
+          </span>
         ) : j.state === 'active' && j.processedOn && left !== 'gone' ? (
           <span className="caption">
             running <Elapsed since={j.processedOn} />

@@ -112,12 +112,66 @@ describe('payload handling', () => {
 
   test('job detail truncates fields larger than the cap and reports the full size', async () => {
     const big = 'y'.repeat(LIMITS.maxFieldBytes + 10)
-    await failedJob('payload', '2', { data: big }, Date.now())
+    await failedJob('payload', '2', { data: big, progress: big, name: 'n'.repeat(LIMITS.maxNameChars + 1) }, Date.now())
     const detail = await service.jobDetail('t', 'payload', '2')
     assert.equal(detail.state, 'failed')
     assert.equal(detail.data.bytes, big.length)
     assert.equal(detail.data.value.length, LIMITS.maxFieldBytes)
     assert.equal(detail.data.truncated, true)
+    assert.equal(detail.progress!.length, LIMITS.maxFieldBytes)
+    assert.equal(detail.progressBytes, big.length)
+    assert.equal(detail.name, `${'n'.repeat(LIMITS.maxNameChars)}…`)
+    const [row] = (await service.listJobs('t', 'payload', 'failed', 0, 1)).jobs
+    assert.equal(row.name, `${'n'.repeat(LIMITS.maxNameChars)}…`)
+  })
+
+  test('log lines are cut inside Redis, and the page still says how many there are', async () => {
+    const key = `${prefix}:payload:2:logs`
+    await redis.rpush(key, 'short', 'z'.repeat(LIMITS.maxLogLine + 1), 'z'.repeat(LIMITS.maxLogLine), 'last')
+    const res = await service.jobLogs('t', 'payload', '2', 1, 2)
+    assert.deepEqual(res, {
+      logs: [`${'z'.repeat(LIMITS.maxLogLine)}…`, 'z'.repeat(LIMITS.maxLogLine)],
+      total: 4,
+      start: 1,
+    })
+    assert.deepEqual((await service.jobLogs('t', 'payload', '2', 3, 10)).logs, ['last'])
+    // A script stops after the bytes it may read, and the next goes on from there.
+    const budget = LIMITS.logScriptBytes
+    LIMITS.logScriptBytes = 1
+    try {
+      assert.deepEqual(await service.jobLogs('t', 'payload', '2', 1, 2), res)
+      assert.equal((await service.jobLogs('t', 'payload', '2', 0, 10)).logs.length, 4)
+    } finally {
+      LIMITS.logScriptBytes = budget
+    }
+  })
+
+  test('ids whose job hash is gone, or has no name or timestamp, still get a row', async () => {
+    const base = `${prefix}:untidy:`
+    await redis.hset(`${base}ok`, { name: 'ok', timestamp: '1', data: '{}' })
+    await redis.hset(`${base}noname`, { data: '{"a":1}' })
+    await redis.rpush(`${base}wait`, 'ok', 'noname', 'ghost')
+    const res = await service.listJobs('t', 'untidy', 'waiting', 0, 10)
+    assert.equal(res.total, 3)
+    assert.deepEqual(
+      res.jobs.map((j) => [j.id, j.name, j.missing]),
+      [
+        ['ok', 'ok', undefined],
+        ['noname', '', undefined],
+        ['ghost', '', true],
+      ]
+    )
+    const filtered = await service.jobs('t', 'untidy', {
+      tab: 'waiting',
+      dir: 'desc',
+      start: 0,
+      pageSize: 10,
+      filter: { q: 'noname' },
+    })
+    assert.deepEqual(
+      filtered.jobs.map((j) => j.id),
+      ['noname']
+    )
   })
 })
 
@@ -483,6 +537,64 @@ describe('job attempts', () => {
     assert.equal(detail.worker, 'email-7f9c')
     assert.deepEqual(detail.kept, { completed: '1,000', failed: 'up to 1 d' })
     assert.deepEqual(detail.parent, { queue: 'users.onboard', id: '9921' })
+  })
+
+  test('a job failed by BullMQ before 5 (attemptsMade, no atm) keeps its attempts and error', async () => {
+    const at = Date.now()
+    const legacy = {
+      opts: '{"attempts":3}',
+      attemptsMade: '3',
+      processedOn: String(at - 10),
+      finishedOn: String(at),
+      failedReason: 'old boom',
+      stacktrace: JSON.stringify(['Error: a', 'Error: b', 'Error: old boom']),
+    }
+    await failedJob('legacy', 'old', legacy, at)
+    await redis.hdel(`${prefix}:legacy:old`, 'atm') // failedJob writes BullMQ 5's atm
+    const detail = await service.jobDetail('t', 'legacy', 'old')
+    assert.equal(detail.attemptsMade, 3)
+    assert.deepEqual(
+      detail.attempts.map((a) => [a.n, a.outcome, a.trace?.value, a.reason?.value]),
+      [
+        [1, 'failed', 'Error: a', undefined],
+        [2, 'failed', 'Error: b', undefined],
+        [3, 'failed', 'Error: old boom', 'old boom'],
+      ]
+    )
+    assert.equal((await service.listJobs('t', 'legacy', 'failed', 0, 1)).jobs[0].attemptsMade, 3)
+    // A failed job that never ran (a parent failed by its child) still shows its error.
+    await failedJob('legacy', 'parent', { atm: '0', failedReason: 'child failed' }, at)
+    const parent = await service.jobDetail('t', 'legacy', 'parent')
+    assert.deepEqual(
+      parent.attempts.map((a) => [a.outcome, a.reason?.value]),
+      [['failed', 'child failed']]
+    )
+  })
+
+  test('an active job whose lock expired (its worker died) is told apart from one a worker holds', async () => {
+    const base = `${prefix}:locks:`
+    for (const id of ['held', 'orphan']) {
+      await redis.hset(`${base}${id}`, {
+        name: 'job',
+        data: '{}',
+        opts: '{}',
+        timestamp: '1',
+        processedOn: '2',
+        atm: '1',
+      })
+      await redis.lpush(`${base}active`, id)
+    }
+    await redis.set(`${base}held:lock`, 'token', 'PX', 30_000)
+    assert.equal((await service.jobDetail('t', 'locks', 'held')).lockExpired, undefined)
+    assert.equal((await service.jobDetail('t', 'locks', 'orphan')).lockExpired, true)
+    const rows = (await service.listJobs('t', 'locks', 'active', 0, 10)).jobs
+    assert.deepEqual(
+      rows.map((j) => [j.id, j.lockExpired]),
+      [
+        ['orphan', true],
+        ['held', undefined],
+      ]
+    )
   })
 
   test('earlier attempts get their times from the event stream, newest first; stalls and other jobs are skipped', async () => {

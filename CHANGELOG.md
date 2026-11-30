@@ -68,6 +68,19 @@ Bullship's releases, newest first. Upgrading is described in the docs under
   its parent stops waiting for it.
 - A job whose data or return value is a list shows a row per item. Before, it said "No data" or "No
   return value".
+- A job's log lines are cut to 4 KB inside Redis, a few MB of lines per script. Before, a page of
+  log lines came into Bullship whole: 100 lines of 1 MB took 220 MB of its memory for one request,
+  enough for a few viewers to run it out of memory, and blocked Redis for 55 ms.
+- Job names are cut to 1,000 bytes in job lists and on the job page, and progress to 256 KB on the
+  job page, which says how much it shows. Before, a 5 MB name was sent on every list refresh.
+- A job whose hash is gone, or has no name or timestamp, gets a row in the jobs list ("Job data
+  missing" when the hash is gone) instead of being left out while still counted in the total.
+- Jobs written by BullMQ before version 5, which store `attemptsMade` instead of `atm`, show their
+  attempts, and a failed job always shows its error. Before, such a failed job read "Failed after 0
+  of N attempts" and its error was shown nowhere.
+- An active job whose lock expired because its worker died reads "Stalled", in the jobs list and on
+  its page, which says no worker holds it and when BullMQ will move it back. Before, it read
+  "Running" forever, with a note that its worker was renewing the job's lock.
 
 ### Flows
 - An opened flow lists each parent's jobs in the order they started, earliest first, with jobs

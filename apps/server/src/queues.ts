@@ -67,6 +67,7 @@ import {
   HISTORY_READING,
   JOB_NAMES,
   JOB_DETAIL,
+  JOB_LOGS,
   JOB_STATE,
   JOB_RUNS,
   JOBS_NOW,
@@ -91,7 +92,13 @@ export const LIMITS = {
   listBatch: 50,
   maxFieldBytes: 256 * 1024,
   maxReasonChars: 500,
+  /** Job names are cut to this many bytes (with "…") in lists and on the job page. */
+  maxNameChars: 1_000,
   maxLogPage: 200,
+  /** Each log line is cut to this many bytes inside Redis: workers can log lines of any size. */
+  maxLogLine: 4_096,
+  /** Bytes of full log lines one JOB_LOGS script reads (about 8 ms of Redis time) before the next script goes on. */
+  logScriptBytes: 4 * 1024 * 1024,
   maxBulk: 1_000,
   errorSample: 500,
   /** Above this many jobs in a tab, custom sorts fall back to Redis order (sorting runs in a Lua script, which blocks Redis while it runs). */
@@ -183,9 +190,10 @@ const STATE_KEY: Record<JobState, string> = {
 const NEWEST_FIRST = new Set<JobState>(['completed', 'failed'])
 
 type ScriptClient = Redis & {
-  bsSummaries(prefix: string, maxReason: number, ...ids: string[]): Promise<unknown[]>
+  bsSummaries(prefix: string, maxReason: number, maxName: number, ...ids: string[]): Promise<unknown[]>
   bsNow(prefix: string, ...ids: string[]): Promise<string[]>
-  bsDetail(jobKey: string, logsKey: string, max: number): Promise<unknown[]>
+  bsDetail(jobKey: string, logsKey: string, max: number, maxName: number): Promise<unknown[]>
+  bsLogs(logsKey: string, from: number, count: number, maxLine: number, budget: number): Promise<Array<string | number>>
   bsErrors(failedKey: string, prefix: string, sample: number, since: number | '', keys: string): Promise<unknown[]>
   bsBacklog(prefix: string, sample: number, since: number): Promise<number[]>
   bsOldest(prefix: string): Promise<number>
@@ -222,6 +230,7 @@ function scripts(client: Redis): ScriptClient {
     client.defineCommand('bsSummaries', { numberOfKeys: 1, lua: JOB_SUMMARIES })
     client.defineCommand('bsNow', { numberOfKeys: 1, lua: JOBS_NOW })
     client.defineCommand('bsDetail', { numberOfKeys: 2, lua: JOB_DETAIL })
+    client.defineCommand('bsLogs', { numberOfKeys: 1, lua: JOB_LOGS })
     client.defineCommand('bsMetrics', { numberOfKeys: 4, lua: QUEUE_METRICS })
     client.defineCommand('bsErrors', { numberOfKeys: 2, lua: ERROR_GROUPS })
     client.defineCommand('bsSort', { numberOfKeys: 1, lua: SORT_JOBS })
@@ -1375,11 +1384,32 @@ export class QueueService {
     state: JobState | ((id: string) => JobState)
   ): Promise<JobSummary[]> {
     if (ids.length === 0) return []
-    const rows = (await scripts(redis).bsSummaries(base, LIMITS.maxReasonChars, ...ids)) as string[][]
+    const rows = (await scripts(redis).bsSummaries(
+      base,
+      LIMITS.maxReasonChars,
+      LIMITS.maxNameChars,
+      ...ids
+    )) as string[][]
     const rules = this.redaction.rules()
     const jobs: JobSummary[] = []
+    const stateOf = (id: string) => (typeof state === 'function' ? state(id) : state)
     for (const row of rows) {
-      if (row.length < 12) continue // job hash removed between the range read and this call
+      // A state list or set still holds the id but its hash is gone: a ghost id BullMQ left, a key
+      // evicted by Redis, or a job removed since the range read. It still counts in the total.
+      if (row.length === 1) {
+        jobs.push({
+          id: row[0],
+          name: '',
+          state: stateOf(row[0]),
+          timestamp: 0,
+          attemptsMade: 0,
+          delay: 0,
+          priority: 0,
+          dataBytes: 0,
+          missing: true,
+        })
+        continue
+      }
       const [
         id,
         name,
@@ -1393,11 +1423,13 @@ export class QueueService {
         reason,
         dataBytes,
         attempts,
+        locked,
       ] = row
+      const jobState = stateOf(id)
       jobs.push({
         id,
         name,
-        state: typeof state === 'function' ? state(id) : state,
+        state: jobState,
         timestamp: Number(timestamp),
         processedOn: processedOn ? Number(processedOn) : undefined,
         finishedOn: finishedOn ? Number(finishedOn) : undefined,
@@ -1408,6 +1440,7 @@ export class QueueService {
         progress: progress ? redactText(progress, rules).text : undefined,
         failedReason: reason ? redactText(reason, rules).text : undefined,
         dataBytes: Number(dataBytes),
+        lockExpired: (jobState === 'active' && locked === '0') || undefined,
       })
     }
     return jobs
@@ -1611,7 +1644,8 @@ export class QueueService {
     const states = await scripts(redis).bsNow(base, ...ids)
     const stateOf = new Map(ids.map((id, i) => [id, states[i] as JobState | 'unknown' | '']))
     const known = ids.filter((id) => stateOf.get(id) !== '' && stateOf.get(id) !== 'unknown')
-    return this.summarize(redis, base, known, (id) => stateOf.get(id) as JobState)
+    const jobs = await this.summarize(redis, base, known, (id) => stateOf.get(id) as JobState)
+    return jobs.filter((j) => !j.missing) // removed since bsNow
   }
 
   /** Jobs in the tab that arrived after `since` and match the filter; see FRESH_JOBS. */
@@ -1789,9 +1823,12 @@ export class QueueService {
     const redis = await this.pool.get(connectionId)
     const base = this.queueKey(connectionId, queue)
     const [row, state, kids] = await Promise.all([
-      scripts(redis).bsDetail(`${base}${id}`, `${base}${id}:logs`, LIMITS.maxFieldBytes) as Promise<
-        Array<string | number>
-      >,
+      scripts(redis).bsDetail(
+        `${base}${id}`,
+        `${base}${id}:logs`,
+        LIMITS.maxFieldBytes,
+        LIMITS.maxNameChars
+      ) as Promise<Array<string | number>>,
       jobState(redis, base, id),
       // A parent's children, in any queue: still to run, finished, and failed.
       redis
@@ -1810,8 +1847,8 @@ export class QueueService {
     }
     const at = (i: number) => field(row[1 + i * 2], row[2 + i * 2])
     const optional = (i: number) => (Number(row[2 + i * 2]) > 0 ? at(i) : undefined)
-    const [name, timestamp, processedOn, finishedOn, atm, , delay, priority, progress, parentKey, processedBy] = row
-      .slice(9, 20)
+    const [name, timestamp, processedOn, finishedOn, atm, , delay, priority, parentKey, processedBy, locked] = row
+      .slice(11, 22)
       .map(String)
     const rules = this.redaction.rules()
     // Errors and traces are free text: the value after a hidden name is replaced.
@@ -1820,9 +1857,10 @@ export class QueueService {
       return hidden ? { ...f, value: text } : f
     }
     const traces: TextField[] = []
-    for (let i = 22; i < row.length; i += 2) traces.push(scrub(field(row[i], row[i + 1])))
+    for (let i = 24; i < row.length; i += 2) traces.push(scrub(field(row[i], row[i + 1])))
     const opts = at(1)
     const reasonField = optional(3)
+    const progress = optional(4)
     let maxAttempts: number | undefined
     let backoff: string | undefined
     let kept: JobDetail['kept']
@@ -1876,15 +1914,17 @@ export class QueueService {
       delay: Number(delay) || 0,
       runsAt: score ? Math.floor(Number(score) / 0x1000) : undefined,
       priority: Number(priority) || 0,
-      progress: progress ? redactField(field(progress, Buffer.byteLength(progress)), rules, []).field.value : undefined,
+      progress: progress && redactField(progress, rules, []).field.value,
+      progressBytes: progress?.truncated ? progress.bytes : undefined,
       data: data.field,
       opts,
       returnvalue: returnvalue && redactField(returnvalue, rules, rules.returnvalue).field,
       attempts,
       parent: parentId && parentQueue ? { queue: parentQueue, id: parentId } : undefined,
       children: (kids ?? []).reduce((n, [, count]) => n + (Number(count) || 0), 0),
-      logCount: Number(row[20]),
+      logCount: Number(row[22]),
       worker: processedBy || undefined,
+      lockExpired: (state === 'active' && locked === '0') || undefined,
       redacted: data.hidden || undefined,
       kept,
       eventStream,
@@ -1902,16 +1942,26 @@ export class QueueService {
     const key = `${this.queueKey(connectionId, queue)}${id}:logs`
     const count = clamp(size, 1, LIMITS.maxLogPage)
     const from = Math.max(0, start)
-    const [logs, total] = await Promise.all([redis.lrange(key, from, from + count - 1), redis.llen(key)])
     const rules = this.redaction.rules()
-    return {
-      logs: logs.map((raw) => {
-        const line = redactText(raw, rules).text
-        return line.length > 4096 ? `${line.slice(0, 4096)}…` : line
-      }),
-      total,
-      start: from,
-    }
+    const logs: string[] = []
+    let total = 0
+    do {
+      const at = from + logs.length
+      const [length, ...lines] = await scripts(redis).bsLogs(
+        key,
+        at,
+        count - logs.length,
+        LIMITS.maxLogLine,
+        LIMITS.logScriptBytes
+      )
+      total = Number(length)
+      for (let i = 0; i < lines.length; i += 2) {
+        const line = redactText(String(lines[i]), rules).text
+        logs.push(Number(lines[i + 1]) > LIMITS.maxLogLine ? `${line}…` : line)
+      }
+      if (lines.length === 0) break
+    } while (logs.length < count && from + logs.length < total)
+    return { logs, total, start: from }
   }
 
   /**
@@ -2508,7 +2558,14 @@ function attemptsOf(
   processedOn: number | undefined,
   finishedOn: number | undefined
 ): JobAttempt[] {
-  const failed = state === 'completed' ? Math.max(0, attemptsMade - 1) : attemptsMade
+  // A failed job always has a failed attempt to carry its failedReason, even with attemptsMade 0:
+  // BullMQ fails a parent whose child failed (failParentOnFailure) without running it.
+  const failed =
+    state === 'completed'
+      ? Math.max(0, attemptsMade - 1)
+      : state === 'failed'
+        ? Math.max(1, attemptsMade)
+        : attemptsMade
   const attempts: JobAttempt[] = []
   for (let n = 1; n <= failed; n++) {
     const latest = n === failed && state === 'failed'

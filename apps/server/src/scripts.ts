@@ -3,21 +3,30 @@
 
 /**
  * Summaries for a list of job ids.
- * KEYS[1] queue key prefix ("bull:<queue>:"), ARGV[1] max failedReason chars, ARGV[2..] ids.
- * Per job: id, name, timestamp, processedOn, finishedOn, atm, delay, priority, progress,
- *          failedReason (truncated), strlen(data), attempts — or a single false when missing.
+ * KEYS[1] queue key prefix ("bull:<queue>:"), ARGV[1] max failedReason chars, ARGV[2] max name
+ * chars, ARGV[3..] ids.
+ * Per job: id, name (truncated, with "…"), timestamp, processedOn, finishedOn, attempts made,
+ *          delay, priority, progress, failedReason (truncated), strlen(data), attempts, then
+ *          whether the job's lock exists ('1' or '0'; '' unless it started and has not finished)
+ *          — or just the id when the job hash is missing.
+ * Attempts made is BullMQ 5's atm, or attemptsMade, which BullMQ before 5 wrote.
  */
 export const JOB_SUMMARIES = `
 local prefix = KEYS[1]
-local maxReason = tonumber(ARGV[1])
+local maxReason, maxName = tonumber(ARGV[1]), tonumber(ARGV[2])
 local out = {}
-for i = 2, #ARGV do
+for i = 3, #ARGV do
   local id = ARGV[i]
   local key = prefix .. id
-  local f = redis.call('HMGET', key, 'name', 'timestamp', 'processedOn', 'finishedOn', 'atm', 'delay', 'priority', 'progress', 'failedReason', 'opts')
-  if f[1] == false and f[2] == false then
+  local f = redis.call('HMGET', key, 'name', 'timestamp', 'processedOn', 'finishedOn', 'atm', 'delay', 'priority', 'progress', 'failedReason', 'opts', 'attemptsMade')
+  local found = false
+  for j = 1, 11 do if f[j] then found = true break end end
+  if not found then found = redis.call('EXISTS', key) == 1 end
+  if not found then
     out[#out + 1] = {id}
   else
+    local name = f[1]
+    if name and #name > maxName then name = string.sub(name, 1, maxName) .. '…' end
     local reason = f[9]
     if reason and #reason > maxReason then reason = string.sub(reason, 1, maxReason) end
     local progress = f[8]
@@ -27,7 +36,10 @@ for i = 2, #ARGV do
       local ok, opts = pcall(cjson.decode, f[10])
       if ok and type(opts) == 'table' and opts['attempts'] then attempts = tostring(opts['attempts']) end
     end
-    out[#out + 1] = {id, f[1] or '', f[2] or '0', f[3] or '', f[4] or '', f[5] or '0', f[6] or '0', f[7] or '0', progress or '', reason or '', redis.call('HSTRLEN', key, 'data'), attempts}
+    -- A worker that dies leaves its job active; the lock it renewed expires (see JOB_DETAIL).
+    local locked = ''
+    if f[3] and not f[4] then locked = tostring(redis.call('EXISTS', key .. ':lock')) end
+    out[#out + 1] = {id, name or '', f[2] or '0', f[3] or '', f[4] or '', f[5] or f[11] or '0', f[6] or '0', f[7] or '0', progress or '', reason or '', redis.call('HSTRLEN', key, 'data'), attempts, locked}
   end
 end
 return out
@@ -63,19 +75,24 @@ return out
 `
 
 /**
- * One job with every large field truncated to ARGV[1] bytes.
+ * One job with every large field truncated to ARGV[1] bytes, and its name to ARGV[2] (with "…").
  * KEYS[1] job key, KEYS[2] logs key.
  * Returns: found(0/1), then [value, fullLength] pairs for data, opts, returnvalue, failedReason,
- * then name, timestamp, processedOn, finishedOn, atm, ats, delay, priority, progress, parentKey,
- * logCount, the number of stored stack traces (-1 when unparsable), and [trace, fullLength]
- * pairs for the newest 10 traces (BullMQ stores one per failed attempt), each cut to 16 KB.
+ * progress, then name, timestamp, processedOn, finishedOn, attempts made (atm, or attemptsMade
+ * from BullMQ before 5), ats, delay, priority, parentKey, pb, whether the job's lock exists
+ * ('1' or '0'; '' unless the job started and has not finished), logCount, the number of stored
+ * stack traces (-1 when unparsable), and [trace, fullLength] pairs for the newest 10 traces
+ * (BullMQ stores one per failed attempt), each cut to 16 KB.
+ * A worker holds "<job>:lock" while it runs the job and renews it (lockDuration, 30 s by
+ * default); when the worker dies the lock expires but the job stays active until a live worker
+ * of the queue runs its stalled-jobs check.
  */
 export const JOB_DETAIL = `
 local key = KEYS[1]
 local max = tonumber(ARGV[1])
 if redis.call('EXISTS', key) == 0 then return {0} end
 local out = {1}
-for _, field in ipairs({'data', 'opts', 'returnvalue', 'failedReason'}) do
+for _, field in ipairs({'data', 'opts', 'returnvalue', 'failedReason', 'progress'}) do
   local len = redis.call('HSTRLEN', key, field)
   local value = ''
   if len > 0 then
@@ -86,7 +103,12 @@ for _, field in ipairs({'data', 'opts', 'returnvalue', 'failedReason'}) do
   out[#out + 1] = value
   out[#out + 1] = len
 end
-local f = redis.call('HMGET', key, 'name', 'timestamp', 'processedOn', 'finishedOn', 'atm', 'ats', 'delay', 'priority', 'progress', 'parentKey', 'pb')
+local f = redis.call('HMGET', key, 'name', 'timestamp', 'processedOn', 'finishedOn', 'atm', 'ats', 'delay', 'priority', 'parentKey', 'pb', 'attemptsMade')
+local maxName = tonumber(ARGV[2])
+if f[1] and #f[1] > maxName then f[1] = string.sub(f[1], 1, maxName) .. '…' end
+f[5] = f[5] or f[11]
+f[11] = ''
+if f[3] and not f[4] then f[11] = tostring(redis.call('EXISTS', key .. ':lock')) end
 for i = 1, 11 do out[#out + 1] = f[i] or '' end
 out[#out + 1] = redis.call('LLEN', KEYS[2])
 local tlen = redis.call('HSTRLEN', key, 'stacktrace')
@@ -111,6 +133,27 @@ if tlen > 0 then
 end
 out[#out + 1] = total
 for _, v in ipairs(traces) do out[#out + 1] = v end
+return out
+`
+
+/**
+ * A job's log lines from ARGV[1], each cut to ARGV[3] bytes inside Redis: workers can log lines of
+ * any size. Copying a line into Lua costs about 2 ms per MB, so the script stops once the lines it
+ * read add up to ARGV[4] bytes (always reading one) and the caller runs it again from there.
+ * KEYS[1] logs key, ARGV[2] most lines. Returns {total, line, fullLength, ...}.
+ */
+export const JOB_LOGS = `
+local from, count, max, budget = tonumber(ARGV[1]), tonumber(ARGV[2]), tonumber(ARGV[3]), tonumber(ARGV[4])
+local total = redis.call('LLEN', KEYS[1])
+local out = {total}
+local read = 0
+for i = from, math.min(total, from + count) - 1 do
+  if read >= budget then break end
+  local line = redis.call('LINDEX', KEYS[1], i) or ''
+  read = read + #line
+  out[#out + 1] = string.sub(line, 1, max)
+  out[#out + 1] = #line
+end
 return out
 `
 
@@ -509,9 +552,9 @@ local function prepare(spec)
   return spec
 end
 local function matches(jk, id, spec)
-  local f = redis.call('HMGET', jk, 'name', 'timestamp', 'processedOn', 'finishedOn', 'priority', 'atm', 'failedReason', 'opts')
-  local name = f[1]
-  if not name then return false end
+  local f = redis.call('HMGET', jk, 'name', 'timestamp', 'processedOn', 'finishedOn', 'priority', 'atm', 'failedReason', 'opts', 'attemptsMade')
+  local name = f[1] or ''
+  f[6] = f[6] or f[9]
   if spec.q and not string.find(string.lower(name), spec.q, 1, true) and not string.find(string.lower(id), spec.q, 1, true) then return false end
   if spec.nameSet and not spec.nameSet[name] then return false end
   if spec.tf then
@@ -591,9 +634,12 @@ local function sortValue(field, jk, id, state, score)
     local f = redis.call('HMGET', jk, 'finishedOn', 'timestamp')
     v = tonumber(f[1] or '')
     added = tonumber(f[2] or '') or 0
+  elseif field == 'atm' then
+    local f = redis.call('HMGET', jk, 'atm', 'attemptsMade')
+    v = tonumber(f[1] or f[2] or '') or 0
   else
     v = tonumber(redis.call('HGET', jk, field) or '')
-    if v == nil and (field == 'atm' or field == 'priority') then v = 0 end
+    if v == nil and field == 'priority' then v = 0 end
   end
   if v ~= nil then added = 0
   elseif added == nil then added = tonumber(redis.call('HGET', jk, 'timestamp') or '') or 0 end
@@ -858,7 +904,8 @@ local groups, order = {}, {}
 local oldest = 0
 for i = 1, #ids, 2 do
   local id = ids[i]
-  local f = redis.call('HMGET', KEYS[2] .. id, 'failedReason', 'finishedOn', 'name', 'atm', 'opts')
+  local f = redis.call('HMGET', KEYS[2] .. id, 'failedReason', 'finishedOn', 'name', 'atm', 'opts', 'attemptsMade')
+  f[4] = f[4] or f[6]
   local at = tonumber(f[2] or '') or tonumber(ids[i + 1]) or 0
   oldest = at
   local fp = signature(f[1])
@@ -1096,7 +1143,8 @@ while #stack > 0 do
   local q, id = split(key)
   if q then
     local base = prefix .. ':' .. q .. ':'
-    local h = redis.call('HMGET', key, 'name', 'timestamp', 'processedOn', 'finishedOn', 'atm', 'opts', 'failedReason', 'parent', 'delay')
+    local h = redis.call('HMGET', key, 'name', 'timestamp', 'processedOn', 'finishedOn', 'atm', 'opts', 'failedReason', 'parent', 'delay', 'attemptsMade')
+    h[5] = h[5] or h[10]
     local node = { k = key, q = q, id = id, d = item[2], pi = item[3], l = item[4] }
     if not h[1] then
       node.s = 'missing'
@@ -1276,7 +1324,8 @@ for _, state in ipairs({'completed', 'failed'}) do
       local at = math.floor(i * n / k)
       local id
       if ids then id = ids[at + 1] else id = redis.call('ZRANGE', key, first + at, first + at)[1] end
-      local f = id and redis.call('HMGET', base .. id, 'timestamp', 'processedOn', 'finishedOn', 'delay', 'atm', 'opts') or {}
+      local f = id and redis.call('HMGET', base .. id, 'timestamp', 'processedOn', 'finishedOn', 'delay', 'atm', 'opts', 'attemptsMade') or {}
+      f[5] = f[5] or f[7]
       -- BullMQ sets the hash's delay to 0 when it promotes a delayed job; opts keeps the delay asked for.
       local delay = tonumber(f[4]) or 0
       if f[6] and #f[6] < 65536 then delay = math.max(delay, tonumber(string.match(f[6], '"delay":(%d+)')) or 0) end

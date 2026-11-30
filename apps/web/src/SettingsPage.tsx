@@ -754,7 +754,10 @@ const shortDate = (ms: number) =>
 /** The signed-in person's own name, email, password and sessions, through Better Auth. */
 function AccountSection() {
   const { user } = useMe()
-  const { data: account, reload: reloadAccount } = usePolled<{ passwordChangedAt: number | null }>('/account')
+  const { data: account, reload: reloadAccount } = usePolled<{
+    hasPassword: boolean
+    passwordChangedAt: number | null
+  }>('/account')
   const hold = useHold(!!account)
   const { loaded, others, reload: reloadSessions } = useSessions()
   const [changing, setChanging] = useState(false)
@@ -813,14 +816,16 @@ function AccountSection() {
         <Row
           label="Password"
           help={
-            account?.passwordChangedAt
-              ? `Last changed ${shortDate(account.passwordChangedAt)}.`
-              : 'At least 8 characters.'
+            account?.hasPassword === false
+              ? 'You sign in with Google or GitHub. Set a password to sign in with it too.'
+              : account?.passwordChangedAt
+                ? `Last changed ${shortDate(account.passwordChangedAt)}.`
+                : 'At least 8 characters.'
           }
         >
           <Saved note={pwNote} />
           <button type="button" onClick={() => setChanging(true)}>
-            Change password
+            {account?.hasPassword === false ? 'Set a password' : 'Change password'}
           </button>
         </Row>
         <Row label="Sessions" help={sessionText}>

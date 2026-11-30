@@ -201,6 +201,13 @@ export function describeWrite(
     return { action: `${verb(method)} alert destination`, detail: f('label') || m[1] || undefined }
   if (p === '/auth/update-user' && typeof body?.name === 'string')
     return { action: 'change own name', detail: f('name') }
+  // Never the passwords themselves: only whether other sessions were signed out.
+  if (p === '/auth/change-password')
+    return {
+      action: 'change own password',
+      detail: body?.revokeOtherSessions === true ? 'signed out other sessions' : undefined,
+    }
+  if (p === '/auth/set-password') return { action: 'set own password' }
   if (p === '/auth/change-email') return { action: 'change own email', detail: f('newEmail') || undefined }
   if ((m = /^\/auth\/admin\/(create-user|set-role|remove-user|set-user-password|ban-user|unban-user)$/.exec(p))) {
     const target = f('email') || f('userId')

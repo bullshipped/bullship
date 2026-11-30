@@ -100,8 +100,13 @@ need. Bullship always keeps one admin: the last one can't be demoted or removed.
 
 ## Passwords and sessions
 
-- Anyone can change their own password from the menu under their name. That signs them out on
-  their other devices.
+- Anyone can change their own password, from the menu under their name or in **Settings ›
+  Your account**. It asks for the current one, and by default signs them out on their other devices.
+  Their [API tokens](/docs/api-tokens/) keep working; revoke those one by one in **Settings › API
+  tokens**.
+- Someone who joined with Google or GitHub has no password. They can set one in the same places,
+  without a current password, within 10 minutes of signing in: a session left open longer can't
+  add a password. After that they change it like anyone else.
 - An admin can reset someone's password in **Settings › Members**, which signs that person out
   everywhere.
 - With `BULLSHIP_SMTP_URL` and `BULLSHIP_URL` set, the sign-in page offers **Forgot your
@@ -114,7 +119,7 @@ need. Bullship always keeps one admin: the last one can't be demoted or removed.
 ## Activity
 
 Every change someone makes (job and queue actions, limits, alert rules, connections, people,
-tokens, and people's own name and email) is recorded in **Settings › Activity**, for admins, for
+tokens, people's own name, email and password, and connecting Google or GitHub) is recorded in **Settings › Activity**, for admins, for
 90 days. Each entry keeps the person's name with their account id and email, since a name is
 whatever they typed. Admins can't sign in as someone else, so an entry is always the work of the
 person it names. **Settings › Members** shows when each person last used Bullship.

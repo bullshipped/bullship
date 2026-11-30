@@ -10,6 +10,7 @@ import { after, test } from 'node:test'
 import { Hono } from 'hono'
 import { AlertService } from '../src/alerts.ts'
 import { createApi } from '../src/app.ts'
+import { AuditLog } from '../src/audit.ts'
 import { createAuth } from '../src/auth.ts'
 import { loadConfig } from '../src/config.ts'
 import { ConnectionMonitor } from '../src/connection-health.ts'
@@ -28,14 +29,8 @@ async function makeApp(providers: Parameters<typeof createAuth>[0]['providers'])
   const dataDir = mkdtempSync(join(tmpdir(), 'bullship-providers-'))
   dirs.push(dataDir)
   const service = new QueueService(pool)
-  const entries: Array<{ who: string; action: string; detail?: string }> = []
-  const auth = await createAuth({
-    enabled: true,
-    dataDir,
-    url: base,
-    providers,
-    activity: async (e) => void entries.push(e),
-  })
+  const audit = await AuditLog.open(dataDir)
+  const auth = await createAuth({ enabled: true, dataDir, url: base, providers, activity: (e) => audit.record(e) })
   const app = new Hono().route(
     '/api',
     createApi(
@@ -45,10 +40,12 @@ async function makeApp(providers: Parameters<typeof createAuth>[0]['providers'])
       auth,
       await AlertService.open(pool, service, { dataDir }),
       new ConnectionMonitor(pool, service),
-      { url: base, dataDir }
+      { url: base, dataDir, audit }
     )
   )
-  return { app, db: new DatabaseSync(join(dataDir, 'auth.db')), entries }
+  /** Settings › Activity, oldest first, as rows of the audit table. */
+  const activity = async () => (await audit.list()).entries.reverse()
+  return { app, db: new DatabaseSync(join(dataDir, 'auth.db')), activity }
 }
 const { app, db } = await makeApp(CLIENTS)
 
@@ -331,13 +328,11 @@ test('with BULLSHIP_GOOGLE_DOMAINS, only Workspace accounts of those domains joi
   const g = { sub: 'g-grace', email: 'grace@acme.dev', email_verified: true, name: 'Grace', hd: 'acme.dev' }
   assert.equal(await grace.signIn('google', g), `${base}/`)
   assert.deepEqual(await grace.me().then((u) => [u?.email, u?.role]), ['grace@acme.dev', 'viewer'])
-  assert.deepEqual(acme.entries.at(-1), {
-    who: 'Grace',
-    userId: acme.entries.at(-1)!['userId' as never],
-    email: 'grace@acme.dev',
-    action: 'join with Google',
-    detail: 'Google Workspace acme.dev',
-  })
+  const joined = (await acme.activity()).at(-1)!
+  assert.deepEqual(
+    [joined.who, joined.email, joined.action, joined.detail],
+    ['Grace', 'grace@acme.dev', 'join with Google', 'Google Workspace acme.dev']
+  )
 
   const refused = async (identity: GoogleIdentity, error: string) => {
     const before = users()
@@ -358,6 +353,77 @@ test('with BULLSHIP_GOOGLE_DOMAINS, only Workspace accounts of those domains joi
   await refused({ ...g, sub: 'g-m5', email: 'new@acme.dev', email_verified: false }, 'email_not_verified')
   // Ada's address, from a Workspace account not connected to her account: told to connect it, not linked.
   await refused({ ...g, sub: 'g-ada-2', email: 'ada@acme.dev' }, 'account_not_linked')
+})
+
+test('someone who joined with Google sets a first password only right after signing in; changing it keeps API tokens', async () => {
+  const acme = await makeApp({ google: { ...CLIENTS.google, domains: ['acme.dev'] } })
+  await browser(acme.app).request('/auth/sign-up/email', {
+    body: { name: 'Ada', email: 'ada@acme.dev', password: 'correct horse battery' },
+  })
+  const g = { sub: 'g-grace', email: 'grace@acme.dev', email_verified: true, name: 'Grace', hd: 'acme.dev' }
+  const account = async (b: ReturnType<typeof browser>) =>
+    (await (await b.request('/account')).json()) as { hasPassword: boolean }
+  const post = async (b: ReturnType<typeof browser>, path: string, body: object) => {
+    const res = await b.request(path, { body })
+    return { status: res.status, body: (await res.json()) as { error?: string; code?: string; token?: string } }
+  }
+
+  // A sign-in from more than 10 minutes ago can't add a password: it may be a laptop left open.
+  const stale = browser(acme.app)
+  await stale.signIn('google', g)
+  assert.equal((await account(stale)).hasPassword, false)
+  const old = new Date(Date.now() - 11 * 60_000).toISOString()
+  acme.db.prepare('UPDATE session SET "createdAt" = ?').run(old)
+  assert.equal(
+    (await post(stale, '/auth/set-password', { newPassword: 'grace first password' })).body.code,
+    'SIGN_IN_AGAIN'
+  )
+  // Nor does Change password work for her: there is no current password to give.
+  assert.equal(
+    (await post(stale, '/auth/change-password', { currentPassword: 'x', newPassword: 'grace first password' })).status,
+    400
+  )
+
+  const grace = browser(acme.app)
+  await grace.signIn('google', g)
+  assert.equal((await post(grace, '/auth/set-password', { newPassword: 'short' })).status, 400)
+  assert.equal((await post(grace, '/auth/set-password', { newPassword: 'grace first password' })).status, 200)
+  assert.equal((await account(grace)).hasPassword, true)
+  // Once set, it is changed, never set again without the current one.
+  assert.equal((await post(grace, '/auth/set-password', { newPassword: 'someone else picks' })).status, 400)
+  assert.equal(
+    (
+      await browser(acme.app).request('/auth/sign-in/email', {
+        body: { email: 'grace@acme.dev', password: 'grace first password' },
+      })
+    ).status,
+    200
+  )
+
+  // Changing it signs out her other sessions, and leaves her API tokens working.
+  const token = (await post(grace, '/tokens', { name: 'ci', role: 'viewer', days: 30 })).body.token!
+  const withToken = async () =>
+    (await acme.app.request(`${base}/api/connections`, { headers: { authorization: `Bearer ${token}` } })).status
+  assert.equal(await withToken(), 200)
+  const changed = await post(grace, '/auth/change-password', {
+    currentPassword: 'grace first password',
+    newPassword: 'grace second password',
+    revokeOtherSessions: true,
+  })
+  assert.equal(changed.status, 200)
+  assert.equal(await stale.me(), null, 'her other sessions end')
+  assert.equal(await withToken(), 200, 'her API tokens keep working')
+
+  const rows = (await acme.activity()).filter((e) => e.email === 'grace@acme.dev')
+  assert.deepEqual(
+    rows.filter((e) => e.action !== 'add API token').map((e) => [e.action, e.detail ?? null]),
+    [
+      ['join with Google', 'Google Workspace acme.dev'],
+      ['set own password', null],
+      ['change own password', 'signed out other sessions'],
+    ]
+  )
+  assert.doesNotMatch(JSON.stringify(rows), /grace (first|second) password/, 'no password is ever logged')
 })
 
 test('with BULLSHIP_GITHUB_ORG, only its active members join; a pending invitation doesn’t count', async () => {

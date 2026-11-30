@@ -48,8 +48,8 @@ export interface Auth {
   providers: Provider[]
   /** When each person was last active (their newest session) and who created this Bullship. */
   activity(): Promise<{ lastActive: Record<string, number>; firstUser?: string }>
-  /** When the person last changed their password. */
-  passwordChangedAt(userId: string): Promise<number | undefined>
+  /** The person's password: when they last changed it, or null when they have none (they joined with Google or GitHub). */
+  password(userId: string): Promise<{ changedAt?: number } | null>
   /** API tokens; undefined with sign-in off, when the API needs none. */
   tokens?: TokenStore
 }
@@ -113,7 +113,7 @@ export async function createAuth(opts: {
       reset: false,
       providers: [],
       activity: async () => ({ lastActive: {} }),
-      passwordChangedAt: async () => undefined,
+      password: async () => null,
     }
   }
   // Loaded only when sign-in is on, so BULLSHIP_AUTH=false costs no memory.
@@ -425,6 +425,33 @@ export async function createAuth(opts: {
     if (path === '/api/auth/link-social') return auth.handler(await connect(request))
     // Disconnecting Google or GitHub; a password is changed or reset, never disconnected. Better
     // Auth refuses to remove someone's last way to sign in.
+    // A first password, for someone who joined with Google or GitHub and has none. Better Auth
+    // offers this only to the server. It asks for no current password, so it needs a sign-in from
+    // the last 10 minutes: a session left open on a borrowed laptop can't add one.
+    if (path === '/api/auth/set-password' && request.method === 'POST') {
+      const session = await auth.api.getSession({ headers: request.headers })
+      if (!session) return Response.json({ error: 'Sign in first' }, { status: 401 })
+      if (Date.now() - (ms(session.session.createdAt) ?? 0) > FRESH_SIGN_IN_MS)
+        return Response.json(
+          { error: 'Sign out and in again, then set your password within 10 minutes.', code: 'SIGN_IN_AGAIN' },
+          { status: 403 }
+        )
+      const { newPassword } = (await request
+        .clone()
+        .json()
+        .catch(() => ({}))) as { newPassword?: unknown }
+      if (typeof newPassword !== 'string') return Response.json({ error: 'Give the new password' }, { status: 400 })
+      try {
+        await auth.api.setPassword({ body: { newPassword }, headers: request.headers })
+      } catch (e) {
+        const err = e as { statusCode?: number; body?: { message?: string } }
+        return Response.json(
+          { error: err.body?.message ?? 'Setting the password failed' },
+          { status: err.statusCode ?? 400 }
+        )
+      }
+      return Response.json({ status: true })
+    }
     if (path === '/api/auth/unlink-account') {
       const { providerId } = (await request
         .clone()
@@ -529,12 +556,12 @@ export async function createAuth(opts: {
       const first = await db.get<{ id: string }>('SELECT id FROM "user" ORDER BY "createdAt" LIMIT 1')
       return { lastActive, ...(first && { firstUser: first.id }) }
     },
-    async passwordChangedAt(userId) {
+    async password(userId) {
       const row = await db.get<{ updatedAt: unknown }>(
-        `SELECT "updatedAt" FROM "account" WHERE "userId" = ? AND "providerId" = 'credential'`,
+        `SELECT "updatedAt" FROM "account" WHERE "userId" = ? AND "providerId" = 'credential' AND password IS NOT NULL`,
         userId
       )
-      return ms(row?.updatedAt)
+      return row ? { changedAt: ms(row.updatedAt) } : null
     },
     async user(headers) {
       // A token, when one is sent, decides alone: a wrong or expired one is refused, never
@@ -599,6 +626,9 @@ const withoutTokens = <T extends object>(account: T): T => ({
   accessTokenExpiresAt: null,
   refreshTokenExpiresAt: null,
 })
+
+/** How recent a sign-in must be to set a first password without the current one. */
+const FRESH_SIGN_IN_MS = 10 * 60_000
 
 const CLIENT_IP = 'x-bullship-client-ip'
 /** How long a verified session is reused without asking Better Auth again. */

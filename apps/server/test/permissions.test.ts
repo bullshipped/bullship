@@ -437,3 +437,51 @@ test('MCP offers each caller only the tools the table allows, and refuses the ot
   }
   assert.deepEqual(wrong, [])
 })
+
+test('change-password and set-password only ever change the caller’s own password', async () => {
+  const PASSWORD = 'correct horse'
+  const admin = callers.find((c) => c.name === 'admin')!
+  const adminId = (JSON.parse((await send(admin, 'GET', '/me')).text) as { user: { id: string } }).user.id
+  const wrong: string[] = []
+  let address = 0
+  for (const who of callers.filter((c) => c !== admin)) {
+    // Each names the admin, by id and as the account whose password is known.
+    const change = await send(
+      who,
+      'POST',
+      '/auth/change-password',
+      {
+        userId: adminId,
+        currentPassword: PASSWORD,
+        newPassword: `taken over by ${who.name}`,
+      },
+      `10.8.0.${++address}`
+    )
+    const set = await send(
+      who,
+      'POST',
+      '/auth/set-password',
+      { userId: adminId, newPassword: 'taken over' },
+      `10.8.0.${++address}`
+    )
+    // Someone signed in changes their own (they share the admin's password here); everyone has
+    // one already, so set-password refuses. No session, no change; sign-in off, no route.
+    const expected = who.app === visitors.app ? [404, 404] : who.cookie ? [200, 400] : [401, 401]
+    if (change.status !== expected[0] || set.status !== expected[1])
+      wrong.push(`${who.name}: change ${change.status}, set ${set.status}, expected ${expected.join(', ')}`)
+  }
+  const signIn = async (password: string) =>
+    (
+      await send(
+        { name: 'anyone', app: signedIn.app },
+        'POST',
+        '/auth/sign-in/email',
+        { email: 'a@example.com', password },
+        `10.8.1.${++address}`
+      )
+    ).status
+  if ((await signIn(PASSWORD)) !== 200) wrong.push('the admin’s password changed')
+  for (const p of ['taken over', 'taken over by viewer', 'taken over by operator'])
+    if ((await signIn(p)) === 200) wrong.push(`the admin signs in with "${p}"`)
+  assert.deepEqual(wrong, [])
+})

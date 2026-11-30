@@ -7,6 +7,12 @@ import { api, formatAgo, usePolled } from './api.ts'
 import { Dialog, Field, InputBox } from './Dialog.tsx'
 import { GitHubMark, GoogleMark, PROVIDER_NAMES, providerError, ResetPasswordPage, SignInPage } from './SignInPage.tsx'
 
+const json = (body: unknown) => ({
+  method: 'POST',
+  headers: { 'content-type': 'application/json' },
+  body: JSON.stringify(body),
+})
+
 export const SIGNED_OUT = 'bullship:signed-out'
 
 const Me = createContext<MeResponse>({ auth: false, setup: false, user: null })
@@ -65,6 +71,8 @@ export async function signOut() {
 export function UserMenu() {
   const { auth, user, providers = [] } = useMe()
   const [open, setOpen] = useState(false)
+  // Asked only while the menu is open: someone who joined with Google or GitHub has no password yet.
+  const { data: account } = usePolled<{ hasPassword: boolean }>(open ? '/account' : null)
   const [changing, setChanging] = useState(false)
   // Back from connecting Google or GitHub (?connected=… or ?connect=1&error=…): the dialog says how it went.
   const [methods, setMethods] = useState<{ note?: string; bad?: boolean } | undefined>(() => {
@@ -117,7 +125,7 @@ export function UserMenu() {
           <div className="sep" role="separator" />
           <button type="button" role="menuitem" autoFocus onClick={() => (setOpen(false), setChanging(true))}>
             <KeyRound size={14} aria-hidden="true" />
-            Change password…
+            {account?.hasPassword === false ? 'Set a password…' : 'Change password…'}
           </button>
           {providers.length > 0 && (
             <button type="button" role="menuitem" onClick={() => (setOpen(false), setMethods({}))}>
@@ -293,10 +301,16 @@ export function strength(pw: string): { n: number; label: string; tone: 'red' | 
   return { n: 3, label: 'Good', tone: 'green' }
 }
 
-/** Changes the signed-in person's own password, and by default signs out their other sessions. */
+/**
+ * Changes the signed-in person's own password, and by default signs out their other sessions. Someone
+ * who joined with Google or GitHub has none, so for them it sets a first one, without a current one.
+ * API tokens keep working either way: they are revoked one by one in Settings › API tokens.
+ */
 export function ChangePasswordDialog({ onClose, onChanged }: { onClose: () => void; onChanged: () => void }) {
   const { user } = useMe()
   const { others } = useSessions()
+  const { data: account } = usePolled<{ hasPassword: boolean }>('/account')
+  const setting = account?.hasPassword === false
   const [current, setCurrent] = useState('')
   const [next, setNext] = useState('')
   const [repeat, setRepeat] = useState('')
@@ -308,18 +322,20 @@ export function ChangePasswordDialog({ onClose, onChanged }: { onClose: () => vo
   const s = strength(next)
   const matches = repeat !== '' && repeat === next
   const mismatch = repeat !== '' && repeat !== next
-  const valid = current !== '' && next.length >= 8 && matches
+  const valid = (setting || current !== '') && next.length >= 8 && matches
   const submit = async () => {
     if (!valid) return
     setBusy(true)
     setWrong(undefined)
     setError(undefined)
     try {
-      await api('/auth/change-password', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ currentPassword: current, newPassword: next, revokeOtherSessions: revoke }),
-      })
+      if (setting) await api('/auth/set-password', json({ newPassword: next }))
+      else
+        await api('/auth/change-password', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ currentPassword: current, newPassword: next, revokeOtherSessions: revoke }),
+        })
       onChanged()
     } catch (err) {
       const m = (err as Error).message
@@ -328,10 +344,16 @@ export function ChangePasswordDialog({ onClose, onChanged }: { onClose: () => vo
       setBusy(false)
     }
   }
+  // Shown once it's known which of the two it is, so the form doesn't change under the cursor.
+  if (!account) return null
   return (
     <Dialog
-      title="Change password"
-      sub={`For ${user?.email ?? 'you'}.`}
+      title={setting ? 'Set a password' : 'Change password'}
+      sub={
+        setting
+          ? `So you can also sign in as ${user?.email ?? 'you'} with a password. Your API tokens keep working.`
+          : `For ${user?.email ?? 'you'}. Your API tokens keep working.`
+      }
       onClose={onClose}
       onSubmit={() => void submit()}
       foot={
@@ -342,26 +364,33 @@ export function ChangePasswordDialog({ onClose, onChanged }: { onClose: () => vo
             Cancel
           </button>
           <button type="submit" className="primary" disabled={!valid || busy}>
-            {busy ? 'Changing…' : 'Change password'}
+            {busy ? 'Saving…' : setting ? 'Set password' : 'Change password'}
           </button>
         </>
       }
     >
-      <Field label="Current password" error={wrong}>
-        <InputBox bad={!!wrong}>
-          <input
-            type="password"
-            autoComplete="current-password"
-            autoFocus
-            value={current}
-            onChange={(e) => (setCurrent(e.target.value), setWrong(undefined))}
-          />
-        </InputBox>
-      </Field>
+      {!setting && (
+        <Field label="Current password" error={wrong}>
+          <InputBox bad={!!wrong}>
+            <input
+              type="password"
+              autoComplete="current-password"
+              autoFocus
+              value={current}
+              onChange={(e) => (setCurrent(e.target.value), setWrong(undefined))}
+            />
+          </InputBox>
+        </Field>
+      )}
       <div className="dl-field">
-        <label className="dl-label" htmlFor="pw-new">
-          New password
-        </label>
+        <div className="dl-label-row">
+          <label className="dl-label" htmlFor="pw-new">
+            New password
+          </label>
+          <span className="dl-strength-label" data-tone={s.tone} aria-hidden="true">
+            {s.label}
+          </span>
+        </div>
         <InputBox>
           <input
             id="pw-new"
@@ -383,7 +412,6 @@ export function ChangePasswordDialog({ onClose, onChanged }: { onClose: () => vo
           {[1, 2, 3, 4].map((i) => (
             <i key={i} data-on={i <= s.n || undefined} />
           ))}
-          <span>{s.label}</span>
         </div>
       </div>
       <Field label="Repeat new password" error={mismatch ? 'The two passwords don\u2019t match.' : undefined}>
@@ -397,20 +425,22 @@ export function ChangePasswordDialog({ onClose, onChanged }: { onClose: () => vo
           {matches && <Check size={14} className="dl-tick" aria-label="Matches" />}
         </InputBox>
       </Field>
-      <label className="dl-check">
-        <input type="checkbox" checked={revoke} onChange={(e) => setRevoke(e.target.checked)} />
-        <span>
-          Sign out my other sessions
-          <small>
-            {others.length
-              ? `${others
-                  .slice(0, 2)
-                  .map((o) => `${browserOf(o.userAgent)}, last active ${formatAgo(Date.parse(o.updatedAt))}`)
-                  .join('; ')}${others.length > 2 ? `; and ${others.length - 2} more` : ''}.`
-              : 'You aren\u2019t signed in anywhere else.'}
-          </small>
-        </span>
-      </label>
+      {!setting && (
+        <label className="dl-check">
+          <input type="checkbox" checked={revoke} onChange={(e) => setRevoke(e.target.checked)} />
+          <span>
+            Sign out my other sessions
+            <small>
+              {others.length
+                ? `${others
+                    .slice(0, 2)
+                    .map((o) => `${browserOf(o.userAgent)}, last active ${formatAgo(Date.parse(o.updatedAt))}`)
+                    .join('; ')}${others.length > 2 ? `; and ${others.length - 2} more` : ''}.`
+                : 'You aren\u2019t signed in anywhere else.'}
+            </small>
+          </span>
+        </label>
+      )}
     </Dialog>
   )
 }

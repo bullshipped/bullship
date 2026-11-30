@@ -136,7 +136,9 @@ export function createApi(
     // Admin changes to people, and people's changes to their own name and email, are recorded with
     // who made them, as they were before the change.
     const logged =
-      general.audit && c.req.method === 'POST' && /^\/api\/auth\/(admin\/|update-user$|change-email$)/.test(c.req.path)
+      general.audit &&
+      c.req.method === 'POST' &&
+      /^\/api\/auth\/(admin\/|update-user$|change-email$|change-password$|set-password$)/.test(c.req.path)
     const input = logged
       ? ((await c.req.raw
           .clone()
@@ -800,9 +802,10 @@ export function createApi(
     return c.json({ error: 'Send MCP messages with POST' }, 405)
   })
   /** Settings › Your account: what Better Auth's session doesn't say. */
-  api.get('/account', async (c) =>
-    c.json({ passwordChangedAt: (await auth.passwordChangedAt(c.get('user').id)) ?? null })
-  )
+  api.get('/account', async (c) => {
+    const password = await auth.password(c.get('user').id)
+    return c.json({ hasPassword: !!password, passwordChangedAt: password?.changedAt ?? null })
+  })
 
   // Alerts: rules per connection, and the destinations every connection's rules send to.
   api.get('/destinations', async (c) => c.json(await alerts.destinations()))

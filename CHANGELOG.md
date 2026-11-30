@@ -9,6 +9,14 @@ Bullship's releases, newest first. Upgrading is described in the docs under
 - Settings › Activity records people joining, connecting or disconnecting Google or GitHub, as
   0.4.0 said it did. In 0.4.0 those entries were never written.
 
+### Passwords
+- Someone who joined with Google or GitHub can set a password, from the menu under their name or
+  in Settings › Your account, to sign in with it too. It needs no current password, so it works only
+  within 10 minutes of signing in. Change password used to fail for them with "Credential account
+  not found".
+- Changing or setting your own password is recorded in Settings › Activity, never with the
+  password itself. Your API tokens keep working after a change, and the dialog says so.
+
 ### Queues
 - The attention bar is now a badge beside the Queues title, and it shows only while a queue needs
   attention: with every queue fine the page no longer says "No queues need attention". Being in

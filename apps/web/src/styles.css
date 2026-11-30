@@ -1479,12 +1479,14 @@ button.dl-icon:hover:not(:disabled) { background: var(--hover); color: var(--fg)
 .dl-check input { margin-top: 2px; }
 .dl-check span { display: grid; gap: 2px; font-size: 13px; }
 .dl-check small { color: var(--muted); font-size: 12px; }
-.dl-strength { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) auto; align-items: center; gap: 4px; }
+.dl-label-row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.dl-strength-label { color: var(--muted); font-size: 12px; }
+.dl-strength-label[data-tone='red'] { color: var(--red); }
+.dl-strength { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); align-items: center; gap: 4px; }
 .dl-strength i { height: 4px; border-radius: 2px; background: var(--hover); }
 .dl-strength[data-tone='red'] i[data-on] { background: var(--red); }
 .dl-strength[data-tone='amber'] i[data-on] { background: var(--amber); }
 .dl-strength[data-tone='green'] i[data-on] { background: var(--green); }
-.dl-strength span { min-width: 44px; margin-left: 8px; color: var(--muted); font-size: 12px; text-align: right; }
 .dl-roles { display: grid; gap: 6px; }
 button.dl-role { display: flex; align-items: flex-start; justify-content: flex-start; gap: 10px; height: auto; padding: 10px 12px; border-radius: 9px; background: var(--panel); box-shadow: inset 0 0 0 1px var(--border); font-weight: 400; text-align: left; white-space: normal; }
 button.dl-role:hover:not(:disabled) { background: var(--panel); box-shadow: inset 0 0 0 1px var(--faint); }

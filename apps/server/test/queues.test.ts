@@ -418,6 +418,47 @@ describe('errors tab', () => {
     await service.setErrorState('t', queue, { fp: te, action: 'unmute' })
     assert.equal((await rows())[te].status, 'open')
   })
+
+  test('a group and its error filter find the same jobs, whether Bullship or Redis works out the fingerprint', async () => {
+    // Bullship groups and filters in this process; the "N new jobs" count fingerprints in Lua.
+    // Both must cut, hide and mask the same bytes, or a group's filter misses its own jobs.
+    const queue = 'errsame'
+    const t = Date.now() - 60_000
+    const reasons = [
+      // Fingerprints keep 160 bytes, not characters: the job's number is past them.
+      (i: number) => `${'é'.repeat(100)} ${i}`,
+      // A no-break space is not whitespace to Lua, so it is part of the hidden value.
+      (i: number) => `Auth failed for ÉVE${i}@example.com, token=\u00a0abc${i}`,
+      (i: number) => `GET https://admin:s3cret${i}@api.example.com failed, Authorization: Bearer x.${i}`,
+      (i: number) => `Rejected {"apiKey": "k-${i}", "user": "Zoë"} after ${1000 + i} ms`,
+      // Not a hidden key, and not a whole hex word: both stay as they are.
+      (i: number) => `Header: Bearer zz${i} from job-ffffffff99z`,
+    ]
+    for (const [k, reason] of reasons.entries())
+      for (const i of [1, 2])
+        await failedJob(
+          queue,
+          `${k}-${i}`,
+          { failedReason: reason(i), finishedOn: String(t + k * 10 + i) },
+          t + k * 10 + i
+        )
+    const groups = (await service.errorTab('t', queue, '24h')).groups
+    assert.deepEqual(
+      groups.map((g) => g.count),
+      [1, 1, 2, 2, 2, 2]
+    )
+    for (const { fp, count } of groups) {
+      const res = await service.jobs('t', queue, {
+        tab: 'failed',
+        dir: 'desc',
+        start: 0,
+        pageSize: 10,
+        filter: { err: fp },
+        since: t - 1,
+      })
+      assert.deepEqual([res.total, res.fresh], [count, count], fp)
+    }
+  })
 })
 
 describe('schedulers tab', () => {

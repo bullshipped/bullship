@@ -516,7 +516,8 @@ return table.concat(lines, '\\n')
  * Lua: an error's fingerprint, its first line with the parts that vary swapped out, so one
  * problem is one group: emails become <email>, UUIDs and hex ids <id>, the property in
  * "reading 'x'" <key>, and numbers of 4+ digits <n>. Short numbers stay, so SMTP 421 and 550
- * (or HTTP 502 and 504) remain different errors.
+ * (or HTTP 502 and 504) remain different errors. fingerprint.ts does the same outside Redis, byte
+ * for byte; change both together.
  */
 const SIGNATURE_LUA = `
 -- Settings › Redaction's key names ({ name = 1 }, normalized), or nil: their values, and passwords
@@ -605,7 +606,14 @@ local function matches(jk, id, spec)
     local p, e = tonumber(f[3] or ''), tonumber(f[4] or '')
     if not p or not e or e - p < spec.dmin then return false end
   end
-  if spec.err and (not f[7] or signature(f[7]) ~= spec.err) then return false end
+  if spec.err then
+    if not f[7] then return false end
+    -- Bullship works out the fingerprints of the jobs a batch reads (spec.eh, id → match) first;
+    -- only a job it didn't read, such as one that arrived since, is fingerprinted here.
+    local hit = spec.eh and spec.eh[id]
+    if hit == nil then hit = signature(f[7]) == spec.err end
+    if not hit then return false end
+  end
   if spec.data then
     -- Payloads are the big reads: stop (spec.out) once spec.left bytes are used up.
     if spec.left then
@@ -848,43 +856,24 @@ return n
 `
 
 /**
- * Groups the newest ARGV[1] failed jobs by error signature inside Redis.
- * KEYS[1] failed zset, KEYS[2] queue key prefix. ARGV[2] since (ms, '' for all), ARGV[3] the
- * redaction key names (JSON, '' for none; see SIG_KEYS).
- * Returns the number read, then per group: signature, count, newest job id, first and last finish time (ms).
+ * Failed jobs' fields for grouping them by error in Bullship (see fingerprint.ts), which keeps
+ * the pattern matching out of Redis. KEYS[1] queue key prefix; ARGV[1] the most name characters,
+ * then job ids. Returns per id: its reason's first line cut to 300 bytes ('' for none),
+ * finishedOn, name, attempts made (atm, or attemptsMade, which BullMQ before 5 wrote) and
+ * opts.attempts ('' when missing).
  */
-export const ERROR_GROUPS = `${SIGNATURE_LUA}
-if ARGV[3] and ARGV[3] ~= '' then SIG_KEYS = cjson.decode(ARGV[3]) end
-local ids
-if ARGV[2] and ARGV[2] ~= '' then
-  -- Only jobs that failed since ARGV[2] (ms); the failed set is scored by finish time.
-  ids = redis.call('ZREVRANGEBYSCORE', KEYS[1], '+inf', ARGV[2], 'LIMIT', 0, tonumber(ARGV[1]))
-else
-  ids = redis.call('ZREVRANGE', KEYS[1], 0, tonumber(ARGV[1]) - 1)
-end
-local counts, latest, first, last, order = {}, {}, {}, {}, {}
-for _, id in ipairs(ids) do
-  local f = redis.call('HMGET', KEYS[2] .. id, 'failedReason', 'finishedOn')
-  local line = signature(f[1])
-  local at = tonumber(f[2] or '') or 0
-  if not counts[line] then
-    counts[line] = 0
-    latest[line] = id
-    first[line] = at
-    last[line] = at
-    order[#order + 1] = line
-  end
-  counts[line] = counts[line] + 1
-  if at > 0 and (first[line] == 0 or at < first[line]) then first[line] = at end
-  if at > last[line] then last[line] = at end
-end
-local out = {#ids}
-for _, line in ipairs(order) do
-  out[#out + 1] = line
-  out[#out + 1] = counts[line]
-  out[#out + 1] = latest[line]
-  out[#out + 1] = first[line]
-  out[#out + 1] = last[line]
+export const FAILED_REASONS = `
+local maxName = tonumber(ARGV[1])
+local out = {}
+for i = 2, #ARGV do
+  local f = redis.call('HMGET', KEYS[1] .. ARGV[i], 'failedReason', 'finishedOn', 'name', 'atm', 'opts', 'attemptsMade')
+  local name = f[3] or ''
+  if #name > maxName then name = string.sub(name, 1, maxName) .. '…' end
+  out[#out + 1] = string.match(string.sub(f[1] or '', 1, 300), '[^\\n]*')
+  out[#out + 1] = f[2] or ''
+  out[#out + 1] = name
+  out[#out + 1] = f[4] or f[6] or ''
+  out[#out + 1] = string.match(f[5] or '', '"attempts"%s*:%s*(%d+)') or ''
 end
 return out
 `
@@ -911,82 +900,6 @@ end
 local out = {}
 for _, name in ipairs(order) do out[#out + 1] = name; out[#out + 1] = counts[name] end
 return out
-`
-
-/**
- * The queue page's Errors tab: groups the newest ARGV[1] failed jobs by fingerprint, in Redis.
- * KEYS[1] failed zset, KEYS[2] queue key prefix. ARGV: sample, window start (ms, 0 = all), slot
- * Window: ARGV[2] count from (ms, 0 = every job), ARGV[3] first slot start, ARGV[4] slot size,
- * ARGV[5] slot count, ARGV[6] now; ARGV[7] resolve times (JSON fingerprint → ms); ARGV[8] the
- * redaction key names (JSON, '' for none; see SIG_KEYS).
- * Each group carries its first and last failure over the whole sample, plus, for the window,
- * its count, per-slot counts, job names, and up to 200 distinct messages. At most 200 groups.
- * Returns {sampled, oldest finish time, JSON array of groups}.
- */
-export const ERROR_TAB = `${SIGNATURE_LUA}
-local sample, from, start, slot, slots, now = tonumber(ARGV[1]), tonumber(ARGV[2]), tonumber(ARGV[3]), tonumber(ARGV[4]), tonumber(ARGV[5]), tonumber(ARGV[6])
-local resolved = cjson.decode(ARGV[7])
-if ARGV[8] and ARGV[8] ~= '' then SIG_KEYS = cjson.decode(ARGV[8]) end
-local ids = redis.call('ZREVRANGE', KEYS[1], 0, sample - 1, 'WITHSCORES')
-local groups, order = {}, {}
-local oldest = 0
-for i = 1, #ids, 2 do
-  local id = ids[i]
-  local f = redis.call('HMGET', KEYS[2] .. id, 'failedReason', 'finishedOn', 'name', 'atm', 'opts', 'attemptsMade')
-  f[4] = f[4] or f[6]
-  local at = tonumber(f[2] or '') or tonumber(ids[i + 1]) or 0
-  oldest = at
-  local fp = signature(f[1])
-  local g = groups[fp]
-  if not g and #order < 200 then
-    local buckets = {}
-    for b = 1, slots do buckets[b] = 0 end
-    g = {fp = fp, count = 0, first = at, last = at, latest = id, latestAt = at, latestName = f[3] or '',
-      latestAtm = tonumber(f[4] or '') or 0, latestMax = tonumber(string.match(f[5] or '', '"attempts"%s*:%s*(%d+)') or '') or 1,
-      buckets = buckets, names = {}, msgs = {}, msgOrder = {}, distinct = 0, hour = 0, day = 0, back = 0}
-    groups[fp] = g
-    order[#order + 1] = fp
-  end
-  if g then
-    if at < g.first then g.first = at end
-    if at > now - 3600000 then g.hour = g.hour + 1 end
-    if at > now - 86400000 then g.day = g.day + 1 end
-    local r = resolved[fp]
-    if r and at > r and (g.back == 0 or at < g.back) then g.back = at end
-    if at >= from then
-      g.count = g.count + 1
-      local b = math.floor((at - start) / slot) + 1
-      if b < 1 then b = 1 elseif b > slots then b = slots end
-      g.buckets[b] = g.buckets[b] + 1
-      local name = f[3] or ''
-      g.names[name] = (g.names[name] or 0) + 1
-      local msg = string.sub(string.match(f[1] or '', '[^\\n]*') or '', 1, 300)
-      if g.msgs[msg] then
-        g.msgs[msg] = g.msgs[msg] + 1
-      elseif g.distinct < 200 then
-        g.distinct = g.distinct + 1
-        g.msgs[msg] = 1
-        g.msgOrder[#g.msgOrder + 1] = msg
-      end
-    end
-  end
-end
-local out = {}
-for _, fp in ipairs(order) do
-  local g = groups[fp]
-  local msgs = {}
-  for _, m in ipairs(g.msgOrder) do msgs[#msgs + 1] = {m, g.msgs[m]} end
-  table.sort(msgs, function(a, b) return a[2] > b[2] end)
-  for k = #msgs, 101, -1 do msgs[k] = nil end
-  local names = {}
-  for n, c in pairs(g.names) do names[#names + 1] = {n, c} end
-  table.sort(names, function(a, b) return a[2] > b[2] end)
-  g.msgs = msgs
-  g.msgOrder = nil
-  g.names = names
-  out[#out + 1] = g
-end
-return {#ids / 2, oldest, cjson.encode(out)}
 `
 
 /**

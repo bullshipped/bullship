@@ -91,6 +91,14 @@ Bullship's releases, newest first. Upgrading is described in the docs under
   starts. The order comes from times Bullship already reads, so a flow costs no extra Redis reads.
 
 ### Queues
+- A queue page no longer blocks Redis for seconds. Its Errors count grouped the newest 10,000
+  failed jobs in one Lua script every 15 s, on every tab, which kept Redis from answering anyone,
+  workers included, for 0.5 to 5 s on a queue with long error messages. Bullship now reads failed
+  jobs' reasons 500 at a time (about 10 ms each) and groups them itself, and keeps what it read,
+  so a poll reads only the jobs that failed since. On 100,000 failed jobs the longest Redis block
+  went from 5.1 s to 11 ms, and a poll with no new failures costs about 2 ms. The home page's
+  Needs attention rows and the error filter (a group's Show jobs) do the same, and the groups and
+  their fingerprints are unchanged.
 - A long queue name fits on one line in the ⌘K search, the sidebar, the queue list, the Needs
   attention list and the breadcrumb. It gives up its middle rather than its end, so queues that
   share a long prefix such as `prod.eu-west-1.billing-service.invoices.` still look different, and

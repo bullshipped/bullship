@@ -140,6 +140,19 @@ Bullship's releases, newest first. Upgrading is described in the docs under
 - Until queues have enough jobs to compare run times, the default order puts the busiest first
   instead of A to Z, so sorting by Queue now changes what you see.
 
+### Alerts
+- When Redis goes down, "Waiting jobs", "Failed jobs", "Oldest waiting job" and scheduler rules
+  show that they can't be read and stay as they were. They used to read 0, so every firing rule
+  sent "resolved" at the start of an outage and fired again once Redis was back.
+- "Redis unreachable" fires within seconds when Redis hangs (a long script, a fork stall, a
+  network that drops packets) instead of refusing connections. It was checked after the
+  connection's other rules, each of which waited 30 seconds for Redis, so it read Redis only once
+  it was back and never fired.
+- A destination that doesn't answer no longer holds up the checks. Notices went out one at a time
+  during the check, each waiting up to 10 seconds, so a hanging webhook with 12 queues firing
+  delayed every rule on the connection, "Redis unreachable" included, by 2 minutes.
+- Versions 0.1.0 to 0.4.1 are affected.
+
 ### MCP
 - `get_job` takes `trace: true` to return the job's trace as well. Agents get the same spans as
   the Trace tab: the request that added the job, each attempt and the calls inside it, one line

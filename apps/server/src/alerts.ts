@@ -83,11 +83,13 @@ interface TargetState {
   owed?: { action: 'fired' | 'resolved'; ids: string[]; tries: number; retryAt: number }
 }
 
-const NOT_SENT = {
-  sent: [] as string[],
-  failed: [] as Array<{ label: string; error: string }>,
-  failedIds: [] as string[],
+/** Who a notice reached and who it didn't. */
+interface Sent {
+  sent: string[]
+  failed: Array<{ label: string; error: string }>
+  failedIds: string[]
 }
+const NOT_SENT: Sent = { sent: [], failed: [], failedIds: [] }
 /** Failed sends are tried again after 30 s, then 1, 2, 4 … minutes, at most every 10 minutes. */
 const RETRY_BASE_MS = 30_000
 const RETRY_MAX_MS = 10 * 60_000
@@ -135,8 +137,10 @@ export class AlertService {
   /** The latest check of each rule; rebuilt within 30 s after a restart. */
   private readonly latest = new Map<string, Reading>()
   private timer?: ReturnType<typeof setInterval>
-  /** Connections whose rules are being checked now. */
+  /** Connections whose rules are being checked now (their "Redis unreachable" rules apart). */
   private readonly busy = new Set<string>()
+  /** Per rule, its notices still being sent, one after another, after the check that decided them. */
+  private readonly sending = new Map<string, Promise<void>>()
   /** Per connection and queue: its newest event when last read, when that was, and whether it had moved since the read before. */
   private readonly seen = new Map<
     string,
@@ -469,6 +473,7 @@ export class AlertService {
 
   /** Forgets a removed connection: its rules, their state and history, and its recorded readings. */
   async removeConnection(conn: string) {
+    for (const r of await this.allRules(conn)) await this.sending.get(r.id)
     await this.db.tx(async (db) => {
       for (const r of await db.all<{ id: string }>('SELECT id FROM rules WHERE conn = ?', conn)) {
         await db.run('DELETE FROM state WHERE rule = ?', r.id)
@@ -567,6 +572,8 @@ export class AlertService {
   async update(conn: string, id: string, input: AlertRuleInput): Promise<AlertRule> {
     const old = await this.rule(conn, id)
     const rule: AlertRule = { ...old, ...(await this.check(input)) }
+    // A notice still going out saves its target's state when it's done; let it, before starting over.
+    await this.sending.get(id)
     // A different condition starts over: it fires again, and notifies, when the new one holds.
     if (seriesKey(old) !== seriesKey(rule) || old.op !== rule.op || old.threshold !== rule.threshold) {
       await this.db.run('DELETE FROM state WHERE rule = ?', id)
@@ -579,6 +586,7 @@ export class AlertService {
 
   async remove(conn: string, id: string) {
     await this.rule(conn, id)
+    await this.sending.get(id)
     await this.db.run('DELETE FROM rules WHERE id = ?', id)
     await this.db.run('DELETE FROM state WHERE rule = ?', id)
     await this.db.run('DELETE FROM events WHERE rule = ?', id)
@@ -778,7 +786,8 @@ export class AlertService {
 
   /**
    * Checks every rule once. Each connection's rules run on their own, so a Redis that hangs delays
-   * only its own rules; a connection still checking from the last tick is skipped this time.
+   * only its own rules; a connection still checking from the last tick is skipped this time. Its
+   * "Redis unreachable" rules run apart from the rest, and notices don't hold up any checks.
    */
   async tick() {
     const now = Date.now()
@@ -798,20 +807,40 @@ export class AlertService {
     await this.db.run('DELETE FROM samples WHERE bucket < ?', now - DAY - ALERT_STEP_MS)
     await this.db.run('DELETE FROM events WHERE at < ?', now - KEEP_EVENTS_MS)
     await Promise.all(
-      [...byConn].map(async ([conn, rules]) => {
-        if (this.busy.has(conn) || !this.pool.connection(conn)) return
-        this.busy.add(conn)
-        try {
-          const quiet = await this.quietQueues(conn, rules, now).catch(() => new Map<string, number>())
-          for (const rule of rules)
-            await this.evaluate(rule, now, quiet).catch((error: Error) => {
-              this.latest.set(rule.id, { at: now, problem: error.message })
-            })
-        } finally {
-          this.busy.delete(conn)
-        }
+      [...byConn].flatMap(([conn, rules]) => {
+        if (!this.pool.connection(conn)) return []
+        // "Redis unreachable" is checked on its own: a Redis that hangs makes every other read
+        // wait for the command timeout, and that must not hold back the rule that reports it.
+        const down = rules.filter((r) => r.metric === 'down')
+        const rest = rules.filter((r) => r.metric !== 'down')
+        return [
+          this.checkRules(`${conn}\u0000down`, down, now),
+          this.checkRules(conn, rest, now, () => this.quietQueues(conn, rest, now)),
+        ]
       })
     )
+    // Notices go out after the checks, which don't wait for them; this tick resolves once they're sent.
+    await Promise.all(this.sending.values())
+  }
+
+  /** Checks rules one after another, unless the same rules are still being checked from the last tick. */
+  private async checkRules(
+    key: string,
+    rules: Array<AlertRule & { conn: string }>,
+    now: number,
+    quietOf?: () => Promise<Map<string, number>>
+  ) {
+    if (!rules.length || this.busy.has(key)) return
+    this.busy.add(key)
+    try {
+      const quiet = quietOf ? await quietOf().catch(() => new Map<string, number>()) : undefined
+      for (const rule of rules)
+        await this.evaluate(rule, now, quiet).catch((error: Error) => {
+          this.latest.set(rule.id, { at: now, problem: error.message })
+        })
+    } finally {
+      this.busy.delete(key)
+    }
   }
 
   /**
@@ -871,6 +900,9 @@ export class AlertService {
     // A metric that can't be read leaves things as they are. No targets at all (a pattern that
     // matches nothing now) is a reading: every queue it fired on went away.
     if (targets.length && r.problem && !r.values.size) return
+    // Notices from the last check are still going out (a destination that hangs): their outcome
+    // isn't known yet, so the rule's state moves on at the next check after they're done.
+    if (this.sending.has(rule.id)) return
 
     const muted = !!rule.mutedUntil && rule.mutedUntil > now
     if (rule.mutedUntil && !muted) {
@@ -900,41 +932,70 @@ export class AlertService {
         s.owed = { action, ids, tries, retryAt: now + Math.min(RETRY_BASE_MS * 2 ** (tries - 1), RETRY_MAX_MS) }
       }
     }
+    /**
+     * Sends a notice after this check, behind the rule's earlier ones, then records the outcome
+     * with `done` and saves the target's state again. The checks of this rule and the others
+     * don't wait for it, so a destination that hangs can't hold up "Redis unreachable".
+     */
+    const later = (target: string, s: TargetState, send: () => Promise<Sent>, done: (res: Sent) => Promise<void>) => {
+      const sends: Promise<void> = (this.sending.get(rule.id) ?? Promise.resolve())
+        .then(async () => {
+          await done(await send())
+          await save(target, s)
+        })
+        .catch((error: Error) => {
+          this.latest.set(rule.id, { ...this.latest.get(rule.id), at: now, problem: error.message })
+        })
+        .finally(() => {
+          if (this.sending.get(rule.id) === sends) this.sending.delete(rule.id)
+        })
+      this.sending.set(rule.id, sends)
+    }
     /** Sends what is owed when it is due; records it once it reaches somebody. */
-    const retry = async (target: string, s: TargetState, value: number | undefined) => {
+    const retry = (target: string, s: TargetState, value: number | undefined) => {
       const o = s.owed
       if (!o || muted || now < o.retryAt) return
       // A destination taken off the rule since is owed nothing.
       const ids = o.ids.filter((id) => rule.destinations.includes(id))
-      const res = ids.length
-        ? await this.send(rule, conn, target, o.action, value ?? s.value ?? 0, s.firedAt, ids)
-        : NOT_SENT
-      if (res.sent.length)
-        await this.event(conn, rule.id, {
-          at: now,
-          kind: 'delivered',
-          target,
-          value,
-          sent: res.sent,
-          failed: res.failed,
-        })
-      owe(s, o.action, res.failedIds)
+      if (!ids.length) return owe(s, o.action, [])
+      const firedAt = s.firedAt
+      later(
+        target,
+        s,
+        () => this.send(rule, conn, target, o.action, value ?? s.value ?? 0, firedAt, ids),
+        async (res) => {
+          if (res.sent.length)
+            await this.event(conn, rule.id, {
+              at: now,
+              kind: 'delivered',
+              target,
+              value,
+              sent: res.sent,
+              failed: res.failed,
+            })
+          owe(s, o.action, res.failedIds)
+        }
+      )
     }
     const resolve = async (target: string, s: TargetState, v: number | undefined) => {
       if (s.firing) {
-        const told = s.notifiedAt !== undefined && !muted
-        const res = told ? await this.send(rule, conn, target, 'resolved', v ?? 0, s.firedAt) : NOT_SENT
-        await this.event(conn, rule.id, {
-          at: now,
-          kind: 'resolved',
-          target,
-          value: v,
-          since: s.firedAt,
-          sent: res.sent,
-          failed: res.failed,
-        })
-        owe(s, 'resolved', res.failedIds)
-      } else if (s.owed?.action === 'resolved') await retry(target, s, v)
+        const firedAt = s.firedAt
+        const resolved = async (res: Sent) => {
+          await this.event(conn, rule.id, {
+            at: now,
+            kind: 'resolved',
+            target,
+            value: v,
+            since: firedAt,
+            sent: res.sent,
+            failed: res.failed,
+          })
+          owe(s, 'resolved', res.failedIds)
+        }
+        if (s.notifiedAt !== undefined && !muted)
+          later(target, s, () => this.send(rule, conn, target, 'resolved', v ?? 0, firedAt), resolved)
+        else await resolved(NOT_SENT)
+      } else if (s.owed?.action === 'resolved') retry(target, s, v)
       else delete s.owed
       s.firing = false
       delete s.since
@@ -953,29 +1014,42 @@ export class AlertService {
           s.firing = true
           s.firedAt = now
           delete s.notifiedAt
-          const res = muted ? NOT_SENT : await this.send(rule, conn, target, 'fired', v)
-          if (!muted) {
+          const fired = (res: Sent) =>
+            this.event(conn, rule.id, {
+              at: now,
+              kind: 'fired',
+              target,
+              value: v,
+              sent: res.sent,
+              failed: res.failed,
+            })
+          if (muted) await fired(NOT_SENT)
+          else {
             s.notifiedAt = now
-            owe(s, 'fired', res.failedIds)
+            later(
+              target,
+              s,
+              () => this.send(rule, conn, target, 'fired', v),
+              async (res) => {
+                owe(s, 'fired', res.failedIds)
+                await fired(res)
+              }
+            )
           }
-          await this.event(conn, rule.id, {
-            at: now,
-            kind: 'fired',
-            target,
-            value: v,
-            sent: res.sent,
-            failed: res.failed,
-          })
         } else if (
           s.firing &&
           !muted &&
           (s.notifiedAt === undefined || (rule.repeatMs && now - s.notifiedAt >= rule.repeatMs))
         ) {
           // A reminder while it keeps firing, or the first notice after a mute ended.
-          const res = await this.send(rule, conn, target, 'fired', v)
           s.notifiedAt = now
-          owe(s, 'fired', res.failedIds)
-        } else if (s.firing) await retry(target, s, v)
+          later(
+            target,
+            s,
+            () => this.send(rule, conn, target, 'fired', v),
+            async (res) => owe(s, 'fired', res.failedIds)
+          )
+        } else if (s.firing) retry(target, s, v)
       } else await resolve(target, s, v)
       await save(target, s)
     }
@@ -1058,10 +1132,7 @@ export class AlertService {
     })
   }
 
-  private async deliver(
-    ids: string[],
-    msg: Message
-  ): Promise<{ sent: string[]; failed: Array<{ label: string; error: string }>; failedIds: string[] }> {
+  private async deliver(ids: string[], msg: Message): Promise<Sent> {
     const rows = (
       await Promise.all(
         ids.map((id) =>

@@ -4,13 +4,13 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { createHmac } from 'node:crypto'
 import { createServer } from 'node:http'
-import { createServer as createNetServer } from 'node:net'
-import type { AddressInfo } from 'node:net'
+import { connect, createServer as createNetServer } from 'node:net'
+import type { AddressInfo, Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
 import { Redis } from 'ioredis'
-import { replay, type AlertSeries, type WebhookBody } from '@bullship/shared'
+import { replay, type AlertScope, type AlertSeries, type WebhookBody } from '@bullship/shared'
 import { AlertService } from '../src/alerts.ts'
 import { createMailer } from '../src/mail.ts'
 import { QueueService } from '../src/queues.ts'
@@ -376,4 +376,226 @@ test('a quiet queue is not read again until it has an event, and its rule fires 
     if (keys.length) await redis.del(...keys)
     await ownPool.close()
   }
+})
+
+/**
+ * A TCP proxy to the test Redis on a fixed port, on its own connection, that can stop (connections
+ * refused, as when Redis is down) and hang (connections accepted and requests never answered, as
+ * when Redis is blocked or packets are dropped).
+ */
+async function flakyRedis(id: string) {
+  const upstream = new URL(url)
+  const socks = new Set<Socket>()
+  let hung = false
+  const server = createNetServer((client) => {
+    const up = connect(Number(upstream.port || 6379), upstream.hostname)
+    for (const s of [client, up]) {
+      socks.add(s)
+      s.on('error', () => {})
+      s.on('close', () => {
+        socks.delete(s)
+        client.destroy()
+        up.destroy()
+      })
+    }
+    client.on('data', (d: Buffer) => !hung && up.write(d))
+    up.on('data', (d: Buffer) => !hung && client.write(d))
+  })
+  const listen = (port = 0) => new Promise<void>((resolve) => server.listen(port, '127.0.0.1', resolve))
+  await listen()
+  const port = (server.address() as AddressInfo).port
+  const to = new URL(url)
+  to.host = `127.0.0.1:${port}`
+  const own = `${prefix}${id}`
+  const ownPool = new RedisPool([{ id, name: id, url: to.toString(), prefix: own }])
+  const cut = () => {
+    for (const s of socks) s.destroy()
+  }
+  return {
+    pool: ownPool,
+    own,
+    hang: () => (hung = true),
+    stop: () => new Promise<void>((resolve) => (server.close(() => resolve()), cut())),
+    start: () => listen(port),
+    async close() {
+      hung = false
+      cut()
+      server.close()
+      const keys = await redis.keys(`${own}:*`)
+      if (keys.length) await redis.del(...keys)
+      await ownPool.close()
+    },
+  }
+}
+
+const until = async (what: () => boolean | Promise<boolean>, ms: number) => {
+  for (const end = Date.now() + ms; !(await what());) {
+    if (Date.now() > end) return false
+    await new Promise((r) => setTimeout(r, 100))
+  }
+  return true
+}
+
+test('a firing rule neither resolves nor fires again while its Redis is down', async (t) => {
+  const r = await flakyRedis('down')
+  t.after(() => r.close())
+  const own2 = await AlertService.open(r.pool, new QueueService(r.pool), { dataDir: join(dataDir, 'down') })
+  await redis.hset(`${r.own}:q:meta`, 'opts.maxLenEvents', '10000')
+  await redis.rpush(`${r.own}:q:wait`, '1', '2', '3')
+  const hook = await own2.addDestination({
+    kind: 'webhook',
+    target: `http://127.0.0.1:${(sink.address() as AddressInfo).port}/`,
+    secret: SECRET,
+  })
+  const rule = await own2.create(
+    'down',
+    {
+      name: 'Backlog while down',
+      metric: 'waiting',
+      scope: { kind: 'queue', queue: 'q' },
+      op: 'above',
+      threshold: 2,
+      windowMs: 0,
+      destinations: [hook.id],
+      repeatMs: 0,
+    },
+    'tester'
+  )
+  const notices = () => received.filter((b) => b.rule === 'Backlog while down').map((b) => [b.event, b.value])
+  const view = async () => (await own2.list('down')).rules.find((x) => x.id === rule.id)!
+  await own2.tick()
+  assert.deepEqual(notices(), [['alert.fired', 3]])
+
+  // Redis goes away: the client reconnects, and every command it is given fails at once.
+  await r.stop()
+  await own2.tick()
+  const during = await view()
+  assert.equal(during.status, 'firing')
+  assert.equal(during.value, undefined)
+  assert.ok(during.problem)
+  assert.deepEqual(notices(), [['alert.fired', 3]])
+
+  // Back: still the same incident, nothing new is sent.
+  await r.start()
+  assert.ok(await until(() => r.pool.get('down').then((c) => c.status === 'ready'), 10_000))
+  await own2.tick()
+  assert.deepEqual([(await view()).status, (await view()).value], ['firing', 3])
+  assert.deepEqual(notices(), [['alert.fired', 3]])
+  assert.deepEqual(
+    (await own2.detail('down', rule.id)).events.map((e) => e.kind),
+    ['fired']
+  )
+})
+
+test('"Redis unreachable" fires within seconds when Redis hangs, though other rules wait on it', async (t) => {
+  const r = await flakyRedis('hang')
+  t.after(() => r.close())
+  const own2 = await AlertService.open(r.pool, new QueueService(r.pool), { dataDir: join(dataDir, 'hang') })
+  await redis.hset(`${r.own}:q:meta`, 'opts.maxLenEvents', '10000')
+  const hook = await own2.addDestination({
+    kind: 'webhook',
+    target: `http://127.0.0.1:${(sink.address() as AddressInfo).port}/`,
+    secret: SECRET,
+  })
+  const input = (name: string, metric: 'waiting' | 'failed' | 'down') => ({
+    name,
+    metric,
+    scope: metric === 'down' ? { kind: 'connection' as const } : { kind: 'queue' as const, queue: 'q' },
+    op: 'above' as const,
+    threshold: 100,
+    windowMs: metric === 'failed' ? 5 * 60_000 : 0,
+    destinations: [hook.id],
+    repeatMs: 0,
+  })
+  // Checked in the order they were made: two rules whose reads hang come before it.
+  await own2.create('hang', input('Hung backlog', 'waiting'), 'tester')
+  await own2.create('hang', input('Hung failures', 'failed'), 'tester')
+  await own2.create('hang', input('Hung Redis', 'down'), 'tester')
+  await own2.tick()
+
+  r.hang()
+  const started = Date.now()
+  const ticking = own2.tick()
+  // The PING gives up after 5 s; the other rules' reads wait for the 30 s command timeout.
+  const fired = await until(() => received.some((b) => b.rule === 'Hung Redis' && b.event === 'alert.fired'), 9_000)
+  const ms = Date.now() - started
+  // Let the hung reads fail now rather than at their timeout.
+  await r.stop()
+  await ticking
+  assert.ok(fired, `"Redis unreachable" did not fire within 9 s of Redis hanging`)
+  assert.ok(ms < 9_000)
+})
+
+test('a destination that hangs holds up neither its own rule nor the others on the connection', async (t) => {
+  const r = await flakyRedis('slow')
+  const hanging: Array<() => void> = []
+  const slow = createServer((req) => {
+    req.resume()
+    hanging.push(() => req.socket.destroy())
+  })
+  await new Promise<void>((resolve) => slow.listen(0, '127.0.0.1', resolve))
+  t.after(async () => {
+    slow.closeAllConnections()
+    slow.close()
+    await r.close()
+  })
+  const own2 = await AlertService.open(r.pool, new QueueService(r.pool), { dataDir: join(dataDir, 'slow') })
+  for (const q of ['m.1', 'm.2', 'm.3', 'other']) {
+    await redis.hset(`${r.own}:${q}:meta`, 'opts.maxLenEvents', '10000')
+    await redis.rpush(`${r.own}:${q}:wait`, '1')
+  }
+  const slowHook = await own2.addDestination({
+    kind: 'webhook',
+    target: `http://127.0.0.1:${(slow.address() as AddressInfo).port}/`,
+  })
+  const hook = await own2.addDestination({
+    kind: 'webhook',
+    target: `http://127.0.0.1:${(sink.address() as AddressInfo).port}/`,
+    secret: SECRET,
+  })
+  const input = (name: string, scope: AlertScope, dest: string) => ({
+    name,
+    metric: 'waiting' as const,
+    scope,
+    op: 'above' as const,
+    threshold: 0,
+    windowMs: 0,
+    destinations: [dest],
+    repeatMs: 0,
+  })
+  const many = await own2.create(
+    'slow',
+    input('Into the void', { kind: 'match', pattern: 'm.*' }, slowHook.id),
+    'tester'
+  )
+  const first = own2.tick()
+  // Its first notice is stuck; the rest of its notices queue behind it, for up to 10 s each.
+  assert.ok(await until(() => hanging.length === 1, 5_000))
+
+  const other = await own2.create('slow', input('Other backlog', { kind: 'queue', queue: 'other' }, hook.id), 'tester')
+  const second = own2.tick()
+  // The next check runs at once: the other rule fires, and the stuck rule's reading is current.
+  assert.ok(await until(() => received.some((b) => b.rule === 'Other backlog'), 3_000))
+  const views = (await own2.list('slow')).rules
+  assert.equal(views.find((v) => v.id === other.id)!.status, 'firing')
+  const stuck = views.find((v) => v.id === many.id)!
+  assert.deepEqual([stuck.status, stuck.value], ['firing', 1])
+  assert.equal(hanging.length, 1)
+
+  // The destination drops the requests: those notices are owed, and recorded with the error.
+  for (let i = 0; i < 3; i++) {
+    assert.ok(await until(() => hanging.length > i, 5_000))
+    hanging[i]()
+  }
+  await Promise.all([first, second])
+  // Newest first: the notices went out one after another.
+  const events = (await own2.detail('slow', many.id)).events
+  assert.deepEqual(
+    events.map((e) => [e.kind, e.target, e.failed.length]),
+    [
+      ['fired', 'm.3', 1],
+      ['fired', 'm.2', 1],
+      ['fired', 'm.1', 1],
+    ]
+  )
 })

@@ -2063,7 +2063,11 @@ export class QueueService {
     const run = async (add: (p: ReturnType<Redis['pipeline']>, q: string, i: number) => void) => {
       const p = redis.pipeline()
       targets.forEach((q, i) => add(p, q, i))
-      return (await p.exec()) ?? []
+      // While ioredis reconnects, each command fails on its own instead of the pipeline: that is
+      // no reading, not a 0 that would resolve every alert at the start of an outage.
+      const res = (await p.exec()) ?? []
+      throwIfLost(res)
+      return res
     }
     switch (metric) {
       case 'memory': {
@@ -2098,6 +2102,7 @@ export class QueueService {
         const p = scripts(redis).pipeline() as ReturnType<Redis['pipeline']> & { bsOldest(prefix: string): void }
         for (const q of targets) p.bsOldest(keyOf(q))
         const res = (await p.exec()) ?? []
+        throwIfLost(res)
         targets.forEach((q, i) => {
           const ready = Number(res[i]?.[1])
           values.set(q, ready ? Math.max(0, Math.round((now - ready) / 1000)) : 0)

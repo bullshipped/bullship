@@ -3,7 +3,7 @@
 Bullship's releases, newest first. Upgrading is described in the docs under
 [Upgrading](https://bullship.app/docs/upgrading/).
 
-## Unreleased
+## 0.4.2 (2026-11-30)
 
 ### Upgrading
 Behavior that scripts, dashboards and alerts may notice:

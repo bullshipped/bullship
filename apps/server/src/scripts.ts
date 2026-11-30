@@ -1204,6 +1204,58 @@ return 0
 `
 
 /**
+ * Alerts: how many of a queue's jobs failed since ARGV[1] (ms), whatever removeOnFail keeps.
+ * KEYS: failed, events, metrics:failed, metrics:failed:data. ARGV[2] now (ms), ARGV[3] the most
+ * event-stream entries to read.
+ *
+ * BullMQ removes the oldest failed jobs first (by count or age), so a failed set that still holds
+ * a job from before the window holds every one inside it: its count is exact, and nothing else is
+ * read. Otherwise removeOnFail may have dropped some, and the count is the largest of the failed
+ * set's, the "failed" events in the stream since then (BullMQ adds one for each job that fails
+ * for good, kept or not), and BullMQ's per-minute failed metrics for the whole minutes since then.
+ * Each is a lower bound: the stream is trimmed too, and metrics are off unless workers turn them on.
+ */
+export const FAILED_COUNT = `
+local since, now, budget = tonumber(ARGV[1]), tonumber(ARGV[2]), tonumber(ARGV[3])
+local n = redis.call('ZCOUNT', KEYS[1], since, '+inf')
+if redis.call('ZCOUNT', KEYS[1], '-inf', '(' .. since) > 0 then return n end
+
+local events, cursor = 0, since .. '-0'
+while budget > 0 do
+  local entries = redis.call('XRANGE', KEYS[2], cursor, '+', 'COUNT', math.min(1000, budget))
+  if #entries == 0 then break end
+  budget = budget - #entries
+  for _, e in ipairs(entries) do
+    local f = e[2]
+    for i = 1, #f, 2 do
+      if f[i] == 'event' then
+        if f[i + 1] == 'failed' then events = events + 1 end
+        break
+      end
+    end
+  end
+  cursor = '(' .. entries[#entries][1]
+end
+
+-- BullMQ's data list starts with the minute before prevTS; prevTS's own minute is count - prevCount.
+local metrics = 0
+local meta = redis.call('HMGET', KEYS[3], 'count', 'prevTS', 'prevCount')
+if meta[2] then
+  local prevMin = math.floor(tonumber(meta[2]) / 60000)
+  local first = math.floor(since / 60000) + 1
+  if prevMin >= first and prevMin <= math.floor(now / 60000) then
+    metrics = tonumber(meta[1] or 0) - tonumber(meta[3] or 0)
+    if prevMin > first then
+      for _, v in ipairs(redis.call('LRANGE', KEYS[4], 0, prevMin - first - 1)) do
+        metrics = metrics + (tonumber(v) or 0)
+      end
+    end
+  end
+end
+return math.max(n, events, metrics)
+`
+
+/**
  * Alerts: the newest entry id of each event stream in KEYS, '' for one with no entries, so the next
  * check can ask Redis which queues changed since (XREAD) instead of reading every queue again.
  */

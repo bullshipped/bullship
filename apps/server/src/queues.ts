@@ -80,6 +80,7 @@ import {
   SCHEDULER_RUNS,
   SORT_JOBS,
   STALLED_EVENTS,
+  FAILED_COUNT,
   WORKER_ACTIVITY,
 } from './scripts.ts'
 import { luaRules, redactField, redactText, redactValue, RedactionStore } from './redaction.ts'
@@ -105,8 +106,13 @@ export const LIMITS = {
   maxSortJobs: 10_000,
   /** Event-stream entries read, newest first, to time a job's earlier attempts (BullMQ trims the stream to about 10,000 unless streams.events.maxLen says otherwise). */
   maxEventScan: 20_000,
-  /** Queues whose event streams one heavy script batch reads for the stalled-jobs alert metric. */
+  /** Queues whose event streams one heavy script batch reads for the stalled-jobs and failed-jobs alert metrics. */
   stalledBatch: 8,
+  /**
+   * Event-stream entries the failed-jobs alert reads per queue, when removeOnFail may have dropped
+   * failed jobs (about 11 ms of Redis time). Failed rules are common and read every 30 s.
+   */
+  failedEventScan: 5_000,
   /** Newest waiting jobs read to estimate how fast a stalled backlog grows, and the window arrivals are counted over. */
   backlogSample: 50,
   backlogWindowMs: 5 * 60_000,
@@ -221,6 +227,15 @@ type ScriptClient = Redis & {
   bsFlowRoots(prefix: string, ...args: Array<string | number>): Promise<string>
   bsFlowTree(rootKey: string, ...args: Array<string | number>): Promise<string>
   bsStalled(eventsKey: string, since: number, budget: number): Promise<number[]>
+  bsFailed(
+    failedKey: string,
+    eventsKey: string,
+    metricsKey: string,
+    metricsDataKey: string,
+    since: number,
+    now: number,
+    budget: number
+  ): Promise<number>
   bsLastEvents(keys: number, ...eventsKeys: string[]): Promise<string[]>
   bsState(prefix: string, id: string, ...where: Array<string | number>): Promise<number>
 }
@@ -250,6 +265,7 @@ function scripts(client: Redis): ScriptClient {
     client.defineCommand('bsOldest', { numberOfKeys: 1, lua: OLDEST_WAITING })
     client.defineCommand('bsList', { numberOfKeys: 1, lua: QUEUE_LIST })
     client.defineCommand('bsStalled', { numberOfKeys: 1, lua: STALLED_EVENTS })
+    client.defineCommand('bsFailed', { numberOfKeys: 4, lua: FAILED_COUNT })
     client.defineCommand('bsHistory', { numberOfKeys: 1, lua: HISTORY_READING })
     client.defineCommand('bsLastEvents', { lua: LAST_EVENTS })
     client.defineCommand('bsState', { numberOfKeys: 1, lua: JOB_STATE })
@@ -2236,7 +2252,11 @@ export class QueueService {
   /** The queues an alert rule's scope covers now; [""] for the connection itself. */
   async alertTargets(connectionId: string, scope: AlertScope): Promise<string[]> {
     if (scope.kind === 'connection') return ['']
-    if (scope.kind === 'queue') return [scope.queue]
+    // A queue without meta is not one (a typo, or obliterated): no target, so the rule says so.
+    if (scope.kind === 'queue')
+      return (await (await this.pool.get(connectionId)).exists(`${this.queueKey(connectionId, scope.queue)}meta`))
+        ? [scope.queue]
+        : []
     const { names } = await this.discover(connectionId, this.backgroundNames)
     return scope.kind === 'all' ? names : names.filter((n) => queueMatches(scope.pattern, n))
   }
@@ -2285,8 +2305,30 @@ export class QueueService {
         return { values }
       }
       case 'failed': {
-        const res = await run((p, q) => p.zcount(`${keyOf(q)}failed`, now - windowMs, '+inf'))
-        targets.forEach((q, i) => values.set(q, Number(res[i]?.[1] ?? 0)))
+        // The failed set alone undercounts once removeOnFail drops jobs (with removeOnFail: true it
+        // is always empty), so FAILED_COUNT also reads the event stream and BullMQ's metrics. It
+        // reads up to failedEventScan entries per queue, so queues go a few at a time, like stalled.
+        const s = scripts(redis)
+        const since = now - windowMs
+        for (let i = 0; i < targets.length; i += LIMITS.stalledBatch) {
+          const batch = targets.slice(i, i + LIMITS.stalledBatch)
+          const res = await this.heavy(connectionId, `failed|${since}|${batch.join('\u0000')}`, () =>
+            Promise.all(
+              batch.map((q) =>
+                s.bsFailed(
+                  `${keyOf(q)}failed`,
+                  `${keyOf(q)}events`,
+                  `${keyOf(q)}metrics:failed`,
+                  `${keyOf(q)}metrics:failed:data`,
+                  since,
+                  now,
+                  LIMITS.failedEventScan
+                )
+              )
+            )
+          )
+          batch.forEach((q, j) => values.set(q, Number(res[j])))
+        }
         return { values }
       }
       case 'waiting': {
@@ -2353,8 +2395,8 @@ export class QueueService {
   /**
    * The last 24 h of a count metric read back from BullMQ, for the rule editor's preview before
    * Bullship has recorded any: failed jobs from the failed set (by finishedOn), stalled jobs from the
-   * event stream. Only what BullMQ still keeps counts, so removeOnFail and stream trimming lower it.
-   * Undefined for other metrics or more than 50 queues.
+   * event stream. Only what BullMQ still keeps counts, so stream trimming lowers it. Undefined for
+   * other metrics, more than 50 queues, or a failed set removeOnFail may have dropped jobs from.
    */
   async alertHistory(
     connectionId: string,
@@ -2379,10 +2421,15 @@ export class QueueService {
     const perTarget: number[][][] = []
     if (metric === 'failed') {
       const p = redis.pipeline()
+      // Only a failed set that still holds a job from before the range holds every failure in it
+      // (removeOnFail drops the oldest first); otherwise the readings Bullship recorded are used.
+      for (const q of targets) p.zcount(`${this.queueKey(connectionId, q)}failed`, '-inf', `(${start - windowMs}`)
       for (const q of targets)
         for (const at of times) for (const t of at) p.zcount(`${this.queueKey(connectionId, q)}failed`, t - windowMs, t)
       const res = (await p.exec()) ?? []
-      let k = 0
+      throwIfLost(res)
+      if (res.slice(0, targets.length).some(([, older]) => !Number(older))) return undefined
+      let k = targets.length
       for (const _ of targets) perTarget.push(times.map((at) => at.map(() => Number(res[k++]?.[1] ?? 0))))
     } else {
       const s = scripts(redis)

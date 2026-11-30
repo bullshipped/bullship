@@ -50,7 +50,8 @@ export const ALERT_METRICS: Record<AlertMetric, AlertMetricDef> = {
     windows: countWindows,
     defaults: { op: 'above', threshold: 50, windowMs: min(5) },
     threshold: true,
-    reads: "Counts the queue's failed set by finishedOn.",
+    reads:
+      "Counts the queue's failed set by finishedOn. When removeOnFail may have dropped some, also counts failed events in the event stream and BullMQ's failed metrics, and takes the highest.",
   },
   waiting: {
     label: 'Waiting jobs',

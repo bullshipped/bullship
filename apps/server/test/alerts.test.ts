@@ -9,6 +9,7 @@ import type { AddressInfo, Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
+import { Queue, Worker } from 'bullmq'
 import { Redis } from 'ioredis'
 import { replay, type AlertScope, type AlertSeries, type WebhookBody } from '@bullship/shared'
 import { AlertService } from '../src/alerts.ts'
@@ -387,6 +388,7 @@ async function flakyRedis(id: string) {
   const upstream = new URL(url)
   const socks = new Set<Socket>()
   let hung = false
+  const held: Array<() => void> = []
   const server = createNetServer((client) => {
     const up = connect(Number(upstream.port || 6379), upstream.hostname)
     for (const s of [client, up]) {
@@ -398,8 +400,10 @@ async function flakyRedis(id: string) {
         up.destroy()
       })
     }
-    client.on('data', (d: Buffer) => !hung && up.write(d))
-    up.on('data', (d: Buffer) => !hung && client.write(d))
+    // While hung, what either side sends is held, as a Redis blocked by a script holds it.
+    const relay = (to: Socket) => (d: Buffer) => (hung ? held.push(() => to.write(d)) : to.write(d))
+    client.on('data', relay(up))
+    up.on('data', relay(client))
   })
   const listen = (port = 0) => new Promise<void>((resolve) => server.listen(port, '127.0.0.1', resolve))
   await listen()
@@ -415,6 +419,10 @@ async function flakyRedis(id: string) {
     pool: ownPool,
     own,
     hang: () => (hung = true),
+    resume() {
+      hung = false
+      for (const write of held.splice(0)) write()
+    },
     stop: () => new Promise<void>((resolve) => (server.close(() => resolve()), cut())),
     start: () => listen(port),
     async close() {
@@ -598,4 +606,120 @@ test('a destination that hangs holds up neither its own rule nor the others on t
       ['fired', 'm.1', 1],
     ]
   )
+})
+
+test('"Failed jobs" counts failures that removeOnFail or a trimmed event stream dropped', async (t) => {
+  const own = `${prefix}rof`
+  const ownPool = new RedisPool([{ id: 'rof', name: 'Rof', url, prefix: own }])
+  const connection = new Redis(url, { maxRetriesPerRequest: null })
+  // BullMQ keeps none of these failed jobs. The second queue's worker records metrics, and its
+  // event stream is trimmed below.
+  const queues = [
+    { name: 'none-kept', worker: {} },
+    { name: 'short-stream', worker: { metrics: { maxDataPoints: 60 } } },
+  ]
+  const workers = queues.map(
+    (q) =>
+      new Worker(
+        q.name,
+        async () => {
+          throw new Error('boom')
+        },
+        { connection, prefix: own, ...q.worker }
+      )
+  )
+  t.after(async () => {
+    for (const w of workers) await w.close()
+    connection.disconnect()
+    const keys = await redis.keys(`${own}:*`)
+    if (keys.length) await redis.del(...keys)
+    await ownPool.close()
+  })
+  for (const q of queues) {
+    const queue = new Queue(q.name, { connection, prefix: own, defaultJobOptions: { removeOnFail: true } })
+    await queue.addBulk(Array.from({ length: 25 }, (_, i) => ({ name: 'job', data: { i } })))
+    await queue.close()
+  }
+  const service = new QueueService(ownPool)
+  const read = async () =>
+    (await service.alertReadings('rof', 'failed', ['none-kept', 'short-stream'], 5 * 60_000)).values
+  assert.ok(
+    await until(async () => [...(await read()).values()].every((v) => v === 25), 10_000),
+    JSON.stringify([...(await read())])
+  )
+  assert.equal(await redis.zcard(`${own}:none-kept:failed`), 0)
+
+  // The stream loses its events (a short streams.events.maxLen on a busy queue): metrics still count.
+  await redis.xtrim(`${own}:short-stream:events`, 'MAXLEN', 0)
+  assert.deepEqual(
+    [...(await read())],
+    [
+      ['none-kept', 25],
+      ['short-stream', 25],
+    ]
+  )
+})
+
+test('a rule on a queue that does not exist says so, and neither reads 0 nor fires', async () => {
+  const before = received.length
+  const hook = await alerts.addDestination({
+    kind: 'webhook',
+    target: `http://127.0.0.1:${(sink.address() as AddressInfo).port}/`,
+    secret: SECRET,
+  })
+  const rule = await alerts.create(
+    't',
+    {
+      name: 'No workers on a typo',
+      metric: 'workers',
+      scope: { kind: 'queue', queue: 'no-such-queue' },
+      op: 'equals',
+      threshold: 0,
+      windowMs: 0,
+      destinations: [hook.id],
+      repeatMs: 0,
+    },
+    'tester'
+  )
+  await alerts.tick()
+  const view = (await alerts.list('t')).rules.find((r) => r.id === rule.id)!
+  assert.deepEqual(
+    [view.status, view.value, view.problem],
+    ['ok', undefined, 'There is no queue named no-such-queue on this connection']
+  )
+  assert.equal(received.slice(before).filter((b) => b.rule === 'No workers on a typo').length, 0)
+  await alerts.remove('t', rule.id)
+})
+
+test('a Redis that hangs is refused at once after 5 s, and used again once it answers', async (t) => {
+  const r = await flakyRedis('pool')
+  t.after(() => r.close())
+  const client = await r.pool.get('pool')
+  await client.ping()
+  r.hang()
+  // A read that hangs, then a request while it waits: that request sends a PING behind it.
+  const stuck = client.get('k').catch((error: Error) => error)
+  await r.pool.get('pool')
+  await new Promise((resolve) => setTimeout(resolve, 5_200))
+  const started = Date.now()
+  await assert.rejects(
+    r.pool.get('pool'),
+    (e: Error) => e.name === 'RedisUnavailableError' && /not answering/.test(e.message)
+  )
+  assert.ok(Date.now() - started < 100)
+
+  // Redis answers again: the waiting PING gets its reply, and the connection is used again.
+  r.resume()
+  assert.ok(
+    await until(
+      () =>
+        r.pool.get('pool').then(
+          () => true,
+          () => false
+        ),
+      3_000
+    )
+  )
+  assert.equal(await (await r.pool.get('pool')).get('k'), null)
+  assert.equal(await stuck, null)
 })

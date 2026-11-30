@@ -120,6 +120,11 @@ export function createApi(
       c.header('Retry-After', '5')
       return c.json({ error: `Redis is reconnecting: ${error.message}` }, 503)
     }
+    // Redis took the command and never answered (it hangs); later requests get RedisUnavailableError.
+    if (error.message === 'Command timed out') {
+      c.header('Retry-After', '5')
+      return c.json({ error: 'Redis is not answering: a command had no reply for 30 s' }, 503)
+    }
     console.error(error)
     return c.json({ error: error.message || 'Internal error' }, 500)
   })

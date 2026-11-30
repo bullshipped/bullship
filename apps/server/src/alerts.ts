@@ -749,7 +749,12 @@ export class AlertService {
         values: new Map<string, number>(),
         hi: undefined,
         lo: undefined,
-        problem: scope.kind === 'match' ? 'No queue matches this pattern yet' : 'No queues yet',
+        problem:
+          scope.kind === 'queue'
+            ? `There is no queue named ${scope.queue} on this connection`
+            : scope.kind === 'match'
+              ? 'No queue matches this pattern yet'
+              : 'No queues yet',
       }
     const keeps = carry && CARRIED[metric]
     const last = (keeps && this.carried.get(carry.rule)) || new Map<string, { value: number; at: number }>()

@@ -188,6 +188,18 @@ Bullship's releases, newest first. Upgrading is described in the docs under
   during the check, each waiting up to 10 seconds, so a hanging webhook with 12 queues firing
   delayed every rule on the connection, "Redis unreachable" included, by 2 minutes.
 - Versions 0.1.0 to 0.4.1 are affected.
+- "Failed jobs" counts the jobs that failed even when `removeOnFail` removed them. It counted only
+  the failed jobs BullMQ kept, so with `removeOnFail: true` it always read 0, and with
+  `removeOnFail: 5` it never read more than 5 and never fired, however many jobs failed. When the
+  failed set may be missing some, it also counts the queue's `failed` events (at most 5,000 stream
+  entries per check) and BullMQ's failed metrics, and takes the highest. The rule editor's preview
+  no longer rebuilds the last 24 hours from such a failed set. Versions 0.1.0 to 0.4.1 are affected.
+- A rule on one queue that doesn't exist, from a typo or because it was obliterated, says "There is
+  no queue named … on this connection" instead of reading 0. A "no workers" rule on such a name
+  fired, and the others never could.
+- While Redis hangs, requests get a quick 503 "Redis is not answering" once it has left a PING
+  unanswered for 5 seconds; they waited 30 seconds and got a 500. Requests already waiting get a
+  503 after 30 seconds instead of a 500.
 
 ### MCP
 - `get_job` takes `trace: true` to return the job's trace as well. Agents get the same spans as

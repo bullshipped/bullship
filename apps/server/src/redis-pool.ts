@@ -17,6 +17,9 @@ export class UnknownConnectionError extends Error {}
 const IDLE_CLOSE_MS = 10 * 60_000
 const FAILURE_BACKOFF_BASE_MS = 2_000
 const FAILURE_BACKOFF_MAX_MS = 60_000
+/** A PING this old with no reply means Redis hangs; at most one goes out per PROBE_MS. */
+const HUNG_MS = 5_000
+const PROBE_MS = 10_000
 
 interface Slot {
   client?: Redis
@@ -25,6 +28,11 @@ interface Slot {
   failures: number
   retryAt: number
   lastError?: string
+  /** When a PING sent while commands were waiting was last answered. */
+  answeredAt?: number
+  probing?: boolean
+  /** When the oldest PING still without a reply went out. */
+  unansweredSince?: number
 }
 
 /**
@@ -84,7 +92,15 @@ export class RedisPool {
       this.slots.set(id, slot)
     }
     slot.lastUsedAt = Date.now()
-    if (slot.client && slot.client.status !== 'end') return Promise.resolve(slot.client)
+    if (slot.client && slot.client.status !== 'end') {
+      if (this.answering(slot, slot.client)) return Promise.resolve(slot.client)
+      return Promise.reject(
+        new RedisUnavailableError(
+          `Redis "${config.name}" is not answering: a PING has had no reply for ${Math.round((Date.now() - slot.unansweredSince!) / 1000)} s`,
+          Date.now() + HUNG_MS
+        )
+      )
+    }
     if (slot.connecting) return slot.connecting
     if (Date.now() < slot.retryAt) {
       return Promise.reject(
@@ -125,6 +141,7 @@ export class RedisPool {
       // Also after a reconnect, so the app stops calling the connection down once Redis is back.
       opened.on('ready', () => {
         slot.lastError = undefined
+        slot.unansweredSince = undefined
       })
       await opened.connect()
       slot.client = opened
@@ -144,6 +161,38 @@ export class RedisPool {
     } finally {
       slot.connecting = undefined
     }
+  }
+
+  /**
+   * Whether Redis answers. One that hangs (blocked by a long script or a fork, or behind a network
+   * that drops packets) takes commands and answers none until the 30 s command timeout. So when a
+   * request comes while earlier commands still wait for replies, a PING goes after them (at most
+   * one per PROBE_MS); once one has waited HUNG_MS, requests fail at once, and PINGs keep going out
+   * until one is answered.
+   * Commands sent one after another, as Bullship's background reads are, never send a PING.
+   */
+  private answering(slot: Slot, client: Redis): boolean {
+    const now = Date.now()
+    if (
+      client.status === 'ready' &&
+      (client.commandQueue.length > 0 || slot.unansweredSince !== undefined) &&
+      !slot.probing &&
+      now - (slot.answeredAt ?? 0) >= PROBE_MS
+    ) {
+      slot.probing = true
+      slot.unansweredSince ??= now
+      client
+        .ping()
+        .then(
+          () => {
+            slot.answeredAt = Date.now()
+            slot.unansweredSince = undefined
+          },
+          () => {}
+        )
+        .finally(() => (slot.probing = false))
+    }
+    return slot.unansweredSince === undefined || now - slot.unansweredSince < HUNG_MS
   }
 
   private closeIdle() {

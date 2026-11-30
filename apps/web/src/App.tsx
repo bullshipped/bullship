@@ -22,7 +22,7 @@ import { CommandPalette } from './CommandPalette.tsx'
 import { AddConnectionForm } from './ConnectionDialogs.tsx'
 import { ConnectionsPage } from './ConnectionsPage.tsx'
 import { sortQueues, verdictOf } from '@bullship/shared'
-import { Dot, openPalette, ServerBanner } from './components.tsx'
+import { Dot, openPalette, QueueName, ServerBanner } from './components.tsx'
 import { fleetSize, HomePage, homePaths, localPath } from './HomePage.tsx'
 import { JobPage } from './JobPage.tsx'
 import { QueuePage } from './QueuePage.tsx'
@@ -255,13 +255,14 @@ function Sidebar({
       key={q.name}
       className="queue"
       href={queueHref(conn!, q.name)}
-      // Collapsed, the rail's tooltip shows the health instead of the browser's title.
-      title={rail ? undefined : q.health.label}
+      // Collapsed, the rail's tooltip shows the name and health instead of the browser's title.
+      title={rail ? undefined : `${q.name}\n${q.health.label}`}
+      data-tip={q.name}
       data-tip-sub={q.health.label}
       aria-current={q.name === openQueue ? 'page' : undefined}
     >
       <Dot tone={verdictOf(q).tone ?? 'idle'} />
-      <span className="truncate">{q.name}</span>
+      <QueueName name={q.name} />
       {q.counts.failed > 0 && <span className="count alert">{formatCount(q.counts.failed)}</span>}
     </a>
   )

@@ -25,6 +25,18 @@ Bullship's releases, newest first. Upgrading is described in the docs under
   then the finished ones in the order they finished. While a flow runs, a job moves only when it
   starts. The order comes from times Bullship already reads, so a flow costs no extra Redis reads.
 
+### Queues
+- A long queue name fits on one line in the ⌘K search, the sidebar, the queue list, the Needs
+  attention list and the breadcrumb. It gives up its middle rather than its end, so queues that
+  share a long prefix such as `prod.eu-west-1.billing-service.invoices.` still look different, and
+  in the search what you typed stays in view, in bold. Hovering shows the whole name, and screen
+  readers read it whole. In the search, a long name no longer pushes the queue's health onto two
+  lines.
+- On a queue's page a long name without a `.` or `-` to break at wraps onto more lines, where on a
+  phone it used to run off the screen; the Pause, Retry and Add job buttons move below it when there
+  isn't room beside it. Dialogs that ask you to type the queue name, such as Obliterate, wrap it
+  inside the dialog instead of past its edge.
+
 ## 0.4.1 (2026-11-30)
 
 ### Sign-in

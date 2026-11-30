@@ -10,6 +10,48 @@ export function Dot({ tone }: { tone?: HealthTone | 'info' | 'idle' }) {
   return <span className="dot" data-tone={tone ?? 'idle'} aria-hidden="true" />
 }
 
+/**
+ * A queue name on one line that, short of room, cuts its middle rather than its end, since queue
+ * names often share a long prefix and differ at the end. The end it keeps starts after a `.`, `-`,
+ * `_` or `/` when one leaves at most 20 characters, else it is the last 12; with `match`, it starts
+ * at the match instead, which is highlighted. Its accessible name is the whole name.
+ */
+export function QueueName({ name, match, title }: { name: string; match?: string; title?: string }) {
+  const at = match ? name.toLowerCase().indexOf(match.toLowerCase()) : -1
+  let cut = at
+  if (cut < 0) {
+    const from = Math.max(0, name.length - 21)
+    const sep = name.slice(from).search(/[.\-_/]/)
+    const keep = sep < 0 ? 0 : name.length - from - sep - 1
+    cut = name.length <= 20 ? name.length : name.length - (keep >= 6 ? keep : 12)
+  }
+  const tail = name.slice(cut)
+  return (
+    <span className="qn" title={title}>
+      {/* Browsers name the two parts with a space between them, so screen readers get the name whole. */}
+      <span className="sr-only">{name}</span>
+      {/* The head keeps a few characters before its ellipsis, so a cut always shows. */}
+      {cut > 0 && (
+        <span className="qn-head" aria-hidden="true" style={{ minWidth: `${Math.min(cut, 3)}ch` }}>
+          {name.slice(0, cut)}
+        </span>
+      )}
+      {tail && (
+        <span className="qn-tail" aria-hidden="true">
+          {at < 0 ? (
+            tail
+          ) : (
+            <>
+              <mark>{tail.slice(0, match!.length)}</mark>
+              {tail.slice(match!.length)}
+            </>
+          )}
+        </span>
+      )}
+    </span>
+  )
+}
+
 /** A stopwatch in whole seconds: 0:07, 4:09, 1:02:09. Tabular digits keep its width between rollovers. */
 export function formatElapsed(ms: number) {
   const s = Math.floor(Math.max(0, ms) / 1000)

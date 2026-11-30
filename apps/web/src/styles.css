@@ -175,7 +175,10 @@ button.more { justify-content: flex-start; height: 24px; padding: 0 8px; backgro
 .layout-main { min-width: 0; }
 .topbar { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: var(--space-3); height: var(--topbar-height); padding: 0 var(--space-5); background: var(--bg); border-bottom: 1px solid var(--border); }
 .crumbs { display: flex; align-items: center; min-width: 0; flex: 1; color: var(--muted); }
-.crumb { display: inline-flex; align-items: center; white-space: nowrap; }
+.crumb { display: inline-flex; flex: none; align-items: center; white-space: nowrap; }
+/* Only a queue name gives way, so the connection, job state and id stay whole. */
+.crumb:has(.qn) { flex: 0 1 auto; min-width: 0; }
+.crumb > :has(> .qn) { display: flex; min-width: 0; }
 .crumb .sep { margin: 0 6px; color: var(--faint); }
 .crumb a { color: var(--muted); }
 .crumb a:hover { color: var(--fg); text-decoration: none; }
@@ -301,6 +304,14 @@ a.qrow { color: var(--fg); text-decoration: none; }
 @media (hover: hover) { a.qrow:hover:not(.sel) { background: var(--hover); } }
 .qname { display: inline-flex; align-items: center; gap: var(--space-2); min-width: 0; font-family: var(--mono); font-size: var(--text-sm); white-space: nowrap; }
 .qname.title { display: block; font-size: var(--text-md); color: var(--fg); }
+/* QueueName (components.tsx): a long name gives up its middle. The end it keeps never shrinks below
+ * the room the head's few characters leave, so the cut shows; with a match the rest is muted. */
+.qn { display: inline-flex; min-width: 0; overflow: hidden; white-space: nowrap; font-family: var(--mono); }
+.qn > span { overflow: hidden; text-overflow: ellipsis; }
+.qn-tail { flex: none; max-width: 100%; }
+.qn-head + .qn-tail { max-width: calc(100% - 3ch); }
+.qn:has(mark) { color: var(--muted); }
+.qn mark { background: none; color: var(--fg); font-weight: 600; }
 
 /* Tables (jobs, schedulers, workers) */
 .table { width: 100%; border: 1px solid var(--border); border-radius: var(--radius-lg); border-collapse: separate; border-spacing: 0; overflow: hidden; }
@@ -354,6 +365,7 @@ button.att-toggle > i { flex: none; width: 7px; height: 7px; border-radius: 50%;
 .att-main { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 16px; align-items: center; flex: 1; min-width: 0; color: var(--fg); }
 .att-main:hover { text-decoration: none; }
 .att-name { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.att-name .qn { font-size: var(--text-sm); }
 .att-text { display: grid; gap: 2px; min-width: 0; }
 .att-why { color: var(--muted); font-size: var(--text-sm); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .att-why .mono { color: var(--fg); font-size: var(--text-xs); }
@@ -363,7 +375,8 @@ a.btn.sm { height: 24px; padding: 0 8px; font-size: var(--text-sm); }
 /* Queue page health overview: verdict, why, stat strip and chart */
 .qh { display: grid; gap: 12px; }
 .qh-head { display: flex; gap: 12px; align-items: flex-start; flex-wrap: wrap; }
-.qh-title { display: grid; gap: 6px; min-width: 0; flex: 1; }
+.qh-title { display: grid; gap: 6px; min-width: min(100%, 120px); flex: 1; }
+.qh-title h1 { overflow-wrap: anywhere; }
 .qh-status { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .qh-headline { font-size: 15px; line-height: 22px; font-weight: 500; }
 .qh-why { margin: 0; color: var(--muted); max-width: 72ch; text-wrap: pretty; }
@@ -410,13 +423,19 @@ a.btn.sm { height: 24px; padding: 0 8px; font-size: var(--text-sm); }
 @keyframes dialog-in { from { opacity: 0; scale: 0.97; } }
 @media (prefers-reduced-motion: reduce) { .overlay > .dialog:not(.palette) { animation-name: fade-in; } }
 .dialog h2 { font-size: var(--text-lg); font-weight: 600; }
+/* A queue name in a dialog's title or "Type … to confirm" wraps anywhere; it must be read whole. */
+.dialog :is(h2, code) { overflow-wrap: anywhere; }
 .dialog-body p { margin: 0; color: var(--muted); }
 .dialog-actions { display: flex; justify-content: flex-end; gap: var(--space-2); }
 .field { display: flex; flex-direction: column; gap: var(--space-1); }
 .palette { padding: var(--space-2); gap: var(--space-1); width: min(560px, 92vw); }
 .palette input { box-shadow: none; height: 36px; font-size: var(--text-md); }
 .palette-item { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: var(--space-2); width: 100%; height: 34px; padding: 0 var(--space-2); border-radius: var(--radius); cursor: pointer; }
-.palette-item .caption { margin-left: auto; }
+.palette-item > * { flex: none; }
+.palette-item > .qname { flex: 0 1 auto; }
+.palette-item .caption { margin-left: auto; padding-left: var(--space-3); white-space: nowrap; }
+/* The job jump's "in <queue>" is the one caption that gives way, to its short label. */
+.palette-item > span:not(.qname) + .caption { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .palette-item[aria-selected='true'] { background: var(--sel); }
 
 /* Job page, "Inspector" layout */

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { QueueListResponse } from '@bullship/shared'
 import { api } from './api.ts'
-import { Dot } from './components.tsx'
+import { Dot, QueueName } from './components.tsx'
 import { go, homeHref, jobHref, queueHref } from './router.ts'
 
 interface Item {
@@ -116,7 +116,13 @@ export function CommandPalette({ conn, currentQueue }: { conn?: string; currentQ
               onClick={() => choose(item)}
             >
               {item.tone && <Dot tone={item.tone} />}
-              <span className={item.tone ? 'qname' : undefined}>{item.label}</span>
+              {item.tone ? (
+                <span className="qname">
+                  <QueueName name={item.label} match={query.trim()} title={item.label} />
+                </span>
+              ) : (
+                <span>{item.label}</span>
+              )}
               <span className="caption">{item.detail}</span>
             </button>
           ))}

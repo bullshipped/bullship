@@ -9,7 +9,7 @@ import type { JobAttempt, JobDetail, JobLogsResponse, TextField } from '@bullshi
 import { JOB_TABS } from '@bullship/shared'
 import { api, formatBytes, formatCount, post, usePolled } from './api.ts'
 import { useDenied } from './auth.tsx'
-import { Elapsed, Frame, KV, NotFound, Pager, RowMenu, Skeleton, useConfirm } from './components.tsx'
+import { Elapsed, Frame, KV, NotFound, Pager, QueueName, RowMenu, Skeleton, useConfirm } from './components.tsx'
 import { ChangeJobDialog, UNSTARTED } from './JobDialogs.tsx'
 import { spanDur, TraceTab } from './TraceTab.tsx'
 import { go, homeHref, isTyping, jobHref, queueHref, settingsHref, withParams } from './router.ts'
@@ -809,7 +809,7 @@ export function JobPage({
             {connName}
           </a>,
           <a key="q" className="mono" href={queueHref(conn, queue)}>
-            {queue}
+            <QueueName name={queue} title={queue} />
           </a>,
           <span key="id" className="mono here">
             #{id}
@@ -840,7 +840,7 @@ export function JobPage({
           {connName}
         </a>,
         <a key="q" className="mono" href={queueHref(conn, queue)}>
-          {queue}
+          <QueueName name={queue} title={queue} />
         </a>,
         ...(job && job.state !== 'unknown'
           ? [

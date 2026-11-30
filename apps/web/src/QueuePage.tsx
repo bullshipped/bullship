@@ -4,7 +4,7 @@ import { useState } from 'react'
 import type { ErrorTabResponse, QueueDetail, QueueErrorsResponse } from '@bullship/shared'
 import { verdictOf } from '@bullship/shared'
 import { bulkOf, formatCount, post, usePolled } from './api.ts'
-import { Action, Frame, LoadError, NotFound, useConfirm, useHold } from './components.tsx'
+import { Action, Frame, LoadError, NotFound, QueueName, useConfirm, useHold } from './components.tsx'
 import { ErrorsTab } from './ErrorsTab.tsx'
 import { HistoryTab } from './HistoryTab.tsx'
 import { AddJobDialog } from './JobDialogs.tsx'
@@ -137,7 +137,7 @@ export function QueuePage({
             {connName}
           </a>,
           <code key="q" className="here">
-            {queue}
+            <QueueName name={queue} title={queue} />
           </code>,
         ]}
       >
@@ -166,7 +166,7 @@ export function QueuePage({
           {connName}
         </a>,
         <code key="q" className="here">
-          {queue}
+          <QueueName name={queue} title={queue} />
         </code>,
       ]}
     >

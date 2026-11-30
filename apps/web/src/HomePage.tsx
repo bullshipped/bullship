@@ -18,6 +18,7 @@ import {
   LiveDot,
   LoadError,
   Pager,
+  QueueName,
   Skeleton,
   SortHeader,
   Sparkline,
@@ -358,7 +359,7 @@ function QueueRow({
     >
       <span className="qname">
         <Dot tone={v.tone === 'paused' || !v.tone ? 'idle' : v.tone} />
-        <span className="truncate">{q.name}</span>
+        <QueueName name={q.name} title={q.name} />
       </span>
       <span>
         <span className="pill" data-tone={v.tone} title={q.health.label}>
@@ -571,7 +572,7 @@ function AttentionRow({ conn, summary }: { conn: string; summary: QueueSummary }
       <a className="att-main" href={queueHref(conn, summary.name)}>
         <span className="att-name">
           <Dot tone={verdictOf(summary).tone === 'danger' ? 'danger' : 'warning'} />
-          <span className="mono truncate">{summary.name}</span>
+          <QueueName name={summary.name} title={summary.name} />
         </span>
         <span className="att-text">
           <span>{v?.headline ?? <Skeleton width={180} />}</span>

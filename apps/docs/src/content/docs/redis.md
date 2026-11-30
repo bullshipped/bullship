@@ -35,10 +35,30 @@ Everything else it keeps, including metrics history, is in its own [data directo
 
 ## Commands per minute
 
-Some Redis services bill every command. Bullship asks Redis which queues have new BullMQ events
-with one `XREAD` per 100 queues and reads only those, plus each queue in full every 5 minutes. In the
-benchmark, 300 queues with no new jobs and nobody looking cost about 620 commands a minute, most
-of them those full rereads, and 4 queues about 30.
+Bullship sends Redis a steady trickle of commands even when nobody has it open. They feed
+[metrics history](/docs/metrics-history/), the History tab and the Metrics page. Every 15 seconds
+Bullship asks which queues have new BullMQ events, with one `XREAD` per 100 queues, and reads only
+those. It also reads each queue in full every 5 minutes, to catch changes that add no event, such
+as a drain by another tool. It finds new queues with `SCAN` once a minute.
+
+Alerts send nothing while no rule exists, and neither does `/api/metrics` until something scrapes
+it. In the benchmark, 300 queues with no new jobs and nobody looking cost about 620 commands a
+minute, and 4 queues about 30:
+
+| What, nobody looking | 301 queues | 4 queues |
+| --- | ---: | ---: |
+| History: each queue read in full every 5 minutes | 583 | 8 |
+| Finding queues (`SCAN`, once a minute) | 24 | 17 |
+| History: which queues have new events (`XREAD`, every 15 s) | 12 | 4 |
+| Alerts with no rules, `/api/metrics` with no scraper | 0 | 0 |
+
+That is about 10 commands a second at 300 queues, a tiny load for Redis. They are all reads: they
+add nothing to Redis's memory, its AOF or its replicas. On Redis billed by memory or by the hour,
+which covers self-hosted Redis, Redis Cloud and ElastiCache nodes, they cost nothing extra.
+
+They only add to the bill on a Redis that charges per command, such as Upstash pay-as-you-go.
+There, 620 commands a minute comes to about 27 million a month. To send none, turn history off
+with `BULLSHIP_HISTORY_DAYS=0`; the History tab and the Metrics page go with it.
 
 ## Redis Cluster
 

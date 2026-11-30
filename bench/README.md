@@ -71,6 +71,19 @@ minute, because each queue is reread in full once every 5 minutes, at a turn of 
 over the cycle: a shorter window catches some queues' turns and misses others'. An earlier 60 s
 window gave 46, far too low.
 
+Those commands are almost all metrics history; a dashboard that keeps no history or alerts can send
+none. Counted with `MONITOR` over the same 5 minutes on 301 queues (30 Nov 2026, Redis 8.0):
+
+- 583 a minute come from history reading each queue in full every 5 minutes, for writes that add
+  no BullMQ event.
+- 24 come from finding queues with `SCAN` once a minute.
+- 12 come from history asking which queues have new events, one `XREAD` per 100 queues every 15 s.
+- Alerts with no rules and `/api/metrics` with no scraper send none.
+
+With 4 queues the figures are 8, 17 and 4. All of them are reads: about 10 a second, which matters
+only on a Redis that bills per command, such as Upstash pay-as-you-go. `BULLSHIP_HISTORY_DAYS=0`
+turns history off and brings the row to 0.
+
 Measured on 0.4.0 (80183c7) on 30 Nov 2026 on Linux x64, 4 vCPU, Node 26.13, Valkey 8.1, once with
 sign-in off and once signed in as an admin. Start time runs from launching the process until the queue list
 shows every queue; with sign-in on, creating the admin account is left out.

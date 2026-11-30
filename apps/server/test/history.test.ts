@@ -261,6 +261,51 @@ test('a restart a few seconds after a reading counts no job twice', async () => 
   )
 })
 
+test("BullMQ's counter left behind by workers that stopped recording metrics doesn't hide the jobs", async () => {
+  const minute = 60_000
+  const m0 = Math.floor(Date.now() / minute) * minute - 25 * minute
+  // The counter workers with metrics wrote, and stopped: it stays at 89 while a job finishes every second.
+  await redis.hset(
+    `${prefix}:frozen:metrics:completed`,
+    'count',
+    '89',
+    'prevTS',
+    String(m0 - minute),
+    'prevCount',
+    '80'
+  )
+  for (let i = 0; i < 120; i++) await done('frozen', m0 + i * 1_000 + 500, 100, 10)
+  const sampler = await HistoryService.open(new QueueService(pool), { dataDir: join(dataDir, 'frozen') })
+  for (let t = m0 + 15_000; t <= m0 + 2 * minute + 15_000; t += 15_000) await sampler.tick(t, ['t'])
+  const h = await sampler.queue('t', 'frozen', '1h', m0 + 3 * minute)
+  const at = (t: number) => Math.floor((t - h.start) / h.stepMs)
+  assert.deepEqual(
+    [0, 1].map((m) => h.completedPerMin[at(m0 + m * minute)]),
+    [60, 60]
+  )
+})
+
+test("a worker whose clock is 5 s behind Bullship's loses no jobs", async () => {
+  const minute = 60_000
+  const m0 = Math.floor(Date.now() / minute) * minute - 30 * minute
+  const sampler = await HistoryService.open(new QueueService(pool), { dataDir: join(dataDir, 'skew') })
+  // A job reaches Redis every second, stamped finishedOn 5 s earlier; each reading sees only those
+  // that arrived before it.
+  let arrived = 0
+  for (let t = m0 + 15_000; t <= m0 + 3 * minute + 15_000; t += 15_000) {
+    for (; m0 + arrived * 1_000 + 500 <= t && arrived < 180; arrived++)
+      await done('skew', m0 + arrived * 1_000 + 500 - 5_000, 100, 10)
+    await sampler.tick(t, ['t'])
+  }
+  const h = await sampler.queue('t', 'skew', '1h', m0 + 4 * minute)
+  const at = (t: number) => Math.floor((t - h.start) / h.stepMs)
+  // The 180 jobs are stamped from 4.5 s before m0 to 5.5 s before m0 + 3 min, so the last minute has 55.
+  assert.deepEqual(
+    [0, 1, 2].map((m) => h.completedPerMin[at(m0 + m * minute)]),
+    [60, 60, 55]
+  )
+})
+
 test('with readings 60 s apart every minute still counts all its jobs and has no gap', async () => {
   const minute = 60_000
   const sampler = await HistoryService.open(new QueueService(pool), {

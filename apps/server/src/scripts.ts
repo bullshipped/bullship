@@ -380,17 +380,35 @@ end
 `
 
 /**
+ * Lua: whether BullMQ's metrics were left behind by workers that no longer record them. A worker
+ * with metrics moves prevTS (lastTS, the newer of completed's and failed's) whenever a job finishes in
+ * a new minute, so a job in the completed or failed set that finished more than two minutes after it
+ * was finished by a worker without them, and the counters stopped.
+ */
+const METRICS_STALE = `
+local function stale(lastTS, completedKey, failedKey)
+  local newest = 0
+  for _, key in ipairs({completedKey, failedKey}) do
+    newest = math.max(newest, tonumber(redis.call('ZRANGE', key, -1, -1, 'WITHSCORES')[2]) or 0)
+  end
+  return newest > lastTS + 120000
+end
+`
+
+/**
  * Completed and failed counts from BullMQ's per-minute metrics, ending at ARGV[1] (ms).
- * KEYS: metrics:completed, metrics:completed:data, metrics:failed, metrics:failed:data.
+ * KEYS: metrics:completed, metrics:completed:data, metrics:failed, metrics:failed:data, completed, failed.
  * ARGV[2] '1' also returns 30 per-minute values, oldest first, ending at the last full minute
  * (the current one has only begun, so drawing it would read as a drop); ARGV[3] '1' also
  * returns 24-hour totals.
  *
  * BullMQ only appends to the data list when a job finishes, so the head of the list is the
  * minute before prevTS, not the current minute; the current minute is count - prevCount.
+ * Metrics left behind by workers that no longer record them read as off (see METRICS_STALE).
  * Returns {enabled, completed30, failed30, completedSeries, failedSeries, completed24h, failed24h}.
  */
 export const QUEUE_METRICS = `
+${METRICS_STALE}
 local nowMin = math.floor(tonumber(ARGV[1]) / 60000)
 local withSeries = ARGV[2] == '1'
 local withDay = ARGV[3] == '1'
@@ -422,9 +440,10 @@ local function window(meta, dataKey, minutes, series)
 end
 
 local out = {}
+local lastTS = 0
 for k = 1, 3, 2 do
   local meta = redis.call('HMGET', KEYS[k], 'count', 'prevTS', 'prevCount')
-  if meta[2] then enabled = 1 end
+  if meta[2] then enabled = 1; lastTS = math.max(lastTS, tonumber(meta[2]) or 0) end
   local series = {}
   local sum = window(meta, KEYS[k + 1], 30, withSeries and series or nil)
   local day, hourAgo = 0, 0
@@ -437,6 +456,7 @@ for k = 1, 3, 2 do
   end
   out[#out + 1] = {sum, series, day, hourAgo}
 end
+if enabled == 1 and stale(lastTS, KEYS[5], KEYS[6]) then enabled = 0 end
 return {enabled, out[1][1], out[2][1], out[1][2], out[2][2], out[1][3], out[2][3], out[1][4], out[2][4]}
 `
 
@@ -454,6 +474,7 @@ return {enabled, out[1][1], out[2][1], out[1][2], out[2][2], out[1][3], out[2][3
  * A key of the wrong type counts 0, as a failed command did in the pipeline this replaces.
  */
 export const QUEUE_LIST = `
+${METRICS_STALE}
 local nowMin = math.floor(tonumber(ARGV[1]) / 60000)
 local n = tonumber(ARGV[2])
 local function count(command, key)
@@ -461,9 +482,11 @@ local function count(command, key)
   if type(v) == 'number' then return v end
   return 0
 end
+local lastTS = 0
 local function minutes(key)
   local meta = redis.call('HMGET', key, 'count', 'prevTS', 'prevCount')
   if not meta[2] then return '' end
+  lastTS = math.max(lastTS, tonumber(meta[2]) or 0)
   local need = math.min(math.floor(tonumber(meta[2]) / 60000) - 1 - (nowMin - 30), 31)
   local head = (meta[1] or '0') .. ',' .. meta[2] .. ',' .. (meta[3] or '0')
   if need < 0 then return head end
@@ -475,10 +498,15 @@ for i = 3 + 2 * n, #ARGV do
   local row = {}
   for s = 1, n do row[s] = count(ARGV[2 + 2 * s] == 'l' and 'LLEN' or 'ZCARD', base .. ARGV[1 + 2 * s]) end
   row[n + 1] = redis.pcall('HEXISTS', base .. 'meta', 'paused') == 1 and 1 or 0
+  lastTS = 0
   local ok, completed = pcall(minutes, base .. 'metrics:completed')
   local ok2, failed = pcall(minutes, base .. 'metrics:failed')
   -- A key of the wrong type reads as metrics off, as QUEUE_METRICS failing did.
   if not (ok and ok2) then completed, failed = '', '' end
+  if lastTS > 0 then
+    local ok3, old = pcall(stale, lastTS, base .. 'completed', base .. 'failed')
+    if ok3 and old then completed, failed = '', '' end
+  end
   lines[#lines + 1] = table.concat(row, ',') .. ';' .. completed .. ';' .. failed
 end
 return table.concat(lines, '\\n')
@@ -1278,14 +1306,15 @@ return out
 /**
  * History: one 15-second reading of a queue. KEYS[1] queue key prefix ("bull:<queue>:"),
  * ARGV[1] the previous reading's end (exclusive), ARGV[2] this one's end (ms), ARGV[3] the most
- * jobs to sample per state, ARGV[4] a minute boundary inside the window (or 0).
+ * jobs to sample per state, ARGV[4] a minute boundary inside the window (or 0), ARGV[5] where the
+ * late jobs to count start (exclusive, or 0 for none), ARGV[6] where the window's last stretch starts.
  *
  * For completed and failed: how many jobs finished in the window and before the boundary, BullMQ's
- * metrics counter (-1 when metrics are off), then, only without the counter, the finish time of the
- * oldest job Redis still keeps and how many it keeps (-1 with it), then up to ARGV[3] jobs evenly
- * spaced through the window by rank (ZRANGE by index is O(log N), so a busy minute costs the same as
- * a quiet one).
- * Returns {completed n, n before, counter, oldest kept, kept, k, the same six for failed, waiting, oldest
+ * metrics counter (-1 when metrics are off), the finish time of the oldest job Redis still keeps and
+ * how many it keeps, how many of up to ARGV[3] jobs evenly spaced through the window by rank are
+ * sampled (ZRANGE by index is O(log N), so a busy minute costs the same as a quiet one), the jobs
+ * kept from ARGV[5] to the window's start, and those from ARGV[6] to its end.
+ * Returns {completed n, n before, counter, oldest kept, kept, k, late, tail, the same eight for failed, waiting, oldest
  * ready time, the newest event's id ('' without an event stream), then k × (timestamp, processedOn,
  * finishedOn, delay, atm) for completed, then failed}.
  *
@@ -1294,6 +1323,7 @@ return out
  */
 export const HISTORY_READING = `
 local base, from, to, cap, edge = KEYS[1], ARGV[1], ARGV[2], tonumber(ARGV[3]), tonumber(ARGV[4])
+local lateFrom, tailFrom = tonumber(ARGV[5]), ARGV[6]
 ${OLDEST_LUA}
 local head, rows = {}, {}
 -- The newest event this reading covers: anything written after it is a change next time.
@@ -1308,15 +1338,14 @@ for _, state in ipairs({'completed', 'failed'}) do
   head[#head + 1] = n
   head[#head + 1] = before
   head[#head + 1] = counter and tonumber(counter) or -1
-  -- Only the count without BullMQ's counter needs to know what Redis still keeps.
-  if counter then
-    head[#head + 1] = -1
-    head[#head + 1] = -1
-  else
-    head[#head + 1] = tonumber(redis.call('ZRANGE', key, 0, 0, 'WITHSCORES')[2]) or 0
-    head[#head + 1] = redis.call('ZCARD', key)
-  end
+  head[#head + 1] = tonumber(redis.call('ZRANGE', key, 0, 0, 'WITHSCORES')[2]) or 0
+  head[#head + 1] = redis.call('ZCARD', key)
   head[#head + 1] = k
+  -- Jobs stamped by a worker whose clock is behind arrive after the window their finishedOn is in:
+  -- the jobs now kept from lateFrom to the window's start, and those in the window's last stretch,
+  -- which the next reading compares with.
+  head[#head + 1] = lateFrom > 0 and redis.call('ZCOUNT', key, '(' .. lateFrom, from) or 0
+  head[#head + 1] = redis.call('ZCOUNT', key, '(' .. tailFrom, to)
   if k > 0 then
     local first = redis.call('ZCOUNT', key, '-inf', from)
     local ids = n <= 4 * cap and redis.call('ZRANGE', key, first, first + n - 1) or nil

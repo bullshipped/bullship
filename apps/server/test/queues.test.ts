@@ -72,6 +72,39 @@ describe('30-minute metrics window', () => {
     // No failed metrics key: zeros, not an empty series.
     assert.deepEqual(q.spark!.failed, Array(30).fill(0))
   })
+
+  test('metrics left behind by workers that stopped recording them read as off, not as no jobs', async () => {
+    const minute = 60_000
+    const now = Date.now()
+    // The last write was 10 minutes ago: 9 jobs in its minute, 30 in each of the two before.
+    const write = async (queue: string, newestJob: number) => {
+      const base = `${prefix}:${queue}:`
+      await redis.hset(`${base}meta`, 'opts.maxLenEvents', '10000')
+      await redis.hset(
+        `${base}metrics:completed`,
+        'count',
+        '89',
+        'prevTS',
+        String(now - 10 * minute),
+        'prevCount',
+        '80'
+      )
+      await redis.rpush(`${base}metrics:completed:data`, '30', '30')
+      await redis.zadd(`${base}completed`, newestJob, 'c')
+    }
+    // Jobs kept finishing up to a few seconds ago, so the workers no longer record metrics.
+    await write('metrics-stopped', now - 5_000)
+    // The newest job finished within two minutes of the last write: the queue is just idle.
+    await write('metrics-idle', now - 9 * minute)
+
+    // A service of its own: the shared one has the queue names from the test above.
+    const own = new QueueService(pool)
+    const list = (await own.listQueues('t', { page: 1, pageSize: 100, search: 'metrics-' })).queues
+    assert.equal(list.find((x) => x.name === 'metrics-stopped')!.recent, null)
+    assert.equal(list.find((x) => x.name === 'metrics-idle')!.recent?.completed, 69)
+    assert.equal((await own.queueDetail('t', 'metrics-stopped')).recent, null)
+    assert.equal((await own.queueDetail('t', 'metrics-idle')).recent?.completed, 69)
+  })
 })
 
 describe('job search', () => {

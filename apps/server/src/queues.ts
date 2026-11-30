@@ -231,7 +231,7 @@ function scripts(client: Redis): ScriptClient {
     client.defineCommand('bsNow', { numberOfKeys: 1, lua: JOBS_NOW })
     client.defineCommand('bsDetail', { numberOfKeys: 2, lua: JOB_DETAIL })
     client.defineCommand('bsLogs', { numberOfKeys: 1, lua: JOB_LOGS })
-    client.defineCommand('bsMetrics', { numberOfKeys: 4, lua: QUEUE_METRICS })
+    client.defineCommand('bsMetrics', { numberOfKeys: 6, lua: QUEUE_METRICS })
     client.defineCommand('bsErrors', { numberOfKeys: 2, lua: ERROR_GROUPS })
     client.defineCommand('bsSort', { numberOfKeys: 1, lua: SORT_JOBS })
     client.defineCommand('bsFresh', { numberOfKeys: 1, lua: FRESH_JOBS })
@@ -531,12 +531,14 @@ export class QueueService {
       exec(): Promise<Array<[Error | null, unknown]> | null>
     }
     for (const name of names) {
-      const base = `${prefix}:${name}:metrics:`
+      const base = `${prefix}:${name}:`
       pipeline.bsMetrics(
+        `${base}metrics:completed`,
+        `${base}metrics:completed:data`,
+        `${base}metrics:failed`,
+        `${base}metrics:failed:data`,
         `${base}completed`,
-        `${base}completed:data`,
         `${base}failed`,
-        `${base}failed:data`,
         now,
         series ? '1' : '0',
         day ? '1' : '0'
@@ -2434,23 +2436,25 @@ export class QueueService {
    */
   async historyReadings(
     connectionId: string,
-    queues: Array<{ name: string; from: number; edge: number }>,
+    queues: Array<{ name: string; from: number; edge: number; lateFrom: number }>,
     to: number,
-    sample: number
+    sample: number,
+    tailFrom: number
   ): Promise<HistoryRow[]> {
     const redis = scripts(await this.pool.get(connectionId))
     const pipeline = redis.pipeline() as unknown as {
       bsHistory(...args: Array<string | number>): void
       exec(): Promise<Array<[Error | null, unknown]> | null>
     }
-    for (const q of queues) pipeline.bsHistory(this.queueKey(connectionId, q.name), q.from, to, sample, q.edge)
+    for (const q of queues)
+      pipeline.bsHistory(this.queueKey(connectionId, q.name), q.from, to, sample, q.edge, q.lateFrom, tailFrom)
     const results = (await pipeline.exec()) ?? []
     throwIfLost(results)
     return results.map(([error, value]) => {
       if (error) return null
-      // Numbers, except the newest event's id after the first 14.
+      // Numbers, except the newest event's id after the first 18.
       const raw = value as Array<number | string>
-      return { values: [...raw.slice(0, 14), ...raw.slice(15)].map(Number), eventId: String(raw[14]) }
+      return { values: [...raw.slice(0, 18), ...raw.slice(19)].map(Number), eventId: String(raw[18]) }
     })
   }
 

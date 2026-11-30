@@ -30,6 +30,13 @@ import { refreshDue, type HistoryRow, type QueueService } from './queues.ts'
 export const READ_INTERVAL_MS = 15_000
 /** Finished jobs sampled per state and reading: up to 32 a minute each for wait and run times. */
 const SAMPLE = 8
+/**
+ * How far behind Bullship's clock a worker's may be without losing jobs: a job it finishes carries
+ * its own clock's finishedOn, so it can reach Redis after the reading whose window holds that time.
+ * Each reading counts again the jobs kept from the last full reading's final stretch this long, and
+ * adds the ones that weren't there then.
+ */
+const LATE_MS = 60_000
 /** Queues per pipeline; each pipeline holds Redis for well under a millisecond per queue. */
 const BATCH = 25
 const MINUTE = 60_000
@@ -130,6 +137,9 @@ interface QueueState {
   counters: [number, number]
   /** How many completed and failed jobs Redis kept at the last reading. */
   kept: [number, number]
+  /** Completed and failed jobs kept after tailFrom at the last full reading (-1 when unknown). */
+  tail: [number, number]
+  tailFrom: number
   /** The minutes not yet written: at most the previous and the current one. */
   points: Map<number, Point>
   /** The newest event at the last full reading ('' with no event stream), and when that was. */
@@ -137,7 +147,7 @@ interface QueueState {
   fullAt: number
   /** No events between the last two full readings, so the next tick only asks whether it changed. */
   quiet: boolean
-  /** The last full reading's figures (the 14 before the sampled jobs), carried forward while quiet. */
+  /** The last full reading's figures (the 18 before the sampled jobs), carried forward while quiet. */
   head: number[]
 }
 
@@ -273,7 +283,7 @@ export class HistoryService {
           const s = states.get(name)!
           // What a full reading would find: nothing finished, the same counters, backlog and oldest job.
           const values = s.head.slice()
-          for (const st of [0, 6]) values[st] = values[st + 1] = values[st + 5] = 0
+          for (const st of [0, 8]) values[st] = values[st + 1] = values[st + 5] = values[st + 6] = 0
           await this.apply(
             db,
             conn,
@@ -292,9 +302,10 @@ export class HistoryService {
         const prev = states.get(name)
         // After a gap (Redis down, Bullship paused) start over instead of smearing it into one minute.
         const from = prev && contiguous(prev) ? prev.to : resume
-        return { name, from, edge: edge > from ? edge : 0 }
+        const lateFrom = prev && contiguous(prev) ? prev.tailFrom : 0
+        return { name, from, edge: edge > from ? edge : 0, lateFrom }
       })
-      const rows = await this.service.historyReadings(conn, batch, to, SAMPLE)
+      const rows = await this.service.historyReadings(conn, batch, to, SAMPLE, to - LATE_MS)
       await this.db.tx(async (db) => {
         for (const [j, q] of batch.entries()) {
           const row = rows[j]
@@ -339,6 +350,8 @@ export class HistoryService {
             to: from,
             counters: [-1, -1],
             kept: [-1, -1],
+            tail: [-1, -1],
+            tailFrom: 0,
             points: prev?.points ?? new Map(),
             eventId: '',
             fullAt: 0,
@@ -354,12 +367,20 @@ export class HistoryService {
     }
     const current = point(to - 1)
     let k = 0
-    const heads: Array<{ n: number; before: number; counter: number; oldestKept: number; kept: number; take: number }> =
-      []
+    const heads: Array<{
+      n: number
+      before: number
+      counter: number
+      oldestKept: number
+      kept: number
+      take: number
+      late: number
+      tail: number
+    }> = []
     for (let st = 0; st < 2; st++) {
-      const [n, before, counter, oldestKept, kept, take] = row.slice(k, k + 6)
-      heads.push({ n, before, counter, oldestKept, kept, take })
-      k += 6
+      const [n, before, counter, oldestKept, kept, take, late, tail] = row.slice(k, k + 8)
+      heads.push({ n, before, counter, oldestKept, kept, take, late, tail })
+      k += 8
     }
     const waiting = row[k]
     const oldestReady = row[k + 1]
@@ -368,19 +389,25 @@ export class HistoryService {
       const fresh = !!prev && prev.to === from
       const was = fresh ? s.counters[st] : -1
       const keptBefore = fresh ? s.kept[st] : -1
-      // BullMQ's own counter is exact even when removeOnComplete deletes jobs at once; without
-      // metrics, count the finished jobs Redis still keeps from the window.
-      const counted = h.counter >= 0 && was >= 0 && h.counter >= was
-      const total = counted ? h.counter - was : h.n
+      // BullMQ's own counter is exact even when removeOnComplete deletes jobs at once, but only while
+      // every worker records metrics: once workers run without them the counter stays and stops, so
+      // it counts only when it moved at least as much as the jobs Redis kept from the window.
+      // Otherwise count those jobs, and the ones that arrived after the window their finishedOn is in.
+      const moved = h.counter >= 0 && was >= 0 && h.counter >= was ? h.counter - was : -1
+      const counted = moved >= h.n
+      const late = !counted && fresh && s.tail[st] >= 0 ? Math.max(0, h.late - s.tail[st]) : 0
+      const total = counted ? moved : h.n
       const early = edge && h.n ? Math.round((total * h.before) / h.n) : 0
       const field = st === 0 ? 'completed' : 'failed'
+      if (late) point(from - 1)[field] += late
       if (early) point(edge - 1)[field] += early
       current[field] += total - early
       // Without the counter, jobs from this window may be gone already: Redis keeps nothing older than
       // the window, and it dropped jobs since the last reading (removeOnComplete below 15 s of jobs).
-      if (!counted && keptBefore >= 0 && h.oldestKept > from && h.kept < keptBefore + h.n) current.exact = false
+      if (!counted && keptBefore >= 0 && h.oldestKept > from && h.kept < keptBefore + h.n + late) current.exact = false
       s.counters[st] = h.counter
       s.kept[st] = h.kept
+      if (full) s.tail[st] = h.tail
       const weight = h.take ? h.n / h.take : 0
       for (let i = 0; i < h.take; i++, k += 5) {
         const [timestamp, processedOn, finishedOn, delay, atm] = row.slice(k, k + 5)
@@ -398,7 +425,8 @@ export class HistoryService {
       s.quiet = reading.eventId !== '' && reading.eventId === s.eventId
       s.eventId = reading.eventId
       s.fullAt = to
-      s.head = row.slice(0, 14)
+      s.tailFrom = to - LATE_MS
+      s.head = row.slice(0, 18)
     }
     states.set(queue, s)
     await this.flush(db, conn, queue, s, minuteOf(to))

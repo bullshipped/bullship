@@ -58,3 +58,11 @@ tab says so. Turn on worker metrics for exact counts:
 ```ts
 new Worker('email', processor, { connection, metrics: { maxDataPoints: MetricsTime.ONE_WEEK } })
 ```
+
+Turn it on for every worker of the queue: BullMQ's counter only moves for workers that have it. When
+it falls behind the jobs Redis holds (some workers run without metrics, or none do any more), Bullship
+counts the jobs instead, and the queue page shows no metrics until the counter moves again.
+
+Without worker metrics, a job is counted by the finish time its worker stamped on it, so a worker
+whose clock is behind Bullship's can write a job after the reading that covered that time. Each
+reading looks back a minute for such jobs; a clock more than a minute behind still loses some.

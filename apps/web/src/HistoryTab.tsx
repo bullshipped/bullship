@@ -22,13 +22,23 @@ export function ms(v: number): string {
 
 export const perMin = (v: number) => (v >= 10 ? formatCount(Math.round(v)) : v.toFixed(1).replace(/\.0$/, ''))
 
-/** Change against the previous range, as "+46%"; red once it is 25% worse. Lower is better for every metric here. */
-function Change({ now, before, label }: { now?: number; before?: number; label: string }) {
-  if (now === undefined || !before) return null
-  const d = now / before - 1
-  if (Math.abs(d) < 0.05) return <>about the same as {label}</>
+/** Jobs both ranges need before a p95 change is shown, as on the Metrics page, so 3 slow jobs never read as +900%. */
+const MIN_COMPARE = 20
+
+/** p95 against the previous range, as "+46%"; red once it is 25% worse. Lower is better for every metric here. */
+function Change({ now, before, label }: { now: Percentiles; before: Percentiles | null; label: string }) {
+  if (!before?.p95 || now.n < MIN_COMPARE || before.n < MIN_COMPARE) return null
+  const d = now.p95 / before.p95 - 1
+  if (Math.abs(d) < 0.05) return <> · about the same as {label}</>
   const text = `${d > 0 ? '+' : '−'}${Math.round(Math.abs(d) * 100)}% on ${label}`
-  return d >= 0.25 ? <span className="bad">{text}</span> : <>{text}</>
+  return d >= 0.25 ? (
+    <>
+      {' · '}
+      <span className="bad">{text}</span>
+    </>
+  ) : (
+    <> · {text}</>
+  )
 }
 
 /** Where to put time labels for a range, and how to write them. */
@@ -136,10 +146,13 @@ export function HistoryChart({
         setHover(Math.min(n - 1, Math.max(0, Math.floor(((e.clientX - r.left) / r.width) * n))))
       }}
     >
-      <span className="hist-max" title={clipped ? `Highest step: ${format(highest)}` : undefined}>
-        {format(top)}
-        {clipped && '+'}
-      </span>
+      {/* An empty chart (no step has a value) has no scale to label. */}
+      {all.length > 0 && (
+        <span className="hist-max" title={clipped ? `Highest step: ${format(highest)}` : undefined}>
+          {format(top)}
+          {clipped && '+'}
+        </span>
+      )}
       {first / n > 0.25 && (
         <span className="hist-before" style={{ width: `${(first / n) * 100}%` }}>
           {h.since ? 'Before Bullship started recording' : 'Recording starts now'}
@@ -316,12 +329,7 @@ export function HistoryTab({
               {s.wait ? (
                 <>
                   p50 {ms(s.wait.p50)}
-                  {h.previous.wait && (
-                    <>
-                      {' · '}
-                      <Change now={s.wait.p95} before={h.previous.wait.p95} label={prevLabel} />
-                    </>
-                  )}
+                  {h.previous.wait && <Change now={s.wait} before={h.previous.wait} label={prevLabel} />}
                 </>
               ) : finished ? (
                 'every job retried; wait is timed on first attempts'
@@ -337,12 +345,7 @@ export function HistoryTab({
               {s.run ? (
                 <>
                   p50 {ms(s.run.p50)}
-                  {h.previous.run && (
-                    <>
-                      {' · '}
-                      <Change now={s.run.p95} before={h.previous.run.p95} label={prevLabel} />
-                    </>
-                  )}
+                  {h.previous.run && <Change now={s.run} before={h.previous.run} label={prevLabel} />}
                 </>
               ) : (
                 'no jobs finished'

@@ -282,11 +282,13 @@ test('a database that goes away answers 503 without its details, and works again
     await admin.query('ALTER TABLE bullship_test_down.session_gone RENAME TO session')
     assert.equal(failed.status, 503)
     assert.doesNotMatch(JSON.stringify(failed.body), /session_gone|postgres|password/i)
-    // Every pooled connection is ended from the server side, as when the database restarts.
+    // Every pooled connection is ended from the server side, as when the database restarts. Each
+    // one the pool hasn't heard end yet fails one request (503), so this waits until the backends
+    // have gone; the pool drops their connections as it reads that they ended.
     await admin.query(
-      "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND datname = current_database() AND query NOT ILIKE '%pg_stat_activity%'"
+      "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND datname = current_database() AND query NOT ILIKE '%pg_stat_activity%'"
     )
-    // The pool drops the dead connections and opens new ones.
+    // A request may still meet one of them; the next has new connections.
     const after = await c.call('/c/t/alerts', { cookie: first.cookie })
     assert.ok([200, 503].includes(after.status), String(after.status))
     if (after.status === 503) assert.doesNotMatch(JSON.stringify(after.body), /terminat|postgres|password/i)

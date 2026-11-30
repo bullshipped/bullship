@@ -252,7 +252,12 @@ export class HistoryService {
     let states = this.states.get(conn)
     if (!states) this.states.set(conn, (states = new Map()))
     const edge = Math.floor(to / MINUTE) * MINUTE
-    const contiguous = (s: QueueState) => to - s.to <= 2 * this.intervalMs + 5_000
+    const near = (t: number) => to - t <= 2 * this.intervalMs + 5_000
+    const contiguous = (s: QueueState) => near(s.to)
+    // A queue with no reading in memory (after a restart, or a lease handover with Postgres) starts
+    // where the connection's last reading ended: everything before it is already written.
+    const run = await this.run(conn)
+    const resume = run && run.end < to && near(run.end) ? run.end : to - this.intervalMs
     const quiet = names.flatMap((name) => {
       const s = states.get(name)
       return s?.quiet && contiguous(s) && !refreshDue(name, s.fullAt, to)
@@ -286,7 +291,7 @@ export class HistoryService {
       const batch = toRead.slice(i, i + BATCH).map((name) => {
         const prev = states.get(name)
         // After a gap (Redis down, Bullship paused) start over instead of smearing it into one minute.
-        const from = prev && contiguous(prev) ? prev.to : to - this.intervalMs
+        const from = prev && contiguous(prev) ? prev.to : resume
         return { name, from, edge: edge > from ? edge : 0 }
       })
       const rows = await this.service.historyReadings(conn, batch, to, SAMPLE)
@@ -438,16 +443,21 @@ export class HistoryService {
     )
   }
 
-  /** Records that Bullship was reading at `to`, so a chart tells a quiet minute from one it missed. */
-  private async cover(conn: string, to: number) {
-    let run = this.runs.get(conn)
-    if (!run) {
+  /** The connection's latest coverage run, read from the database once after a start. */
+  private async run(conn: string): Promise<{ id: number; end: number } | undefined> {
+    if (!this.runs.has(conn)) {
       const last = await this.db.get<{ id: number; end: number }>(
         'SELECT id, "end" FROM coverage WHERE conn = ? ORDER BY "end" DESC LIMIT 1',
         conn
       )
-      if (last) run = { id: Number(last.id), end: Number(last.end) }
+      if (last) this.runs.set(conn, { id: Number(last.id), end: Number(last.end) })
     }
+    return this.runs.get(conn)
+  }
+
+  /** Records that Bullship was reading at `to`, so a chart tells a quiet minute from one it missed. */
+  private async cover(conn: string, to: number) {
+    let run = await this.run(conn)
     if (run && to - run.end <= 2 * this.intervalMs + 5_000) {
       await this.db.run('UPDATE coverage SET "end" = ? WHERE id = ?', to, run.id)
       run.end = to

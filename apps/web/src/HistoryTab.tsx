@@ -323,6 +323,8 @@ export function HistoryTab({
                     </>
                   )}
                 </>
+              ) : finished ? (
+                'every job retried; wait is timed on first attempts'
               ) : (
                 'no jobs started'
               )}

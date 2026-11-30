@@ -197,6 +197,41 @@ test('history readings are written to Postgres and read back by either instance'
   await a!.lease.release()
 })
 
+test('when one instance shuts down and the other takes over history, no job is counted twice', { skip }, async () => {
+  const redis = new Redis(redisUrl)
+  const minute = 60_000
+  // After the test above's readings, since the instances read on from where they left off.
+  const m0 = Math.floor(Date.now() / minute) * minute - 2 * minute
+  // The queue of the test above, which the instances have found already (queue names are kept a minute).
+  const base = `${prefix}:h:`
+  // A job finishing every second for two minutes.
+  for (let i = 0; i < 120; i++) {
+    const finishedOn = m0 + i * 1_000 + 500
+    await redis.hset(`${base}x${i}`, {
+      name: 'job',
+      timestamp: String(finishedOn - 200),
+      processedOn: String(finishedOn - 100),
+      finishedOn: String(finishedOn),
+      atm: '1',
+    })
+    await redis.zadd(`${base}completed`, finishedOn, `x${i}`)
+  }
+  await redis.quit()
+  for (let t = m0 + 15_000; t <= m0 + 75_000; t += 15_000) await a!.history.tick(t, ['t'])
+  await b!.history.tick(m0 + 75_000, ['t'])
+  // Shut down as index.ts does; the other instance takes over at its next tick, 2 s later.
+  await a!.history.stop()
+  await a!.lease.release()
+  for (let t = m0 + 77_000; t <= m0 + 2 * minute + 15_000; t += 15_000) await b!.history.tick(t, ['t'])
+  const h = await b!.history.queue('t', 'h', '1h', m0 + 3 * minute)
+  const at = (t: number) => Math.floor((t - h.start) / h.stepMs)
+  assert.deepEqual(
+    [0, 1].map((m) => h.completedPerMin[at(m0 + m * minute)]),
+    [60, 60]
+  )
+  await b!.lease.release()
+})
+
 test('two people creating the first account on two instances at once make one admin', { skip }, async () => {
   const c = await instance('race')
   const d = await instance('race')

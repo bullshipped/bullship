@@ -289,8 +289,8 @@ export function MetricsPage({ conn, connName, params }: { conn: string; connName
               </div>
             )}
             <p className="wk-foot">
-              Only queues that finished a job in the range are listed. A change shows once both ranges have at least 20
-              jobs, so a handful of slow jobs never tops the list.
+              Only queues that finished a job or had jobs waiting in the range are listed. A change shows once both
+              ranges have at least 20 jobs, so a handful of slow jobs never tops the list.
             </p>
           </>
         )}

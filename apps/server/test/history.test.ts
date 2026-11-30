@@ -241,6 +241,26 @@ test('a quiet queue is read again only after an event, keeps its backlog meanwhi
   }
 })
 
+test('a restart a few seconds after a reading counts no job twice', async () => {
+  const minute = 60_000
+  const m0 = Math.floor(Date.now() / minute) * minute - 15 * minute
+  // A job finishing every second for three minutes.
+  for (let i = 0; i < 180; i++) await done('restart', m0 + i * 1_000 + 500, 100, 10)
+  const dir = join(dataDir, 'restart')
+  const first = await HistoryService.open(new QueueService(pool), { dataDir: dir })
+  for (let t = m0 + 15_000; t <= m0 + 75_000; t += 15_000) await first.tick(t, ['t'])
+  await first.stop()
+  // Back 2 s after the last reading, which the first instance already wrote.
+  const second = await HistoryService.open(new QueueService(pool), { dataDir: dir })
+  for (let t = m0 + 77_000; t <= m0 + 3 * minute + 15_000; t += 15_000) await second.tick(t, ['t'])
+  const h = await second.queue('t', 'restart', '1h', m0 + 4 * minute)
+  const at = (t: number) => Math.floor((t - h.start) / h.stepMs)
+  assert.deepEqual(
+    [0, 1, 2].map((m) => h.completedPerMin[at(m0 + m * minute)]),
+    [60, 60, 60]
+  )
+})
+
 test('with readings 60 s apart every minute still counts all its jobs and has no gap', async () => {
   const minute = 60_000
   const sampler = await HistoryService.open(new QueueService(pool), {

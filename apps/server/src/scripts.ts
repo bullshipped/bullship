@@ -1084,6 +1084,23 @@ return out
 `
 
 /**
+ * A job's state. KEYS[1] queue key prefix ("bull:<queue>:"), ARGV[1] the job id, then pairs of
+ * (state key, 1 for a list or 0 for a sorted set) in the order to look. Returns the 1-based index
+ * of the first pair that holds the id, or 0. LPOS stops at the id and ZSCORE is one lookup, where
+ * BullMQ's getState for a Redis older than 6.0.6 copies the whole wait list into Lua.
+ */
+export const JOB_STATE = `
+local id = ARGV[1]
+for i = 2, #ARGV, 2 do
+  local key = KEYS[1] .. ARGV[i]
+  local found
+  if ARGV[i + 1] == '1' then found = redis.call('LPOS', key, id) else found = redis.call('ZSCORE', key, id) end
+  if found then return i / 2 end
+end
+return 0
+`
+
+/**
  * Alerts: the newest entry id of each event stream in KEYS, '' for one with no entries, so the next
  * check can ask Redis which queues changed since (XREAD) instead of reading every queue again.
  */

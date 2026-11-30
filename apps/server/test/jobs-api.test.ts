@@ -229,7 +229,8 @@ test('hidden job fields never leave the server, not through the job, its logs, s
 })
 
 test('job writes act only on jobs, never on the queue keys next to them', async () => {
-  await redis.hset(`${prefix}:w:meta`, { 'opts.maxLenEvents': '10000', paused: '1' })
+  // The app's own settings: BullMQ's Queue would write its defaults (10,000 events, its version) over them.
+  await redis.hset(`${prefix}:w:meta`, { 'opts.maxLenEvents': '50000', version: 'bullmq:5.1.0', paused: '1' })
   await redis.xadd(`${prefix}:w:events`, '*', 'event', 'added')
   for (const [method, path, body] of [
     ['POST', '/jobs/meta/remove', {}],
@@ -253,10 +254,38 @@ test('job writes act only on jobs, never on the queue keys next to them', async 
   })
   const result = (await bulk.json()) as { done: number; skipped: string[] }
   assert.deepEqual([result.done, result.skipped.sort()], [0, ['events', 'meta']])
-  // Still paused, and no job data written into it (BullMQ itself notes its version there).
+  // Still paused, the app's settings kept, and no job data written into it.
   const meta = await redis.hgetall(`${prefix}:w:meta`)
-  assert.deepEqual([meta.paused, meta.data], ['1', undefined])
+  assert.deepEqual(
+    [meta.paused, meta['opts.maxLenEvents'], meta.version, meta.data],
+    ['1', '50000', 'bullmq:5.1.0', undefined]
+  )
   assert.equal(await redis.xlen(`${prefix}:w:events`), 1)
+
+  // A queue that doesn't exist is not created by a write to it.
+  for (const [method, path, body] of [
+    ['POST', '/jobs/1/retry', {}],
+    ['POST', '/pause', {}],
+    ['POST', '/jobs', { name: 'x' }],
+    ['PUT', '/settings/limits', { kind: 'concurrency', value: 3 }],
+  ] as const) {
+    const res = await app.request(`${base}/api/c/t/queues/nope${path}`, {
+      method,
+      headers: { origin: base, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    assert.equal(res.status, 404, `${method} ${path}`)
+  }
+  assert.deepEqual(await redis.keys(`${prefix}:nope:*`), [])
+
+  // A job hash another tool wrote, which BullMQ can't parse, is refused with why, not a 500.
+  await redis.hset(`${prefix}:w:raw`, { name: 'r', data: '{}', opts: 'not json', timestamp: '1' })
+  await redis.rpush(`${prefix}:w:wait`, 'raw')
+  const raw = await app.request(`${base}/api/c/t/queues/w/jobs/raw/duplicate`, {
+    method: 'POST',
+    headers: { origin: base, 'content-type': 'application/json' },
+  })
+  assert.equal(raw.status, 422)
 })
 
 test('job filters run only on tabs, where they are bounded', async () => {
@@ -272,6 +301,7 @@ test('drain deletes waiting jobs only when the request names the queue', async (
       headers: { origin: base, 'content-type': 'application/json' },
       body: JSON.stringify(confirm === undefined ? {} : { confirm }),
     })
+  await redis.hset(`${prefix}:d:meta`, 'opts.maxLenEvents', '10000')
   await app.request(`${base}/api/c/t/queues/d/jobs`, {
     method: 'POST',
     headers: { origin: base, 'content-type': 'application/json' },

@@ -19,6 +19,18 @@ Bullship's releases, newest first. Upgrading is described in the docs under
   destination's address and its host's subdomains.
 
 ### Jobs
+- Bullship's writes leave a queue's BullMQ settings alone. Every write, even one that failed with
+  "not found", wrote BullMQ's defaults over the app's: `opts.maxLenEvents` became 10,000, so the
+  app's next event trimmed a longer event stream to about 10,000 entries, and the Settings tab
+  showed Bullship's BullMQ version as the app's. A write to a queue that doesn't exist is now a 404
+  and no longer creates it. Versions 0.1.0 to 0.4.1 are affected; an app that keeps a longer event
+  history restores its setting when it next starts its Queue.
+- Retrying, removing, promoting, editing or duplicating a job no longer copies the queue's whole
+  wait list inside Redis to find the job's state. At 200,000 waiting jobs each action blocked Redis
+  for 40 to 80 ms, and removing 1,000 jobs at once for about 30 seconds; now each job takes under a
+  millisecond.
+- A job whose hash BullMQ can't read, such as one another tool wrote with options that aren't
+  JSON, is refused with a 422 that says why, instead of a 500.
 - A job's page shows the times of earlier attempts that BullMQ retried without a backoff. BullMQ
   records those retries as the job going back to waiting, which Bullship took for a stall, so
   every job without a `backoff` option showed only its latest attempt.

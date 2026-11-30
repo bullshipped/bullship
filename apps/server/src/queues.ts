@@ -67,6 +67,7 @@ import {
   HISTORY_READING,
   JOB_NAMES,
   JOB_DETAIL,
+  JOB_STATE,
   JOB_RUNS,
   QUEUE_BACKLOG,
   JOB_SUMMARIES,
@@ -202,6 +203,7 @@ type ScriptClient = Redis & {
   bsFlowTree(rootKey: string, ...args: Array<string | number>): Promise<string>
   bsStalled(eventsKey: string, since: number, budget: number): Promise<number[]>
   bsLastEvents(keys: number, ...eventsKeys: string[]): Promise<string[]>
+  bsState(prefix: string, id: string, ...where: Array<string | number>): Promise<number>
 }
 
 /** One queue's raw history reading (see HISTORY_READING) and its newest event id, or null when Redis refused the script. */
@@ -229,6 +231,7 @@ function scripts(client: Redis): ScriptClient {
     client.defineCommand('bsStalled', { numberOfKeys: 1, lua: STALLED_EVENTS })
     client.defineCommand('bsHistory', { numberOfKeys: 1, lua: HISTORY_READING })
     client.defineCommand('bsLastEvents', { lua: LAST_EVENTS })
+    client.defineCommand('bsState', { numberOfKeys: 1, lua: JOB_STATE })
     withScripts.add(client)
   }
   return client as ScriptClient
@@ -272,6 +275,16 @@ const lost = (error: unknown): error is Error => error instanceof Error && error
 function throwIfLost(results: Array<[Error | null, unknown]>) {
   const error = results.find(([e]) => lost(e))?.[0]
   if (error) throw error
+}
+
+/**
+ * A job's state, in one script (JOB_STATE) that finds the id with LPOS and ZSCORE. BullMQ's
+ * getState on a Redis it takes for 5.0 (see QueueService.mutate) copies the whole wait list into Lua.
+ */
+export async function jobState(redis: Redis, base: string, id: string): Promise<JobState | 'unknown'> {
+  const where = JOB_STATES.flatMap((state) => [STATE_KEY[state], LIST_STATES.has(state) ? 1 : 0])
+  const index = Number(await scripts(redis).bsState(base, id, ...where))
+  return index ? JOB_STATES[index - 1] : 'unknown'
 }
 
 /**
@@ -1735,19 +1748,6 @@ export class QueueService {
     return { rows, total: matched, scanned: at, sorted }
   }
 
-  private async jobState(redis: Redis, base: string, id: string): Promise<JobState | 'unknown'> {
-    const pipeline = redis.pipeline()
-    for (const state of JOB_STATES) {
-      const key = base + STATE_KEY[state]
-      if (LIST_STATES.has(state)) pipeline.lpos(key, id)
-      else pipeline.zscore(key, id)
-    }
-    const results = (await pipeline.exec()) ?? []
-    throwIfLost(results)
-    const index = results.findIndex(([, value]) => value !== null && value !== undefined)
-    return index === -1 ? 'unknown' : JOB_STATES[index]
-  }
-
   async jobDetail(connectionId: string, queue: string, id: string): Promise<JobDetail> {
     const redis = await this.pool.get(connectionId)
     const base = this.queueKey(connectionId, queue)
@@ -1755,7 +1755,7 @@ export class QueueService {
       scripts(redis).bsDetail(`${base}${id}`, `${base}${id}:logs`, LIMITS.maxFieldBytes) as Promise<
         Array<string | number>
       >,
-      this.jobState(redis, base, id),
+      jobState(redis, base, id),
     ])
     if (Number(row[0]) !== 1) throw new NotFoundError(`Job not found: ${id}`)
     const field = (value: unknown, bytes: unknown): TextField => {
@@ -2284,11 +2284,24 @@ export class QueueService {
    * shared client (BullMQ does not close a client it was handed) and is dropped afterwards,
    * so writes never leave a cached Queue, socket, or listener behind. BullMQ is imported on
    * the first write, so a dashboard that only reads never loads it.
+   *
+   * The Queue leaves the queue's meta alone (skipMetasUpdate): BullMQ would otherwise write its own
+   * defaults over the app's, such as opts.maxLenEvents = 10,000, and the app's next event would trim
+   * its stream to that. A queue without meta is not one, so a write to it is a 404 that creates
+   * nothing. skipVersionCheck saves an INFO per write, but makes BullMQ take Redis for 5.0, where its
+   * getState and isJobInState copy whole lists into Lua: writes find states with jobState instead.
    */
   async mutate<T>(connectionId: string, queue: string, action: (q: Queue) => Promise<T>): Promise<T> {
     const redis = await this.pool.get(connectionId)
+    if (!(await redis.exists(`${this.queueKey(connectionId, queue)}meta`)))
+      throw new NotFoundError(`Queue not found: ${queue}`)
     const { Queue } = await import('bullmq')
-    const q = new Queue(queue, { connection: redis, prefix: this.prefix(connectionId), skipVersionCheck: true })
+    const q = new Queue(queue, {
+      connection: redis,
+      prefix: this.prefix(connectionId),
+      skipVersionCheck: true,
+      skipMetasUpdate: true,
+    })
     q.on('error', () => {})
     try {
       return await action(q)

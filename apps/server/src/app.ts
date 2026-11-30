@@ -6,6 +6,7 @@ import { stream } from 'hono/streaming'
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { BlockList, isIP } from 'node:net'
 import type { Queue } from 'bullmq'
+import type { Redis } from 'ioredis'
 import bullmqPkg from 'bullmq/package.json' with { type: 'json' }
 import bullshipPkg from '../package.json' with { type: 'json' }
 import type {
@@ -47,7 +48,7 @@ import { testConnection, type ConnectionMonitor } from './connection-health.ts'
 import { me, requireRole, type Auth, type AuthEnv, type User } from './auth.ts'
 import { ConnectionInputError, connectionPrefix, connectionUrl, type ConnectionStore } from './connections.ts'
 import { prometheusText } from './prometheus.ts'
-import { caller, LIMITS, NotFoundError, TooBusyError, type JobFilter, type QueueService } from './queues.ts'
+import { caller, jobState, LIMITS, NotFoundError, TooBusyError, type JobFilter, type QueueService } from './queues.ts'
 import { mcp, ToolError, type ApiCall } from './mcp.ts'
 import { TokenInputError } from './tokens.ts'
 import { RedactionError } from './redaction.ts'
@@ -94,6 +95,7 @@ export function createApi(
       return c.json({ error: error.message }, 404)
     if (error instanceof BadRequest || error instanceof TokenInputError || error instanceof RedactionError)
       return c.json({ error: error.message }, 400)
+    if (error instanceof UnreadableJob) return c.json({ error: error.message }, 422)
     if (error instanceof ConnectionInputError) return c.json({ error: error.message }, error.status)
     if (error instanceof TooBusyError) {
       c.header('Retry-After', '2')
@@ -545,6 +547,7 @@ export function createApi(
     const newId = await service.mutate(c.req.param('conn')!, c.req.param('queue'), async (queue) => {
       const { job } = await jobIn(queue, id)
       if (service.hidesData(job.data)) throw new BadRequest(HIDDEN_DATA)
+      if (typeof job.name !== 'string') throw new UnreadableJob(`Job ${id} has no name, so BullMQ can't add a copy`)
       // A custom jobId would make BullMQ return the existing job; repeat options belong to a scheduler.
       const {
         jobId: _jobId,
@@ -894,14 +897,21 @@ class BadRequest extends Error {}
  * in one of the queue's states: otherwise "remove job meta" would delete the queue's settings.
  */
 async function jobIn(queue: Queue, id: string) {
+  // Not job.getState(): see QueueService.mutate. The Queue borrows the connection's shared client.
+  const state = await jobState(queue.opts.connection as Redis, queue.toKey(''), id)
+  if (state === 'unknown') throw new NotFoundError(`Job not found: ${id}`)
   const job = await queue.getJob(id).catch((e: Error) => {
     if (e.message.includes('WRONGTYPE')) return undefined
+    // BullMQ parses opts, data and progress as JSON; another tool may have written something else.
+    if (e instanceof SyntaxError) throw new UnreadableJob(`BullMQ can't read job ${id}: ${e.message}`)
     throw e
   })
-  const state = job && (await job.getState())
-  if (!job || !state || state === 'unknown') throw new NotFoundError(`Job not found: ${id}`)
+  if (!job) throw new NotFoundError(`Job not found: ${id}`)
   return { job, state }
 }
+
+/** A job hash BullMQ can't load or write back, such as one written by another tool. */
+class UnreadableJob extends Error {}
 
 /**
  * Refuses writes a browser sends on another site's behalf. A page elsewhere can make the browser
@@ -1038,7 +1048,17 @@ function jobFilterFrom(get: (key: string) => string | undefined): JobFilter {
   const q = get('name')
   if (q) f.q = q.toLowerCase()
   const names = get('names')
-  if (names) f.names = names.split(',').map(decodeURIComponent).filter(Boolean)
+  if (names)
+    f.names = names
+      .split(',')
+      .map((n) => {
+        try {
+          return decodeURIComponent(n)
+        } catch {
+          throw new BadRequest(`names: ${n} is not URL-encoded`)
+        }
+      })
+      .filter(Boolean)
   const tf = oneOf(get('tf'), ['timestamp', 'processedOn', 'finishedOn'] as const, 'tf')
   const from = n('from')
   const to = n('to')

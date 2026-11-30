@@ -5,6 +5,12 @@ Bullship's releases, newest first. Upgrading is described in the docs under
 
 ## 0.4.0 (2026-11-30)
 
+### PostgreSQL
+- With `DATABASE_URL` set, a session check on a connection the database already ended answers
+  `503`, like every other request, instead of `500 Failed to get session`; and a connection the
+  database ends while a request holds it no longer ends the process. Both were in 0.3.0 to 0.3.2.
+  (Added after the release: the tagged changelog missed them.)
+
 ### Upgrading
 - The Docker image tag `:0.3` stays on 0.3.2. Change it to `:0.4`, in `docker run` or in
   `compose.yaml`, to get this release and its patches.

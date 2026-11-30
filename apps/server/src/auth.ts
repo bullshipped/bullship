@@ -50,6 +50,8 @@ export interface Auth {
   activity(): Promise<{ lastActive: Record<string, number>; firstUser?: string }>
   /** The person's password: when they last changed it, or null when they have none (they joined with Google or GitHub). */
   password(userId: string): Promise<{ changedAt?: number } | null>
+  /** The person's email as stored now, or undefined when there is no such person. */
+  email(userId: string): Promise<string | undefined>
   /** API tokens; undefined with sign-in off, when the API needs none. */
   tokens?: TokenStore
 }
@@ -114,6 +116,7 @@ export async function createAuth(opts: {
       providers: [],
       activity: async () => ({ lastActive: {} }),
       password: async () => null,
+      email: async () => undefined,
     }
   }
   // Loaded only when sign-in is on, so BULLSHIP_AUTH=false costs no memory.
@@ -562,6 +565,9 @@ export async function createAuth(opts: {
         userId
       )
       return row ? { changedAt: ms(row.updatedAt) } : null
+    },
+    async email(userId) {
+      return (await db.get<{ email: string }>('SELECT email FROM "user" WHERE id = ?', userId))?.email
     },
     async user(headers) {
       // A token, when one is sent, decides alone: a wrong or expired one is refused, never

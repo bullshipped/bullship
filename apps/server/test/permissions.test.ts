@@ -12,9 +12,10 @@ import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { Hono } from 'hono'
 import { Redis } from 'ioredis'
-import type { NewDestination } from '@bullship/shared'
+import type { ActivityEntry, NewDestination } from '@bullship/shared'
 import { AlertService } from '../src/alerts.ts'
 import { createApi } from '../src/app.ts'
+import { AuditLog } from '../src/audit.ts'
 import { ConnectionMonitor } from '../src/connection-health.ts'
 import { createAuth } from '../src/auth.ts'
 import { ConnectionStore } from '../src/connections.ts'
@@ -271,7 +272,7 @@ async function makeApp(viewerOnly: boolean) {
     await createAuth({ enabled: !viewerOnly, viewerOnly, dataDir, db, files, url: base, providers: CLIENTS }),
     alerts,
     new ConnectionMonitor(pool, service),
-    { dataDir }
+    { dataDir, audit: await AuditLog.open(dataDir, db) }
   )
   return { api, app: new Hono().route('/api', api), rule: rule.id, nowhere: ids.at(-1)! }
 }
@@ -614,4 +615,60 @@ test('change-password and set-password only ever change the caller’s own passw
   for (const p of ['taken over', 'taken over by viewer', 'taken over by operator'])
     if ((await signIn(p)) === 200) wrong.push(`the admin signs in with "${p}"`)
   assert.deepEqual(wrong, [])
+})
+
+test('Activity names the person an admin change is about by email, and an email change only when it happened', async () => {
+  const admin = callers.find((c) => c.name === 'admin')!
+  const activity = async () =>
+    (JSON.parse((await send(admin, 'GET', '/activity')).text) as { entries: ActivityEntry[] }).entries
+  const since = (await activity())[0]?.id ?? 0
+  const password = 'long enough words'
+
+  const made = await send(admin, 'POST', '/auth/admin/create-user', {
+    name: 'Gone',
+    email: 'gone@example.com',
+    password,
+    role: 'operator',
+  })
+  const userId = JSON.parse(made.text).user.id as string
+  for (const [path, body] of [
+    ['set-role', { role: 'viewer' }],
+    ['ban-user', {}],
+    ['unban-user', {}],
+    ['set-user-password', { newPassword: 'other long words' }],
+    ['remove-user', {}],
+  ] as const)
+    assert.equal((await send(admin, 'POST', `/auth/admin/${path}`, { userId, ...body })).status, 200, path)
+
+  // Asking for an email someone has is answered like a change, so it doesn't tell which emails
+  // exist, but nothing changes and Activity records nothing.
+  await send(admin, 'POST', '/auth/admin/create-user', { name: 'Mover', email: 'mover@example.com', password })
+  const mover: Caller = {
+    name: 'mover',
+    app: signedIn.app,
+    role: 'viewer',
+    cookie: (await send(admin, 'POST', '/auth/sign-in/email', { email: 'mover@example.com', password }, '10.7.0.1'))
+      .cookie,
+  }
+  const taken = await send(mover, 'POST', '/auth/change-email', { newEmail: 'a@example.com' })
+  assert.deepEqual([taken.status, JSON.parse(taken.text)], [200, { status: true }])
+  assert.equal(JSON.parse((await send(mover, 'GET', '/me')).text).user.email, 'mover@example.com')
+  assert.equal((await send(mover, 'POST', '/auth/change-email', { newEmail: 'moved@example.com' })).status, 200)
+
+  assert.deepEqual(
+    (await activity())
+      .filter((e) => e.id > since)
+      .reverse()
+      .map((e) => [e.email, e.action, e.detail]),
+    [
+      ['a@example.com', 'add person', 'gone@example.com'],
+      ['a@example.com', 'set role to viewer', 'gone@example.com'],
+      ['a@example.com', 'ban person', 'gone@example.com'],
+      ['a@example.com', 'unban person', 'gone@example.com'],
+      ['a@example.com', 'reset password', 'gone@example.com'],
+      ['a@example.com', 'remove person', 'gone@example.com'],
+      ['a@example.com', 'add person', 'mover@example.com'],
+      ['mover@example.com', 'change own email', 'moved@example.com'],
+    ]
+  )
 })

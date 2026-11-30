@@ -83,13 +83,15 @@ export class AuditLog {
 
 /**
  * What a write did, in words, from its method and path under /api (`/c/<conn>/queues/<queue>/…`),
- * and its JSON body when it says more (how many jobs, which limit). Undefined for paths that
+ * and its JSON body when it says more (how many jobs, which limit). `target` is the email of the
+ * person an admin change names by account id, read before the change. Undefined for paths that
  * change nothing (tests, refresh).
  */
 export function describeWrite(
   method: string,
   path: string,
-  body: Record<string, unknown> | undefined
+  body: Record<string, unknown> | undefined,
+  target?: string
 ): { action: string; conn?: string; queue?: string; detail?: string } | undefined {
   // Only plain values from the body; anything else reads as empty.
   const f = (k: string) => {
@@ -210,7 +212,8 @@ export function describeWrite(
   if (p === '/auth/set-password') return { action: 'set own password' }
   if (p === '/auth/change-email') return { action: 'change own email', detail: f('newEmail') || undefined }
   if ((m = /^\/auth\/admin\/(create-user|set-role|remove-user|set-user-password|ban-user|unban-user)$/.exec(p))) {
-    const target = f('email') || f('userId')
+    // By email, which still says who it was once the account (and its id) is gone.
+    const who = f('email') || target || f('userId')
     const what: Record<string, string> = {
       'create-user': 'add person',
       'set-role': `set role to ${f('role')}`,
@@ -219,7 +222,7 @@ export function describeWrite(
       'ban-user': 'ban person',
       'unban-user': 'unban person',
     }
-    return { action: what[m[1]], detail: target || undefined }
+    return { action: what[m[1]], detail: who || undefined }
   }
   return undefined
 }

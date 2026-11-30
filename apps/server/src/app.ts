@@ -156,8 +156,14 @@ export function createApi(
       headers.delete('authorization')
       user = await auth.user(headers)
     }
+    // The person an admin change names by id, by email: once removed, the id says nothing.
+    const target = logged && typeof input?.userId === 'string' ? await auth.email(input.userId) : undefined
     const res = await auth.handler(c.req.raw, clientIp(c))
-    const what = logged && res.ok ? describeWrite('POST', c.req.path, input) : undefined
+    let what = logged && res.ok ? describeWrite('POST', c.req.path, input, target) : undefined
+    // change-email answers success for a taken address too, so it doesn't tell which emails have
+    // accounts: record it only when the email did change.
+    if (what && user && c.req.path === '/api/auth/change-email' && (await auth.email(user.id)) === user.email)
+      what = undefined
     if (what && user) await general.audit!.record({ ...actor(user), ...what })
     return res
   })

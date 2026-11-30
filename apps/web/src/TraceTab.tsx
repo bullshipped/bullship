@@ -151,8 +151,12 @@ function Waterfall({
           {formatCount(spans.length)} spans from {services} service{services === 1 ? '' : 's'}
         </span>
         <span>{spanDur(total)}</span>
-        {data.hidden > 0 && <span className="faint">{formatCount(data.hidden)} spans of other jobs not shown</span>}
-        {data.truncated && <span className="faint">Past 2,000 spans a trace keeps no more</span>}
+        {data.hidden > 0 && <span className="faint">{formatCount(data.hidden)} more spans not shown</span>}
+        {data.dropped > 0 && (
+          <span className="faint">
+            {formatCount(data.dropped)} later spans not kept: past 2,000 a trace keeps only BullMQ's
+          </span>
+        )}
       </div>
       <div className="tr-axis" aria-hidden="true">
         <span />

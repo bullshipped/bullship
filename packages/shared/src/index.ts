@@ -418,10 +418,10 @@ export interface JobTraceResponse {
   traceIds: string[]
   /** In tree order: each span follows its parent, siblings by start time. */
   spans: TraceSpan[]
-  /** Spans of the same traces that belong to other jobs, left out. */
+  /** Spans of the same traces left out: other jobs', and any past the 500 shown. */
   hidden: number
-  /** A trace reached the span limit, so later spans were dropped. */
-  truncated: boolean
+  /** Spans these traces refused once they held 2,000, so the job's own spans stayed in. */
+  dropped: number
 }
 
 export interface JobLogsResponse {

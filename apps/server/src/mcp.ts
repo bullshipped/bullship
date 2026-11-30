@@ -167,7 +167,9 @@ function traceOf(r: JobTraceResponse, culprit?: string) {
         (s.error ? ` · FAILED${s.message ? `: ${s.message}` : ''}` : '')
     ),
     ...(r.spans.length > shown.length && { moreSpans: r.spans.length - shown.length }),
-    ...(r.truncated && { note: 'A trace reached 2,000 spans, so its later spans were not kept.' }),
+    ...(r.dropped > 0 && {
+      note: `A trace reached 2,000 spans, so ${r.dropped} later spans were not kept (BullMQ's own spans were).`,
+    }),
     details: detailed.map((s) => ({
       span: `${s.name} · ${s.service} · +${took(Math.round(s.start - first))}`,
       attributes: pairs(s.attributes),

@@ -100,6 +100,13 @@ Bullship's releases, newest first. Upgrading is described in the docs under
   calls that failed, with each value cut at 1,000 characters. With traces off, `trace` says so
   instead of being left out.
 
+### Traces
+- A job that makes more than 2,000 traced calls shows its trace. A trace still keeps 2,000
+  spans, but past that it keeps jobs' own spans, up to 4,000 in all. Exporters send the job's
+  attempt last, after the calls made inside it, so it used to be refused, the trace was thrown
+  away 2 hours later, and the Trace tab said "No spans have arrived for this job". The Trace tab
+  and `get_job` now say how many spans were not kept.
+
 ## 0.4.1 (2026-11-30)
 
 ### Sign-in

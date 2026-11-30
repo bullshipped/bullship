@@ -23,6 +23,12 @@ const DAY = 24 * 60 * MINUTE
 export const PENDING_MS = 2 * 60 * MINUTE
 /** Spans kept per trace; a request that adds 1,000 jobs still keeps a trace of bounded size. */
 export const TRACE_SPANS_MAX = 2000
+/**
+ * Past TRACE_SPANS_MAX a trace still keeps jobs' own spans, up to this many spans in all. Exporters
+ * send a span when it ends, so a job's attempt arrives after the calls made inside it, and a trace
+ * without it would be dropped as one that never reached BullMQ.
+ */
+const TRACE_JOB_SPANS_MAX = 2 * TRACE_SPANS_MAX
 /** Spans the Trace tab shows for one job. */
 const SHOWN_MAX = 500
 /** Traces one job's view reads: the one it was added in, and one per attempt without it. */
@@ -82,11 +88,11 @@ export class TraceStore {
       `INSERT OR IGNORE INTO spans (trace, id, parent, name, kind, service, start, dur, error, message, queue, job, op, attrs, events)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
-    this.traceRow = db.prepare('SELECT spans, bullmq FROM traces WHERE id = ?')
+    this.traceRow = db.prepare('SELECT spans, bullmq, dropped FROM traces WHERE id = ?')
     this.upsertTrace = db.prepare(
-      `INSERT INTO traces (id, first_at, last_at, bullmq, spans) VALUES (?, ?, ?, ?, ?)
+      `INSERT INTO traces (id, first_at, last_at, bullmq, spans, dropped) VALUES (?, ?, ?, ?, ?, ?)
        ON CONFLICT (id) DO UPDATE SET last_at = max(last_at, excluded.last_at),
-         bullmq = max(bullmq, excluded.bullmq), spans = excluded.spans`
+         bullmq = max(bullmq, excluded.bullmq), spans = excluded.spans, dropped = excluded.dropped`
     )
   }
 
@@ -105,7 +111,7 @@ export class TraceStore {
       PRAGMA synchronous = NORMAL;
       PRAGMA cache_size = -2048;
       CREATE TABLE IF NOT EXISTS traces (id TEXT PRIMARY KEY, first_at INTEGER NOT NULL, last_at INTEGER NOT NULL,
-        bullmq INTEGER NOT NULL, spans INTEGER NOT NULL) WITHOUT ROWID;
+        bullmq INTEGER NOT NULL, spans INTEGER NOT NULL, dropped INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
       CREATE INDEX IF NOT EXISTS traces_last ON traces (last_at);
       CREATE INDEX IF NOT EXISTS traces_pending ON traces (bullmq, first_at);
       CREATE TABLE IF NOT EXISTS spans (trace TEXT NOT NULL, id TEXT NOT NULL, parent TEXT, name TEXT NOT NULL,
@@ -114,6 +120,9 @@ export class TraceStore {
       CREATE UNIQUE INDEX IF NOT EXISTS spans_id ON spans (trace, id);
       CREATE INDEX IF NOT EXISTS spans_job ON spans (queue, job, start) WHERE job IS NOT NULL;
     `)
+    // Files written by earlier versions lack the count of spans a trace refused.
+    if (!(db.prepare('PRAGMA table_info(traces)').all() as Array<{ name: string }>).some((c) => c.name === 'dropped'))
+      db.exec('ALTER TABLE traces ADD COLUMN dropped INTEGER NOT NULL DEFAULT 0')
     return new TraceStore(db, opts.rules, opts.keepDays, opts.maxBytes)
   }
 
@@ -130,7 +139,7 @@ export class TraceStore {
   /** Keeps what it can of one request's spans; returns how many it refused. */
   ingest(spans: IncomingSpan[], now = Date.now()): { rejected: number } {
     const rules = this.rules()
-    const traces = new Map<string, { spans: number; bullmq: number; at: number }>()
+    const traces = new Map<string, { spans: number; bullmq: number; dropped: number }>()
     let rejected = 0
     this.db.exec('BEGIN')
     try {
@@ -142,12 +151,17 @@ export class TraceStore {
         }
         let t = traces.get(row.trace)
         if (!t) {
-          const stored = this.traceRow.get(row.trace) as { spans: number; bullmq: number } | undefined
-          t = { spans: Number(stored?.spans ?? 0), bullmq: Number(stored?.bullmq ?? 0), at: now }
+          const stored = this.traceRow.get(row.trace) as { spans: number; bullmq: number; dropped: number } | undefined
+          t = {
+            spans: Number(stored?.spans ?? 0),
+            bullmq: Number(stored?.bullmq ?? 0),
+            dropped: Number(stored?.dropped ?? 0),
+          }
           traces.set(row.trace, t)
         }
-        if (t.spans >= TRACE_SPANS_MAX) {
+        if (t.spans >= (row.queue && row.job ? TRACE_JOB_SPANS_MAX : TRACE_SPANS_MAX)) {
           rejected++
+          t.dropped++
           continue
         }
         const r = this.insert.run(
@@ -172,7 +186,7 @@ export class TraceStore {
         // name a queue but no job, so no page could show them.
         if (row.queue && row.job) t.bullmq = 1
       }
-      for (const [id, t] of traces) this.upsertTrace.run(id, now, now, t.bullmq, t.spans)
+      for (const [id, t] of traces) this.upsertTrace.run(id, now, now, t.bullmq, t.spans, t.dropped)
       this.db.exec('COMMIT')
     } catch (error) {
       this.db.exec('ROLLBACK')
@@ -256,7 +270,7 @@ export class TraceStore {
   /** The job's spans for the Trace tab, with their attributes and events. */
   jobTrace(queue: string, job: string, opts: JobWindow): JobTraceResponse {
     const view = this.view(queue, job, opts, true)
-    if (!view) return { traceIds: opts.traceId ? [opts.traceId] : [], spans: [], hidden: 0, truncated: false }
+    if (!view) return { traceIds: opts.traceId ? [opts.traceId] : [], spans: [], hidden: 0, dropped: 0 }
     const rules = this.rules()
     const spans = view.shown.map((r): TraceSpan => ({
       id: r.id,
@@ -277,7 +291,7 @@ export class TraceStore {
         attributes: reread(e.attributes, rules),
       })),
     }))
-    return { traceIds: view.traceIds, spans, hidden: view.total - spans.length, truncated: view.truncated }
+    return { traceIds: view.traceIds, spans, hidden: view.total - spans.length, dropped: view.dropped }
   }
 
   /**
@@ -304,12 +318,12 @@ export class TraceStore {
         ids.add(r.trace)
     if (!ids.size) return undefined
     const columns = `trace, id, parent, name, kind, service, start, dur, error, message, queue, job, op${full ? ', attrs, events' : ''}`
-    const read = this.db.prepare(`SELECT ${columns} FROM spans WHERE trace = ? LIMIT ${TRACE_SPANS_MAX}`)
+    const read = this.db.prepare(`SELECT ${columns} FROM spans WHERE trace = ? LIMIT ${TRACE_JOB_SPANS_MAX}`)
     const rows: Row[] = []
-    let truncated = false
+    let dropped = 0
     for (const id of [...ids].slice(0, TRACES_PER_JOB)) {
       const part = read.all(id) as unknown as Row[]
-      if (part.length >= TRACE_SPANS_MAX) truncated = true
+      dropped += Number((this.traceRow.get(id) as { dropped: number } | undefined)?.dropped ?? 0)
       rows.push(...part.map((r) => ({ ...r, kind: Number(r.kind), start: Number(r.start), dur: Number(r.dur) })))
     }
     const byId = new Map(rows.map((r) => [key(r.trace, r.id), r]))
@@ -358,7 +372,7 @@ export class TraceStore {
       shown,
       depth,
       total: rows.length,
-      truncated,
+      dropped,
       culprit: culpritOf(mine, children),
     }
   }

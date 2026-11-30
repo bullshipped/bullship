@@ -16,7 +16,7 @@ import { W3CTraceContextPropagator } from '@opentelemetry/core'
 import { OTLPTraceExporter as JsonExporter } from '@opentelemetry/exporter-trace-otlp-http'
 import { OTLPTraceExporter as ProtoExporter } from '@opentelemetry/exporter-trace-otlp-proto'
 import { resourceFromAttributes } from '@opentelemetry/resources'
-import { SimpleSpanProcessor, TracerProvider } from '@opentelemetry/sdk-trace'
+import { BatchSpanProcessor, SimpleSpanProcessor, TracerProvider } from '@opentelemetry/sdk-trace'
 import { Queue, Worker, type Job } from 'bullmq'
 import { BullMQOtel, BullMQOTelSpan } from 'bullmq-otel'
 import { Hono } from 'hono'
@@ -31,7 +31,7 @@ import { otlpRoute } from '../src/otlp.ts'
 import { QueueService } from '../src/queues.ts'
 import { RedactionStore } from '../src/redaction.ts'
 import { RedisPool } from '../src/redis-pool.ts'
-import { PENDING_MS, TraceStore } from '../src/traces.ts'
+import { PENDING_MS, TRACE_SPANS_MAX, TraceStore } from '../src/traces.ts'
 
 const url = process.env.REDIS_URL || 'redis://localhost:6379'
 const prefix = `bstrace${process.pid}`
@@ -373,4 +373,37 @@ test('a job with its own trace never shows spans of a job with the same queue an
     view.spans.map((s) => s.name),
     ['process mine']
   )
+})
+
+test('a job that makes more calls than a trace keeps still shows its attempt, and says how many spans were not kept', async () => {
+  // A batching exporter, as apps use: spans go out as they end, so the attempt comes after its calls.
+  const batched = new TracerProvider({
+    resource: resourceFromAttributes({ 'service.name': 'importer' }),
+    spanProcessors: [new BatchSpanProcessor({ exporter: new ProtoExporter(exporterOpts), maxQueueSize: 10_000 })],
+  })
+  const tracer = batched.getTracer('importer')
+  const connection = { host: new URL(url).hostname, port: Number(new URL(url).port || 6379) }
+  const queue = new Queue('imports', { connection, prefix })
+  queues.push(queue)
+  const calls = TRACE_SPANS_MAX + 100
+  const job = await queue.add('import', {})
+  const worker = new Worker(
+    'imports',
+    async () => {
+      for (let i = 0; i < calls; i++) call(tracer, 'INSERT rows', { 'db.system': 'postgresql' })
+    },
+    { connection, prefix, telemetry: telemetry(tracer) }
+  )
+  queues.push(worker)
+  await finished(queue, job.id!, 'completed')
+  await batched.shutdown()
+
+  const detail = await get<JobDetail>(`/imports/jobs/${job.id}`)
+  assert.ok(detail.trace?.spans, 'the job page finds the trace')
+  const view = await get<JobTraceResponse>(`/imports/jobs/${job.id}/trace`)
+  assert.equal(view.spans.filter((s) => s.job === 'process').length, 1)
+  const kept = view.spans.length + view.hidden
+  // The calls stop at the limit; only the job's own spans go past it.
+  assert.ok(kept >= TRACE_SPANS_MAX && kept <= TRACE_SPANS_MAX + 5, `kept ${kept}`)
+  assert.ok(view.dropped >= 100 && view.dropped <= 105, `dropped ${view.dropped}`)
 })

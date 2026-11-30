@@ -3,7 +3,7 @@
 Bullship's releases, newest first. Upgrading is described in the docs under
 [Upgrading](https://bullship.app/docs/upgrading/).
 
-## Unreleased
+## 0.4.1 (2026-11-30)
 
 ### Sign-in
 - Settings › Activity records people joining, connecting or disconnecting Google or GitHub, as

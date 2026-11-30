@@ -998,6 +998,25 @@ export function JobPage({
               {note}
             </p>
           )}
+          {job?.deferredFailure && job.state !== 'failed' && job.state !== 'completed' && (
+            <p className="ji-note danger" role="status">
+              {job.deferredFailure.child ? (
+                <>
+                  Child{' '}
+                  <a
+                    className="mono"
+                    href={jobHref(conn, job.deferredFailure.child.queue, job.deferredFailure.child.id)}
+                  >
+                    {job.deferredFailure.child.queue} #{job.deferredFailure.child.id}
+                  </a>{' '}
+                  failed with failParentOnFailure
+                </>
+              ) : (
+                <span className="mono">{job.deferredFailure.text}</span>
+              )}
+              , so BullMQ fails this job as soon as a worker takes it. Retrying the child doesn't undo that.
+            </p>
+          )}
 
           {job && (
             <>

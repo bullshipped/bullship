@@ -80,7 +80,8 @@ return out
  * Returns: found(0/1), then [value, fullLength] pairs for data, opts, returnvalue, failedReason,
  * progress, then name, timestamp, processedOn, finishedOn, attempts made (atm, or attemptsMade
  * from BullMQ before 5), ats, delay, priority, parentKey, pb, whether the job's lock exists
- * ('1' or '0'; '' unless the job started and has not finished), logCount, the number of stored
+ * ('1' or '0'; '' unless the job started and has not finished), defa (a deferred failure, cut to
+ * 300 bytes), logCount, the number of stored
  * stack traces (-1 when unparsable), and [trace, fullLength] pairs for the newest 10 traces
  * (BullMQ stores one per failed attempt), each cut to 16 KB.
  * A worker holds "<job>:lock" while it runs the job and renews it (lockDuration, 30 s by
@@ -103,13 +104,14 @@ for _, field in ipairs({'data', 'opts', 'returnvalue', 'failedReason', 'progress
   out[#out + 1] = value
   out[#out + 1] = len
 end
-local f = redis.call('HMGET', key, 'name', 'timestamp', 'processedOn', 'finishedOn', 'atm', 'ats', 'delay', 'priority', 'parentKey', 'pb', 'attemptsMade')
+local f = redis.call('HMGET', key, 'name', 'timestamp', 'processedOn', 'finishedOn', 'atm', 'ats', 'delay', 'priority', 'parentKey', 'pb', 'attemptsMade', 'defa')
 local maxName = tonumber(ARGV[2])
 if f[1] and #f[1] > maxName then f[1] = string.sub(f[1], 1, maxName) .. '…' end
 f[5] = f[5] or f[11]
 f[11] = ''
 if f[3] and not f[4] then f[11] = tostring(redis.call('EXISTS', key .. ':lock')) end
-for i = 1, 11 do out[#out + 1] = f[i] or '' end
+f[12] = string.sub(f[12] or '', 1, 300)
+for i = 1, 12 do out[#out + 1] = f[i] or '' end
 out[#out + 1] = redis.call('LLEN', KEYS[2])
 local tlen = redis.call('HSTRLEN', key, 'stacktrace')
 local traces = {}
@@ -1003,39 +1005,102 @@ return cjson.encode(out)
 
 /**
  * Finds a queue's flow roots: parents with no parent of their own. KEYS[1] queue prefix
- * ("bull:<queue>:"), ARGV[1] max waiting-children parents read, ARGV[2] newest completed and
- * failed jobs read (each). A finished job is a flow root when it has any dependency key.
- * Returns JSON [[id, state, timestamp, finishedOn], ...].
+ * ("bull:<queue>:"). ARGV[1] max waiting-children parents read; ARGV[2] jobs read at the end of
+ * each of active, wait, paused, prioritized and delayed, where a parent goes once its children are
+ * done; ARGV[3] newest completed and failed jobs read (each); ARGV[4] and ARGV[5] the lowest
+ * finish time to read in completed and failed ('' reads the newest ARGV[3]); ARGV[6] a JSON array
+ * of ids found as roots before, each checked again wherever it is now. A job that is not waiting
+ * for children is a parent when it has any dependency key.
+ * Returns JSON { r = [[id, state, timestamp, finishedOn], ...], n = jobs read, c, f = newest
+ * finish time read in completed and failed ('' when none) }, state being waiting-children,
+ * queued (any of the five lists), completed or failed. Finished roots older than the newest
+ * ARGV[3] of their set are left out.
  */
 export const FLOW_ROOTS = `
 local base = KEYS[1]
-local out = {}
-for _, id in ipairs(redis.call('ZRANGE', base .. 'waiting-children', 0, tonumber(ARGV[1]) - 1)) do
-  local f = redis.call('HMGET', base .. id, 'parentKey', 'timestamp')
-  if not f[1] or f[1] == '' then out[#out + 1] = { id, 'waiting-children', tonumber(f[2]) or 0, 0 } end
+local runCap, listCap, finCap = tonumber(ARGV[1]), tonumber(ARGV[2]), tonumber(ARGV[3])
+local out, seen, n = {}, {}, 0
+local function add(id, state, ts, fin)
+  seen[id] = true
+  out[#out + 1] = { id, state, tonumber(ts) or 0, tonumber(fin) or 0 }
 end
-for _, state in ipairs({ 'completed', 'failed' }) do
-  local ids = redis.call('ZREVRANGE', base .. state, 0, tonumber(ARGV[2]) - 1)
-  for _, id in ipairs(ids) do
-    local k = base .. id
-    if redis.call('EXISTS', k .. ':processed', k .. ':dependencies', k .. ':unsuccessful', k .. ':failed') > 0 then
-      local f = redis.call('HMGET', k, 'parentKey', 'timestamp', 'finishedOn')
-      if not f[1] or f[1] == '' then out[#out + 1] = { id, state, tonumber(f[2]) or 0, tonumber(f[3]) or 0 } end
+-- A parent that is not waiting for children: one of its dependency keys exists.
+local function parentRoot(id, state)
+  n = n + 1
+  local k = base .. id
+  if redis.call('EXISTS', k .. ':processed', k .. ':dependencies', k .. ':unsuccessful', k .. ':failed') == 0 then return end
+  local f = redis.call('HMGET', k, 'parentKey', 'timestamp', 'finishedOn')
+  if f[2] and (not f[1] or f[1] == '') then add(id, state, f[2], f[3]) end
+end
+
+for _, id in ipairs(redis.call('ZRANGE', base .. 'waiting-children', 0, runCap - 1)) do
+  n = n + 1
+  local f = redis.call('HMGET', base .. id, 'parentKey', 'timestamp')
+  if not f[1] or f[1] == '' then add(id, 'waiting-children', f[2], 0) end
+end
+
+local marks, cutoff = {}, {}
+for i, state in ipairs({ 'completed', 'failed' }) do
+  local key, after = base .. state, ARGV[3 + i]
+  local ids
+  if after == '' then ids = redis.call('ZREVRANGE', key, 0, finCap - 1, 'WITHSCORES')
+  else ids = redis.call('ZREVRANGEBYSCORE', key, '+inf', after, 'WITHSCORES', 'LIMIT', 0, finCap) end
+  marks[i] = ids[2] or ''
+  for j = 1, #ids, 2 do if not seen[ids[j]] then parentRoot(ids[j], state) end end
+  local edge = redis.call('ZREVRANGE', key, finCap - 1, finCap - 1, 'WITHSCORES')
+  cutoff[state] = tonumber(edge[2]) or -math.huge
+end
+
+-- BullMQ moves a parent whose children are done to the right end of wait (or to prioritized or
+-- delayed), and a worker takes it from there.
+local windows = {
+  { 'LRANGE', 'active', 0, listCap - 1 },
+  { 'LRANGE', 'wait', -listCap, -1 },
+  { 'LRANGE', 'paused', -listCap, -1 },
+  { 'ZRANGE', 'prioritized', 0, listCap - 1 },
+  { 'ZRANGE', 'delayed', 0, listCap - 1 },
+}
+for _, w in ipairs(windows) do
+  for _, id in ipairs(redis.call(w[1], base .. w[2], w[3], w[4])) do
+    if not seen[id] then parentRoot(id, 'queued') end
+  end
+end
+
+for _, id in ipairs(cjson.decode(ARGV[6])) do
+  if not seen[id] then
+    n = n + 1
+    local f = redis.call('HMGET', base .. id, 'parentKey', 'timestamp', 'finishedOn')
+    if f[2] and (not f[1] or f[1] == '') then
+      if redis.call('ZSCORE', base .. 'waiting-children', id) then add(id, 'waiting-children', f[2], 0)
+      else
+        local state = 'queued'
+        for _, s in ipairs({ 'completed', 'failed' }) do
+          local score = redis.call('ZSCORE', base .. s, id)
+          if score then state = tonumber(score) >= cutoff[s] and s or nil break end
+        end
+        if state then add(id, state, f[2], state == 'queued' and 0 or f[3]) end
+      end
     end
   end
 end
-if #out == 0 then return '[]' end
-return cjson.encode(out)
+return cjson.encode({ r = out, n = n, c = marks[1], f = marks[2] })
 `
 
 /**
  * Walks one flow, depth first. KEYS[1] root job key. ARGV[1] key prefix ("bull"), ARGV[2] max
- * nodes, ARGV[3] children above which a parent's children are summed per job name instead of
- * listed, ARGV[4] max children read for those sums.
- * Each node: { k, q, id, n, ts, p, f, a, at, s, r, d, pi, l, fl, dl, g }: key, queue, id, name,
- * timestamp, processedOn, finishedOn, attemptsMade, max attempts, state, first line of the
+ * nodes, ARGV[3] children above which a parent's children are summed per queue and job name
+ * instead of listed (per queue alone when that makes more than ARGV[3] groups), ARGV[4] max
+ * children read for those sums: the rest are counted (SCARD, HLEN, ZCARD), not read, so a parent
+ * with a million children costs no more than one with ARGV[4]. Failed children are read first.
+ * Each node: { k, q, id, n, ts, p, f, a, at, s, r, d, pi, l, fl, dl, df, g }: key, queue, id,
+ * name, timestamp, processedOn, finishedOn, attemptsMade, max attempts, state, first line of the
  * reason, depth, parent index (0 for the root), which parent list it is in (u unprocessed,
- * p processed, i ignored, f failed), failure flags, delay, and fan-out groups.
+ * p processed, i ignored, f failed), failure flags, delay, BullMQ's deferred failure (defa: a
+ * child with failParentOnFailure failed, so the job fails when a worker takes it), and fan-out
+ * groups { q, n, c, done, run, fail, s, e, ps, id, x }: queue ('' for the children not read), job
+ * name ('' for mixed names), count, done, running, failed, earliest added, latest finished,
+ * earliest started, the id when it is one job, and x = { u = , f = } the first failed child read
+ * that its parent still waits for (u) or that failed the parent (f), as a node without k, d, pi.
  */
 export const FLOW_TREE = `
 local prefix = ARGV[1]
@@ -1065,13 +1130,112 @@ local function stateOf(base, id, p, f)
   return 'waiting'
 end
 
+-- The fields of one job hash a node shows.
+local function fill(node, key, base, id)
+  local h = redis.call('HMGET', key, 'name', 'timestamp', 'processedOn', 'finishedOn', 'atm', 'opts', 'failedReason', 'parent', 'delay', 'defa', 'attemptsMade')
+  -- BullMQ before 5 wrote attemptsMade instead of atm.
+  h[5] = h[5] or h[11]
+  if not h[1] then
+    node.s = 'missing'
+    node.n = ''
+    return node
+  end
+  local p, f = h[3] or '', h[4] or ''
+  node.n = h[1]
+  node.ts = tonumber(h[2]) or 0
+  node.p = tonumber(p) or 0
+  node.f = tonumber(f) or 0
+  node.a = tonumber(h[5]) or 0
+  node.dl = tonumber(h[9]) or 0
+  node.s = stateOf(base, id, p, f)
+  if h[10] and h[10] ~= '' then node.df = string.sub(h[10], 1, 300) end
+  if h[7] and h[7] ~= '' then
+    local nl = string.find(h[7], '\\n', 1, true)
+    node.r = string.sub(h[7], 1, math.min(nl and nl - 1 or #h[7], 300))
+  end
+  if h[6] then
+    local ok, o = pcall(cjson.decode, h[6])
+    if ok and type(o) == 'table' and type(o.attempts) == 'number' then node.at = o.attempts end
+  end
+  if h[8] then
+    local ok, o = pcall(cjson.decode, h[8])
+    if ok and type(o) == 'table' then
+      local fl = ''
+      for _, flag in ipairs({ 'fpof', 'idof', 'rdof', 'cpof' }) do if o[flag] then fl = fl .. flag .. ' ' end end
+      node.fl = fl
+    end
+  end
+  return node
+end
+
+-- Up to max members of a set or hash, by SSCAN or HSCAN, without the hash values when Redis 7.4+ allows.
+local function scan(cmd, key, max, list, tag)
+  local cursor, got, seen = '0', 0, {}
+  repeat
+    local r
+    if cmd == 'HSCAN' then
+      r = redis.pcall('HSCAN', key, cursor, 'COUNT', 100, 'NOVALUES')
+      if type(r) == 'table' and r.err then
+        r = redis.call('HSCAN', key, cursor, 'COUNT', 100)
+        local keys = {}
+        for i = 1, #r[2], 2 do keys[#keys + 1] = r[2][i] end
+        r[2] = keys
+      end
+    else
+      r = redis.call('SSCAN', key, cursor, 'COUNT', 100)
+    end
+    cursor = r[1]
+    for _, k in ipairs(r[2]) do
+      if got < max and not seen[k] then
+        seen[k] = true
+        got = got + 1
+        list[#list + 1] = { k, tag }
+      end
+    end
+  until cursor == '0' or got >= max
+  return got
+end
+
+-- A parent's children: every one when there are at most fanout, else up to groupMax, failed ones
+-- first. Returns the list and, per parent list, how many were not read.
 local function children(key)
+  local sizes = {
+    u = redis.call('SCARD', key .. ':dependencies'),
+    p = redis.call('HLEN', key .. ':processed'),
+    i = redis.call('HLEN', key .. ':failed'),
+    f = redis.call('ZCARD', key .. ':unsuccessful'),
+  }
+  local total = sizes.u + sizes.p + sizes.i + sizes.f
   local list = {}
-  for _, k in ipairs(redis.call('SMEMBERS', key .. ':dependencies')) do list[#list + 1] = { k, 'u' } end
-  for _, k in ipairs(redis.call('HKEYS', key .. ':processed')) do list[#list + 1] = { k, 'p' } end
-  for _, k in ipairs(redis.call('HKEYS', key .. ':failed')) do list[#list + 1] = { k, 'i' } end
-  for _, k in ipairs(redis.call('ZRANGE', key .. ':unsuccessful', 0, -1)) do list[#list + 1] = { k, 'f' } end
-  return list
+  if total <= fanout then
+    for _, k in ipairs(redis.call('SMEMBERS', key .. ':dependencies')) do list[#list + 1] = { k, 'u' } end
+    for _, k in ipairs(redis.call('HKEYS', key .. ':processed')) do list[#list + 1] = { k, 'p' } end
+    for _, k in ipairs(redis.call('HKEYS', key .. ':failed')) do list[#list + 1] = { k, 'i' } end
+    for _, k in ipairs(redis.call('ZRANGE', key .. ':unsuccessful', 0, -1)) do list[#list + 1] = { k, 'f' } end
+    return list, nil
+  end
+  local left = groupMax
+  local read = { u = 0, p = 0, i = 0, f = 0 }
+  if left > 0 and sizes.f > 0 then
+    for _, k in ipairs(redis.call('ZRANGE', key .. ':unsuccessful', 0, left - 1)) do list[#list + 1] = { k, 'f' } end
+    read.f = #list
+    left = groupMax - #list
+  end
+  if left > 0 and sizes.i > 0 then read.i = scan('HSCAN', key .. ':failed', left, list, 'i') left = left - read.i end
+  if left > 0 and sizes.u > 0 then read.u = scan('SSCAN', key .. ':dependencies', left, list, 'u') left = left - read.u end
+  if left > 0 and sizes.p > 0 then read.p = scan('HSCAN', key .. ':processed', left, list, 'p') end
+  return list, { u = sizes.u - read.u, p = sizes.p - read.p, i = sizes.i - read.i, f = sizes.f - read.f }
+end
+
+local function group(groups, order, q, name, id)
+  local gk = q .. '\\0' .. name
+  local g = groups[gk]
+  if not g then
+    g = { q = q, n = name, c = 0, done = 0, run = 0, fail = 0, s = 0, e = 0, ps = 0, id = id }
+    groups[gk] = g
+    order[#order + 1] = gk
+  end
+  return g
 end
 
 local nodes = {}
@@ -1084,74 +1248,65 @@ while #stack > 0 do
   local q, id = split(key)
   if q then
     local base = prefix .. ':' .. q .. ':'
-    local h = redis.call('HMGET', key, 'name', 'timestamp', 'processedOn', 'finishedOn', 'atm', 'opts', 'failedReason', 'parent', 'delay', 'attemptsMade')
-    h[5] = h[5] or h[10]
-    local node = { k = key, q = q, id = id, d = item[2], pi = item[3], l = item[4] }
-    if not h[1] then
-      node.s = 'missing'
-      node.n = ''
-    else
-      local p, f = h[3] or '', h[4] or ''
-      node.n = h[1]
-      node.ts = tonumber(h[2]) or 0
-      node.p = tonumber(p) or 0
-      node.f = tonumber(f) or 0
-      node.a = tonumber(h[5]) or 0
-      node.dl = tonumber(h[9]) or 0
-      node.s = stateOf(base, id, p, f)
-      if h[7] and h[7] ~= '' then
-        local nl = string.find(h[7], '\\n', 1, true)
-        node.r = string.sub(h[7], 1, math.min(nl and nl - 1 or #h[7], 300))
-      end
-      if h[6] then
-        local ok, o = pcall(cjson.decode, h[6])
-        if ok and type(o) == 'table' and type(o.attempts) == 'number' then node.at = o.attempts end
-      end
-      if h[8] then
-        local ok, o = pcall(cjson.decode, h[8])
-        if ok and type(o) == 'table' then
-          local fl = ''
-          for _, flag in ipairs({ 'fpof', 'idof', 'rdof', 'cpof' }) do if o[flag] then fl = fl .. flag .. ' ' end end
-          node.fl = fl
-        end
-      end
-    end
+    local node = fill({ k = key, q = q, id = id, d = item[2], pi = item[3], l = item[4] }, key, base, id)
     nodes[#nodes + 1] = node
     local index = #nodes
-    local kids = children(key)
-    if #kids > fanout then
+    local kids, rest = children(key)
+    if rest then
       local groups, order = {}, {}
       for i = 1, #kids do
         local ck, list = kids[i][1], kids[i][2]
-        local gname, st, cp, cf, cts = '', 'waiting', 0, 0, 0
-        if i <= groupMax then
-          local cq, cid = split(ck)
-          local ch = redis.call('HMGET', ck, 'name', 'processedOn', 'finishedOn', 'timestamp')
-          gname = ch[1] or '?'
-          cp, cf, cts = tonumber(ch[2]) or 0, tonumber(ch[3]) or 0, tonumber(ch[4]) or 0
-          if list == 'p' then st = 'completed'
-          elseif list == 'u' and cq then st = stateOf(prefix .. ':' .. cq .. ':', cid, ch[2] or '', ch[3] or '')
-          else st = 'failed' end
-        else
-          gname = '…'
-          if list == 'p' then st = 'completed' elseif list ~= 'u' then st = 'failed' end
-        end
-        local g = groups[gname]
-        if not g then
-          g = { n = gname, c = 0, done = 0, run = 0, fail = 0, s = 0, e = 0, ps = 0 }
-          groups[gname] = g
-          order[#order + 1] = gname
-        end
+        local cq, cid = split(ck)
+        local cbase = prefix .. ':' .. (cq or '') .. ':'
+        local ch = redis.call('HMGET', ck, 'name', 'processedOn', 'finishedOn', 'timestamp')
+        local cp, cf, cts = tonumber(ch[2]) or 0, tonumber(ch[3]) or 0, tonumber(ch[4]) or 0
+        local st = 'failed'
+        if list == 'p' then st = 'completed'
+        elseif list == 'u' and cq then st = stateOf(cbase, cid, ch[2] or '', ch[3] or '') end
+        local g = group(groups, order, cq or '', ch[1] or '?', cid)
         g.c = g.c + 1
+        if g.c > 1 then g.id = nil end
         if st == 'completed' then g.done = g.done + 1
         elseif st == 'active' then g.run = g.run + 1
         elseif st == 'failed' then g.fail = g.fail + 1 end
         if cts > 0 and (g.s == 0 or cts < g.s) then g.s = cts end
         if cf > g.e then g.e = cf end
         if cp > 0 and (g.ps == 0 or cp < g.ps) then g.ps = cp end
+        -- A failed child still in dependencies holds its parent; one in unsuccessful failed it.
+        if st == 'failed' and cq and (list == 'u' or list == 'f') then
+          g.x = g.x or {}
+          if not g.x[list] then g.x[list] = fill({ q = cq, id = cid, l = list }, ck, cbase, cid) end
+        end
+      end
+      -- Unique names (one per order, say) make a group per child: sum them per queue instead.
+      if #order > fanout then
+        local byQueue, qorder = {}, {}
+        for _, gk in ipairs(order) do
+          local g = groups[gk]
+          local m = group(byQueue, qorder, g.q, '', g.id)
+          m.c = m.c + g.c
+          if m.c > 1 then m.id = nil end
+          m.done, m.run, m.fail = m.done + g.done, m.run + g.run, m.fail + g.fail
+          if g.s > 0 and (m.s == 0 or g.s < m.s) then m.s = g.s end
+          if g.e > m.e then m.e = g.e end
+          if g.ps > 0 and (m.ps == 0 or g.ps < m.ps) then m.ps = g.ps end
+          if g.x then
+            m.x = m.x or {}
+            m.x.u = m.x.u or g.x.u
+            m.x.f = m.x.f or g.x.f
+          end
+        end
+        groups, order = byQueue, qorder
+      end
+      local unread = rest.u + rest.p + rest.i + rest.f
+      if unread > 0 then
+        local g = group(groups, order, '', '…', nil)
+        g.c = unread
+        g.done = rest.p
+        g.fail = rest.i + rest.f
       end
       local list = {}
-      for _, name in ipairs(order) do list[#list + 1] = groups[name] end
+      for _, gk in ipairs(order) do list[#list + 1] = groups[gk] end
       node.g = list
     else
       for i = #kids, 1, -1 do stack[#stack + 1] = { kids[i][1], item[2] + 1, index, kids[i][2] } end

@@ -111,18 +111,17 @@ export function FlowsPage({ conn, connName, params }: { conn: string; connName: 
   const set = (changes: Record<string, string | undefined>) => go(flowsHref(conn, withParams(params, changes)), true)
 
   // The table shows a snapshot, like the Jobs tab: each refresh updates the flows already on
-  // screen in place, and flows added since wait behind the "N new flows" pill, so rows never move
-  // under the reader. A new filter or page size shows its first answer at once.
+  // screen in place, and flows that appeared since wait behind the "N new flows" pill, so rows
+  // never move under the reader. A flow is new when it isn't on screen, however old its parent:
+  // a job becomes a parent when it adds a child, and a queue is read for flows after it is found.
+  // A new filter or page size shows its first answer at once.
   const latest = dataPath === path ? data : undefined
   const [snap, setSnap] = useState<{ path: string; data: FlowsResponse }>()
   if (latest && snap?.path !== path) setSnap({ path, data: latest })
   const byKey = new Map((latest?.flows ?? []).map((f) => [flowKey(f), f]))
   const flows = (snap?.data.flows ?? []).map((f) => byKey.get(flowKey(f)) ?? f)
   const onScreen = new Set(flows.map(flowKey))
-  const fresh =
-    latest && snap?.path === path
-      ? latest.flows.filter((f) => !onScreen.has(flowKey(f)) && f.timestamp > snap.data.now).length
-      : 0
+  const fresh = latest && snap?.path === path ? latest.flows.filter((f) => !onScreen.has(flowKey(f))).length : 0
   const insert = () => latest && setSnap({ path, data: latest })
   const [auto, setAuto] = useAutoUpdate()
   const [hovering, setHovering] = useState(false)
@@ -203,9 +202,7 @@ export function FlowsPage({ conn, connName, params }: { conn: string; connName: 
               <div className="stat">
                 <span className="stat-label">In progress</span>
                 <span className="stat-value">{formatCount(counts!.running + counts!.blocked)}</span>
-                <span className="stat-sub">
-                  parents in waiting-children · {formatCount(data.liveChildren)} child jobs
-                </span>
+                <span className="stat-sub">parents not finished · {formatCount(data.liveChildren)} child jobs</span>
               </div>
               <div className="stat">
                 <span className="stat-label">Blocked</span>
@@ -420,6 +417,8 @@ export function FlowsPage({ conn, connName, params }: { conn: string; connName: 
               <p className="wk-foot">
                 Every parent added with <code>FlowProducer</code> or <code>opts.parent</code>. Finished flows come from
                 each queue's newest {formatCount(data.scanned)} completed and failed jobs.
+                {data.unread > 0 &&
+                  ` ${formatCount(data.unread)} queue${data.unread === 1 ? ' is' : 's are'} not read for flows yet; the next refreshes read them.`}
               </p>
               {data.more && (
                 <button type="button" className="sm" onClick={() => setLimit((l) => l + PAGE)}>
@@ -520,7 +519,8 @@ function FlowSheet(props: {
               <>
                 <p>
                   <b>
-                    {d.name} #{shortId(d.id)} failed because a child failed.
+                    {d.name} #{shortId(d.id)}{' '}
+                    {d.rootState === 'failed' ? 'failed' : 'fails as soon as a worker takes it'} because a child failed.
                   </b>{' '}
                   <code>{c.name}</code> #{shortId(c.id)} on <code>{visibleName(c.queue)}</code> has{' '}
                   <code>failParentOnFailure</code>.
@@ -540,7 +540,9 @@ function FlowSheet(props: {
               title={
                 props.denied ||
                 (d.status === 'failed'
-                  ? 'Runs the child again. BullMQ does not move a failed parent back to waiting.'
+                  ? d.rootState === 'failed'
+                    ? 'Runs the child again. BullMQ does not move a failed parent back to waiting.'
+                    : 'Runs the child again. The parent still fails when a worker takes it.'
                   : undefined)
               }
               onClick={() => void props.retry(c.queue, c.id)}
@@ -681,7 +683,7 @@ function Waterfall({ conn, detail, now }: { conn: string; detail: FlowDetail; no
             {seg(g.count - g.done - g.running - g.failed, 'wait')}
           </span>
           <span className="fl-tag" style={tagAt(b)}>
-            {Math.round((g.done / g.count) * 100)}% done
+            {Math.floor((g.done / g.count) * 100)}% done
           </span>
         </>
       )
@@ -812,10 +814,18 @@ function Waterfall({ conn, detail, now }: { conn: string; detail: FlowDetail; no
                 </>
               ) : (
                 <>
-                  <Dot tone={r.group.done === r.group.count ? 'success' : r.group.running ? 'info' : 'idle'} />
-                  <span className="mono fl-name">
-                    {formatCount(r.group.count)} × {r.group.name}
-                  </span>
+                  <Dot
+                    tone={
+                      r.group.failed
+                        ? 'danger'
+                        : r.group.done === r.group.count
+                          ? 'success'
+                          : r.group.running
+                            ? 'info'
+                            : 'idle'
+                    }
+                  />
+                  <GroupName conn={conn} group={r.group} />
                 </>
               )}
             </span>
@@ -836,6 +846,32 @@ function Waterfall({ conn, detail, now }: { conn: string; detail: FlowDetail; no
         </div>
       )}
     </div>
+  )
+}
+
+/** A fan-out group's label: its job when it is one, else how many jobs of which name in which queue. */
+function GroupName({ conn, group: g }: { conn: string; group: NonNullable<FlowNode['groups']>[number] }) {
+  if (g.id && g.queue)
+    return (
+      <>
+        <a className="mono fl-name" href={jobHref(conn, g.queue, g.id)}>
+          {g.name}
+        </a>
+        <span className="faint" title={g.id}>
+          #{shortId(g.id)}
+        </span>
+      </>
+    )
+  if (!g.queue) return <span className="mono fl-name">{formatCount(g.count)} more, not read</span>
+  return (
+    <>
+      <span className="mono fl-name">
+        {formatCount(g.count)} × {g.name || 'jobs'}
+      </span>
+      <a className="faint mono" href={queueHref(conn, g.queue)}>
+        {g.queue}
+      </a>
+    </>
   )
 }
 

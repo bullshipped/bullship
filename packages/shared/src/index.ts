@@ -377,6 +377,11 @@ export interface JobDetail {
   parent?: { queue: string; id: string }
   /** How many child jobs this job has in flows, in any queue, whether or not they have run. */
   children: number
+  /**
+   * BullMQ's deferred failure (defa): a child with failParentOnFailure failed, so this job fails as
+   * soon as a worker takes it. The child, when the text names one.
+   */
+  deferredFailure?: { text: string; child?: { queue: string; id: string } }
   logCount: number
   /** processedBy: the worker's name option, or its connection name. */
   worker?: string
@@ -602,18 +607,33 @@ export interface FlowNode {
   failParent: boolean
   /** ignoreDependencyOnFailure, removeDependencyOnFailure or continueParentOnFailure. */
   letsParentGoOn: boolean
-  /** Children summed per job name, for a parent with too many to list. */
-  groups?: Array<{
-    name: string
-    count: number
-    done: number
-    running: number
-    failed: number
-    start?: number
-    end?: number
-    /** When the first of the children read started. */
-    started?: number
-  }>
+  /** BullMQ's deferred failure (defa), such as "child bull:q:7 failed": the job fails when a worker takes it. */
+  deferredFailure?: string
+  /** Children summed per queue and job name, for a parent with too many to list. */
+  groups?: FlowGroup[]
+}
+
+/** A failed child read for a fan-out group, without its place in the tree. */
+export type FlowChild = Omit<FlowNode, 'depth' | 'parent' | 'groups'>
+
+export interface FlowGroup {
+  /** '' for the children not read (LIMITS.flowGroupRead), whose queue isn't known. */
+  queue: string
+  /** '' when the children have different names, '…' for the children not read. */
+  name: string
+  count: number
+  done: number
+  running: number
+  failed: number
+  start?: number
+  end?: number
+  /** When the first of the children read started. */
+  started?: number
+  /** The job's id when the group is one job. */
+  id?: string
+  /** The first failed child read that its parent still waits for, and the first that failed its parent. */
+  waitsOn?: FlowChild
+  failedBy?: FlowChild
 }
 
 export type FlowStatus = 'running' | 'blocked' | 'failed' | 'completed'
@@ -626,12 +646,16 @@ export interface FlowSummary {
   timestamp: number
   finishedOn?: number
   children: { total: number; done: number; running: number; failed: number; waiting: number }
+  /** The root's own state: a parent whose children are done waits, runs or is delayed before it finishes. */
+  rootState: FlowNode['state']
+  /** The root's deferred failure (see FlowNode): it fails when a worker takes it, so the flow counts as failed. */
+  deferredFailure?: string
   /** Every queue in the flow, the root's first. */
   queues: string[]
   levels: number
   /** Children of the root that have not finished. */
   pending: number
-  /** The failed child a blocked parent waits for, or the child whose failParentOnFailure failed the root. */
+  /** The failed child a blocked parent waits for, or the child whose failParentOnFailure failed the root (or will: a root with a deferred failure counts as failed). */
   culprit?: {
     queue: string
     id: string
@@ -661,6 +685,8 @@ export interface FlowsResponse {
   medianMs?: number
   /** Newest finished jobs read per queue and state to find finished flows. */
   scanned: number
+  /** Queues not read for flows yet: each read is capped, and the next one goes on where it stopped. */
+  unread: number
 }
 
 export interface FlowDetail {

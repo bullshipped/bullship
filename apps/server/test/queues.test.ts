@@ -961,6 +961,51 @@ describe('flows', () => {
     assert.deepEqual([out.status, out.culprit?.id, out.children.failed], ['failed', 'c', 1])
   })
 
+  test('a fan-out group: its failed child blocks the parent, its queue counts, and a deferred failure fails the root', () => {
+    const group = { queue: 'kids', name: '', count: 2000, done: 1999, running: 0, failed: 1 }
+    const bad = { ...node({ id: 'k-1999', queue: 'kids', state: 'failed', attemptsMade: 1 }) }
+    const wide = summarizeFlow([{ ...root, groups: [{ ...group, waitsOn: bad }] }])
+    assert.deepEqual([wide.status, wide.culprit?.id, wide.queues], ['blocked', 'k-1999', ['q', 'kids']])
+    // Children not read have no queue: they don't add one.
+    assert.deepEqual(summarizeFlow([{ ...root, groups: [{ ...group, queue: '', failed: 0 }] }]).queues, ['q'])
+    // Children done, waiting for a worker, with a child that had failParentOnFailure: failed already.
+    const doomed = summarizeFlow([
+      { ...root, state: 'waiting', deferredFailure: 'child bull:q:c failed' },
+      node({ id: 'c', state: 'failed', failParent: true }),
+    ])
+    assert.deepEqual([doomed.status, doomed.rootState, doomed.culprit?.id], ['failed', 'waiting', 'c'])
+  })
+
+  test('the Flows page finds parents waiting for a worker, and reads a bounded number of a big parent’s children', async () => {
+    const base = `${prefix}:fq:`
+    const t = Date.now() - 60_000
+    await redis.hset(`${base}meta`, 'opts.maxLenEvents', '10000')
+    // A parent whose children are done waits in the wait list, not in waiting-children.
+    await redis.hset(`${base}ready`, { name: 'ready', data: '{}', opts: '{}', timestamp: t })
+    await redis.hset(`${base}ready:processed`, `${base}kid`, '1')
+    await redis.hset(`${base}kid`, { name: 'kid', data: '{}', opts: '{}', timestamp: t, parentKey: `${base}ready` })
+    await redis.zadd(`${base}completed`, t, 'kid')
+    await redis.rpush(`${base}wait`, 'ready')
+    // A big parent: more children than one read takes.
+    await redis.hset(`${base}big`, { name: 'big', data: '{}', opts: '{}', timestamp: t })
+    await redis.zadd(`${base}waiting-children`, t, 'big')
+    const many = LIMITS.flowGroupRead + 500
+    await redis.sadd(`${base}big:dependencies`, ...Array.from({ length: many }, (_, i) => `${base}b${i}`))
+
+    // Earlier tests found the queues before this one existed.
+    service.forgetQueues('t')
+    const { flows } = await service.flows('t', 50)
+    const ready = flows.find((f) => f.id === 'ready')
+    assert.deepEqual([ready?.status, ready?.rootState], ['running', 'waiting'])
+    const { nodes } = await service.flow('t', 'fq', 'big')
+    const groups = nodes[0].groups ?? []
+    assert.equal(
+      groups.reduce((n, g) => n + g.count, 0),
+      many
+    )
+    assert.equal(groups.find((g) => g.queue === '')?.count, 500)
+  })
+
   test('a flow lists each parent’s children by when they started, then the rest by when they were added', async () => {
     const base = `${prefix}:fo:`
     const t = Date.now() - 60_000

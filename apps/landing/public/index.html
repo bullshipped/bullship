@@ -487,6 +487,43 @@
         grid-template-columns: repeat(4, 1fr);
         margin-top: 16px;
       }
+      .bench-tabs {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+        margin-top: 40px;
+      }
+      .bench-tabs button {
+        height: 32px;
+        border: 0;
+        border-radius: 6px;
+        padding: 0 12px;
+        background: none;
+        color: var(--muted);
+        font: 500 14px var(--sans);
+        cursor: pointer;
+      }
+      .bench-tabs button:hover {
+        color: var(--fg);
+      }
+      .bench-tabs button[aria-selected='true'] {
+        background: var(--hover);
+        color: var(--fg);
+      }
+      .bench-panel > .scale,
+      .bench-panel > .bench {
+        margin-top: 16px;
+      }
+      .fill:not([data-w='0']) {
+        min-width: 2px;
+      }
+      .bench.three {
+        grid-template-columns: repeat(3, 1fr);
+      }
+      .bench.two {
+        grid-template-columns: repeat(2, 1fr);
+        margin-top: 16px;
+      }
       .bench.four .row {
         grid-template-columns: 72px 1fr 74px;
         gap: 10px;
@@ -513,6 +550,13 @@
       .row.na .val {
         font: 12px var(--sans);
         color: var(--faint);
+      }
+      .metric .x code {
+        font-size: 12px;
+      }
+      .method p {
+        margin: 0;
+        max-width: 720px;
       }
       .scale {
         border: 1px solid var(--border);
@@ -1531,6 +1575,8 @@
         }
         .bench,
         .bench.four,
+        .bench.two,
+        .bench.three,
         .steps,
         .agents,
         .more {
@@ -1737,179 +1783,464 @@
           Bullship does the work inside Redis and returns one page. Same Redis, same traffic, one after the other:
         </p>
 
-        <div class="scale">
-          <div class="scale-head">
-            <h3>Peak memory while the queue list refreshes, at 4 queues and at 301</h3>
-            <div class="legend">
-              <span><i class="few"></i>4 queues</span><span><i class="many"></i>301 queues</span>
+        <div class="bench-tabs" role="tablist" aria-label="Benchmark results">
+          <button role="tab" id="bt-memory" aria-controls="bp-memory" aria-selected="true">Memory</button>
+          <button role="tab" id="bt-search" aria-controls="bp-search" aria-selected="false" tabindex="-1">
+            Search
+          </button>
+          <button role="tab" id="bt-pages" aria-controls="bp-pages" aria-selected="false" tabindex="-1">
+            Pages and start
+          </button>
+          <button role="tab" id="bt-redis" aria-controls="bp-redis" aria-selected="false" tabindex="-1">
+            Redis load
+          </button>
+        </div>
+        <div class="bench-panel" id="bp-memory" role="tabpanel" aria-labelledby="bt-memory">
+          <div class="scale">
+            <div class="scale-head">
+              <h3>Peak memory while the queue list refreshes, at 4 queues and at 301</h3>
+              <div class="legend">
+                <span><i class="few"></i>4 queues</span><span><i class="many"></i>301 queues</span>
+              </div>
+            </div>
+            <div class="srow us">
+              <span class="who">Bullship</span>
+              <div class="pair">
+                <div class="track"><div class="fill few" data-w="85" data-max="831"></div></div>
+                <div class="track"><div class="fill" data-w="100" data-max="831"></div></div>
+              </div>
+              <span class="val">85 → 100 MB</span><span class="conn">1 → 1 Redis connection</span>
+            </div>
+            <div class="srow">
+              <span class="who">Bull Board</span>
+              <div class="pair">
+                <div class="track"><div class="fill few" data-w="85" data-max="831"></div></div>
+                <div class="track"><div class="fill" data-w="152" data-max="831"></div></div>
+              </div>
+              <span class="val">85 → 152 MB</span><span class="conn">1 → 1 Redis connection</span>
+            </div>
+            <div class="srow">
+              <span class="who">Durabull</span>
+              <div class="pair">
+                <div class="track"><div class="fill few" data-w="406" data-max="831"></div></div>
+                <div class="track"><div class="fill" data-w="831" data-max="831"></div></div>
+              </div>
+              <span class="val">406 → 831 MB</span><span class="conn">5 → 302 Redis connections</span>
+            </div>
+            <div class="srow">
+              <span class="who">Workbench</span>
+              <div class="pair">
+                <div class="track"><div class="fill few" data-w="73" data-max="831"></div></div>
+                <div class="track"><div class="fill" data-w="434" data-max="831"></div></div>
+              </div>
+              <span class="val">73 → 434 MB</span><span class="conn">10 → 604 Redis connections</span>
+            </div>
+            <div class="srow">
+              <span class="who">QueueDash</span>
+              <div class="pair">
+                <div class="track"><div class="fill few" data-w="111" data-max="831"></div></div>
+                <div class="track"><div class="fill" data-w="233" data-max="831"></div></div>
+              </div>
+              <span class="val">111 → 233 MB</span><span class="conn">4 → 301 Redis connections</span>
+            </div>
+            <div class="srow">
+              <span class="who">Bullpane</span>
+              <div class="pair">
+                <div class="track"><div class="fill few" data-w="115" data-max="831"></div></div>
+                <div class="track"><div class="fill" data-w="152" data-max="831"></div></div>
+              </div>
+              <span class="val">115 → 152 MB</span><span class="conn">1 → 1 Redis connection</span>
+            </div>
+            <div class="srow">
+              <span class="who">Bullstudio</span>
+              <div class="pair">
+                <div class="track"><div class="fill few" data-w="203" data-max="831"></div></div>
+                <div class="track"><div class="fill" data-w="364" data-max="831"></div></div>
+              </div>
+              <span class="val">203 → 364 MB</span><span class="conn">1 → 1 Redis connection</span>
             </div>
           </div>
-          <div class="srow us">
-            <span class="who">Bullship</span>
-            <div class="pair">
-              <div class="track"><div class="fill few" data-w="86" data-max="842"></div></div>
-              <div class="track"><div class="fill" data-w="96" data-max="842"></div></div>
+          <div class="bench two">
+            <div class="metric">
+              <h3>Memory at idle</h3>
+              <div class="row us">
+                <span class="who">Bullship</span>
+                <div class="track"><div class="fill" data-w="95"></div></div>
+                <span class="val">95 MB</span>
+              </div>
+              <div class="row">
+                <span class="who">Bull Board</span>
+                <div class="track"><div class="fill" data-w="131"></div></div>
+                <span class="val">131 MB</span>
+              </div>
+              <div class="row">
+                <span class="who">Durabull</span>
+                <div class="track"><div class="fill" data-w="418"></div></div>
+                <span class="val">418 MB</span>
+              </div>
+              <div class="row">
+                <span class="who">Workbench</span>
+                <div class="track"><div class="fill" data-w="152"></div></div>
+                <span class="val">152 MB</span>
+              </div>
+              <div class="row">
+                <span class="who">QueueDash</span>
+                <div class="track"><div class="fill" data-w="258"></div></div>
+                <span class="val">258 MB</span>
+              </div>
+              <div class="row">
+                <span class="who">Bullpane</span>
+                <div class="track"><div class="fill" data-w="197"></div></div>
+                <span class="val">197 MB</span>
+              </div>
+              <div class="row">
+                <span class="who">Bullstudio</span>
+                <div class="track"><div class="fill" data-w="239"></div></div>
+                <span class="val">239 MB</span>
+              </div>
+              <p class="x">Accounts and sign-in included</p>
             </div>
-            <span class="val">86 → 96 MB</span><span class="conn">1 → 1 Redis connection</span>
-          </div>
-          <div class="srow">
-            <span class="who">Bull Board</span>
-            <div class="pair">
-              <div class="track"><div class="fill few" data-w="118" data-max="842"></div></div>
-              <div class="track"><div class="fill" data-w="172" data-max="842"></div></div>
+            <div class="metric">
+              <h3>Memory, 5 people searching all 20,000 jobs</h3>
+              <div class="row us">
+                <span class="who">Bullship</span>
+                <div class="track"><div class="fill" data-w="108"></div></div>
+                <span class="val">108 MB</span>
+              </div>
+              <div class="row na">
+                <span class="who">Bull Board</span>
+                <div class="track"></div>
+                <span class="val">no search</span>
+              </div>
+              <div class="row">
+                <span class="who">Durabull</span>
+                <div class="track"><div class="fill" data-w="1964"></div></div>
+                <span class="val">1,964 MB</span>
+              </div>
+              <div class="row na">
+                <span class="who">Workbench</span>
+                <div class="track"></div>
+                <span class="val">50 jobs a state</span>
+              </div>
+              <div class="row na">
+                <span class="who">QueueDash</span>
+                <div class="track"></div>
+                <span class="val">newest 5,000</span>
+              </div>
+              <div class="row">
+                <span class="who">Bullpane</span>
+                <div class="track"><div class="fill" data-w="191"></div></div>
+                <span class="val">191 MB</span>
+              </div>
+              <div class="row">
+                <span class="who">Bullstudio</span>
+                <div class="track"><div class="fill" data-w="715"></div></div>
+                <span class="val">715 MB</span>
+              </div>
+              <p class="x"><b>18×</b> less than Durabull, each with its own full search</p>
             </div>
-            <span class="val">118 → 172 MB</span><span class="conn">1 → 1 Redis connection</span>
-          </div>
-          <div class="srow">
-            <span class="who">Durabull</span>
-            <div class="pair">
-              <div class="track"><div class="fill few" data-w="376" data-max="842"></div></div>
-              <div class="track"><div class="fill" data-w="842" data-max="842"></div></div>
-            </div>
-            <span class="val">376 → 842 MB</span><span class="conn">5 → 302 Redis connections</span>
           </div>
         </div>
-
-        <div class="bench">
-          <div class="metric">
-            <h3>Memory at idle</h3>
-            <div class="row us">
-              <span class="who">Bullship</span>
-              <div class="track"><div class="fill" data-w="96"></div></div>
-              <span class="val">96 MB</span>
+        <div class="bench-panel" id="bp-search" role="tabpanel" aria-labelledby="bt-search" hidden>
+          <div class="bench two">
+            <div class="metric">
+              <h3>Search 20,000 jobs by name</h3>
+              <div class="row us">
+                <span class="who">Bullship</span>
+                <div class="track"><div class="fill" data-w="74"></div></div>
+                <span class="val">74 ms</span>
+              </div>
+              <div class="row na">
+                <span class="who">Bull Board</span>
+                <div class="track"></div>
+                <span class="val">no search</span>
+              </div>
+              <div class="row">
+                <span class="who">Durabull</span>
+                <div class="track"><div class="fill" data-w="775"></div></div>
+                <span class="val">775 ms</span>
+              </div>
+              <div class="row na">
+                <span class="who">Workbench</span>
+                <div class="track"></div>
+                <span class="val">50 jobs a state</span>
+              </div>
+              <div class="row na">
+                <span class="who">QueueDash</span>
+                <div class="track"></div>
+                <span class="val">newest 5,000</span>
+              </div>
+              <div class="row na">
+                <span class="who">Bullpane</span>
+                <div class="track"></div>
+                <span class="val">with payloads →</span>
+              </div>
+              <div class="row">
+                <span class="who">Bullstudio</span>
+                <div class="track"><div class="fill" data-w="856"></div></div>
+                <span class="val">856 ms</span>
+              </div>
+              <p class="x"><b>10×</b> faster than Durabull, inside Redis</p>
             </div>
-            <div class="row">
-              <span class="who">Bull Board</span>
-              <div class="track"><div class="fill" data-w="128"></div></div>
-              <span class="val">128 MB</span>
+            <div class="metric">
+              <h3>Search 20,000 jobs for payload text</h3>
+              <div class="row us">
+                <span class="who">Bullship</span>
+                <div class="track"><div class="fill" data-w="277"></div></div>
+                <span class="val">277 ms</span>
+              </div>
+              <div class="row na">
+                <span class="who">Bull Board</span>
+                <div class="track"></div>
+                <span class="val">no search</span>
+              </div>
+              <div class="row">
+                <span class="who">Durabull</span>
+                <div class="track"><div class="fill" data-w="987"></div></div>
+                <span class="val">987 ms</span>
+              </div>
+              <div class="row na">
+                <span class="who">Workbench</span>
+                <div class="track"></div>
+                <span class="val">50 jobs a state</span>
+              </div>
+              <div class="row na">
+                <span class="who">QueueDash</span>
+                <div class="track"></div>
+                <span class="val">newest 5,000</span>
+              </div>
+              <div class="row">
+                <span class="who">Bullpane</span>
+                <div class="track"><div class="fill" data-w="983"></div></div>
+                <span class="val">983 ms</span>
+              </div>
+              <div class="row na">
+                <span class="who">Bullstudio</span>
+                <div class="track"></div>
+                <span class="val">names only</span>
+              </div>
+              <p class="x"><b>3×</b> faster than Bullpane and Durabull</p>
             </div>
-            <div class="row">
-              <span class="who">Durabull</span>
-              <div class="track"><div class="fill" data-w="414"></div></div>
-              <span class="val">414 MB</span>
-            </div>
-            <p class="x">Accounts and sign-in included</p>
-          </div>
-          <div class="metric">
-            <h3>A page of 100 failed jobs</h3>
-            <div class="row us">
-              <span class="who">Bullship</span>
-              <div class="track"><div class="fill" data-w="27"></div></div>
-              <span class="val">27 KB</span>
-            </div>
-            <div class="row">
-              <span class="who">Bull Board</span>
-              <div class="track"><div class="fill" data-w="1200"></div></div>
-              <span class="val">1,200 KB</span>
-            </div>
-            <div class="row">
-              <span class="who">Durabull</span>
-              <div class="track"><div class="fill" data-w="1032"></div></div>
-              <span class="val">1,032 KB</span>
-            </div>
-            <p class="x"><b>Payloads stay in Redis</b> until you open a job</p>
-          </div>
-          <div class="metric">
-            <h3>Memory, 5 people searching at once</h3>
-            <div class="row us">
-              <span class="who">Bullship</span>
-              <div class="track"><div class="fill" data-w="104"></div></div>
-              <span class="val">104 MB</span>
-            </div>
-            <div class="row na">
-              <span class="who">Bull Board</span>
-              <div class="track"></div>
-              <span class="val">no search</span>
-            </div>
-            <div class="row">
-              <span class="who">Durabull</span>
-              <div class="track"><div class="fill" data-w="2260"></div></div>
-              <span class="val">2,260 MB</span>
-            </div>
-            <p class="x"><b>22×</b> less across 20,000 jobs</p>
           </div>
         </div>
-
-        <div class="bench four">
-          <div class="metric">
-            <h3>Search 20,000 jobs by name</h3>
-            <div class="row us">
-              <span class="who">Bullship</span>
-              <div class="track"><div class="fill" data-w="103"></div></div>
-              <span class="val">103 ms</span>
+        <div class="bench-panel" id="bp-pages" role="tabpanel" aria-labelledby="bt-pages" hidden>
+          <div class="bench three">
+            <div class="metric">
+              <h3>A page of 100 failed jobs</h3>
+              <div class="row us">
+                <span class="who">Bullship</span>
+                <div class="track"><div class="fill" data-w="27"></div></div>
+                <span class="val">27 KB</span>
+              </div>
+              <div class="row">
+                <span class="who">Bull Board</span>
+                <div class="track"><div class="fill" data-w="1200"></div></div>
+                <span class="val">1,200 KB</span>
+              </div>
+              <div class="row">
+                <span class="who">Durabull</span>
+                <div class="track"><div class="fill" data-w="1032"></div></div>
+                <span class="val">1,032 KB</span>
+              </div>
+              <div class="row">
+                <span class="who">Workbench</span>
+                <div class="track"><div class="fill" data-w="1041"></div></div>
+                <span class="val">1,041 KB</span>
+              </div>
+              <div class="row">
+                <span class="who">QueueDash</span>
+                <div class="track"><div class="fill" data-w="1051"></div></div>
+                <span class="val">1,051 KB</span>
+              </div>
+              <div class="row">
+                <span class="who">Bullpane</span>
+                <div class="track"><div class="fill" data-w="241"></div></div>
+                <span class="val">241 KB</span>
+              </div>
+              <div class="row">
+                <span class="who">Bullstudio</span>
+                <div class="track"><div class="fill" data-w="34"></div></div>
+                <span class="val">34 KB</span>
+              </div>
+              <p class="x"><b>Payloads stay in Redis</b> until you open a job</p>
             </div>
-            <div class="row na">
-              <span class="who">Bull Board</span>
-              <div class="track"></div>
-              <span class="val">no search</span>
+            <div class="metric">
+              <h3>Open a page of failed jobs</h3>
+              <div class="row us">
+                <span class="who">Bullship</span>
+                <div class="track"><div class="fill" data-w="3"></div></div>
+                <span class="val">3 ms</span>
+              </div>
+              <div class="row">
+                <span class="who">Bull Board</span>
+                <div class="track"><div class="fill" data-w="36"></div></div>
+                <span class="val">36 ms</span>
+              </div>
+              <div class="row">
+                <span class="who">Durabull</span>
+                <div class="track"><div class="fill" data-w="14"></div></div>
+                <span class="val">14 ms</span>
+              </div>
+              <div class="row">
+                <span class="who">Workbench</span>
+                <div class="track"><div class="fill" data-w="9"></div></div>
+                <span class="val">9 ms</span>
+              </div>
+              <div class="row">
+                <span class="who">QueueDash</span>
+                <div class="track"><div class="fill" data-w="17"></div></div>
+                <span class="val">17 ms</span>
+              </div>
+              <div class="row">
+                <span class="who">Bullpane</span>
+                <div class="track"><div class="fill" data-w="5"></div></div>
+                <span class="val">5 ms</span>
+              </div>
+              <div class="row">
+                <span class="who">Bullstudio</span>
+                <div class="track"><div class="fill" data-w="6"></div></div>
+                <span class="val">6 ms</span>
+              </div>
+              <p class="x">Median of 10 loads</p>
             </div>
-            <div class="row">
-              <span class="who">Durabull</span>
-              <div class="track"><div class="fill" data-w="847"></div></div>
-              <span class="val">847 ms</span>
+            <div class="metric">
+              <h3>Start until every queue is listed</h3>
+              <div class="row us">
+                <span class="who">Bullship</span>
+                <div class="track"><div class="fill" data-w="306"></div></div>
+                <span class="val">306 ms</span>
+              </div>
+              <div class="row">
+                <span class="who">Bull Board</span>
+                <div class="track"><div class="fill" data-w="564"></div></div>
+                <span class="val">564 ms</span>
+              </div>
+              <div class="row">
+                <span class="who">Durabull</span>
+                <div class="track"><div class="fill" data-w="1790"></div></div>
+                <span class="val">1,790 ms</span>
+              </div>
+              <div class="row">
+                <span class="who">Workbench</span>
+                <div class="track"><div class="fill" data-w="4355"></div></div>
+                <span class="val">4,355 ms</span>
+              </div>
+              <div class="row">
+                <span class="who">QueueDash</span>
+                <div class="track"><div class="fill" data-w="1533"></div></div>
+                <span class="val">1,533 ms</span>
+              </div>
+              <div class="row">
+                <span class="who">Bullpane</span>
+                <div class="track"><div class="fill" data-w="1356"></div></div>
+                <span class="val">1,356 ms</span>
+              </div>
+              <div class="row">
+                <span class="who">Bullstudio</span>
+                <div class="track"><div class="fill" data-w="1441"></div></div>
+                <span class="val">1,441 ms</span>
+              </div>
+              <p class="x">From launch. Workbench and QueueDash include about 0.5 s of <code>docker run</code></p>
             </div>
-            <p class="x"><b>8×</b> faster, all inside Redis</p>
           </div>
-          <div class="metric">
-            <h3>Open a page of failed jobs</h3>
-            <div class="row us">
-              <span class="who">Bullship</span>
-              <div class="track"><div class="fill" data-w="4"></div></div>
-              <span class="val">4 ms</span>
+        </div>
+        <div class="bench-panel" id="bp-redis" role="tabpanel" aria-labelledby="bt-redis" hidden>
+          <div class="bench two">
+            <div class="metric">
+              <h3>Redis commands a minute, someone looking</h3>
+              <div class="row us">
+                <span class="who">Bullship</span>
+                <div class="track"><div class="fill" data-w="5108"></div></div>
+                <span class="val">5,108</span>
+              </div>
+              <div class="row">
+                <span class="who">Bull Board</span>
+                <div class="track"><div class="fill" data-w="122246"></div></div>
+                <span class="val">122,246</span>
+              </div>
+              <div class="row">
+                <span class="who">Durabull</span>
+                <div class="track"><div class="fill" data-w="103130"></div></div>
+                <span class="val">103,130</span>
+              </div>
+              <div class="row">
+                <span class="who">Workbench</span>
+                <div class="track"><div class="fill" data-w="1808"></div></div>
+                <span class="val">1,808</span>
+              </div>
+              <div class="row">
+                <span class="who">QueueDash</span>
+                <div class="track"><div class="fill" data-w="49114"></div></div>
+                <span class="val">49,114</span>
+              </div>
+              <div class="row">
+                <span class="who">Bullpane</span>
+                <div class="track"><div class="fill" data-w="366892"></div></div>
+                <span class="val">366,892</span>
+              </div>
+              <div class="row">
+                <span class="who">Bullstudio</span>
+                <div class="track"><div class="fill" data-w="1212648"></div></div>
+                <span class="val">1,212,648</span>
+              </div>
+              <p class="x">
+                Polled every 2.5 s for 5 minutes; Bullship 4,500–5,250 across runs. <b>Workbench is lower</b>: it keeps
+                every count in memory over 604 connections
+              </p>
             </div>
-            <div class="row">
-              <span class="who">Bull Board</span>
-              <div class="track"><div class="fill" data-w="39"></div></div>
-              <span class="val">39 ms</span>
+            <div class="metric">
+              <h3>Redis commands a minute, nobody looking</h3>
+              <div class="row us">
+                <span class="who">Bullship</span>
+                <div class="track"><div class="fill" data-w="619"></div></div>
+                <span class="val">619</span>
+              </div>
+              <div class="row">
+                <span class="who">Bull Board</span>
+                <div class="track"><div class="fill" data-w="828"></div></div>
+                <span class="val">828</span>
+              </div>
+              <div class="row">
+                <span class="who">Durabull</span>
+                <div class="track"><div class="fill" data-w="2"></div></div>
+                <span class="val">2</span>
+              </div>
+              <div class="row">
+                <span class="who">Workbench</span>
+                <div class="track"><div class="fill" data-w="1808"></div></div>
+                <span class="val">1,808</span>
+              </div>
+              <div class="row">
+                <span class="who">QueueDash</span>
+                <div class="track"><div class="fill" data-w="0"></div></div>
+                <span class="val">0</span>
+              </div>
+              <div class="row">
+                <span class="who">Bullpane</span>
+                <div class="track"><div class="fill" data-w="0"></div></div>
+                <span class="val">0</span>
+              </div>
+              <div class="row">
+                <span class="who">Bullstudio</span>
+                <div class="track"><div class="fill" data-w="0"></div></div>
+                <span class="val">0</span>
+              </div>
+              <p class="x">
+                Bullship reads every queue for 30 days of history and alerts; the tools at 0 keep neither. Bull Board
+                <code>--history</code>: 11,811. Durabull with one alert rule: 4,818
+              </p>
             </div>
-            <div class="row">
-              <span class="who">Durabull</span>
-              <div class="track"><div class="fill" data-w="15"></div></div>
-              <span class="val">15 ms</span>
-            </div>
-            <p class="x">Median of 10 loads</p>
-          </div>
-          <div class="metric">
-            <h3>Start until every queue is listed</h3>
-            <div class="row us">
-              <span class="who">Bullship</span>
-              <div class="track"><div class="fill" data-w="297"></div></div>
-              <span class="val">297 ms</span>
-            </div>
-            <div class="row">
-              <span class="who">Bull Board</span>
-              <div class="track"><div class="fill" data-w="542"></div></div>
-              <span class="val">542 ms</span>
-            </div>
-            <div class="row">
-              <span class="who">Durabull</span>
-              <div class="track"><div class="fill" data-w="1996"></div></div>
-              <span class="val">1,996 ms</span>
-            </div>
-            <p class="x">From launch, as a first page load sees it</p>
-          </div>
-          <div class="metric">
-            <h3>Memory after load, idle</h3>
-            <div class="row us">
-              <span class="who">Bullship</span>
-              <div class="track"><div class="fill" data-w="104"></div></div>
-              <span class="val">104 MB</span>
-            </div>
-            <div class="row">
-              <span class="who">Bull Board</span>
-              <div class="track"><div class="fill" data-w="172"></div></div>
-              <span class="val">172 MB</span>
-            </div>
-            <div class="row">
-              <span class="who">Durabull</span>
-              <div class="track"><div class="fill" data-w="417"></div></div>
-              <span class="val">417 MB</span>
-            </div>
-            <p class="x">5 s after the last request</p>
           </div>
         </div>
 
         <div class="method">
+          <p>
+            301 queues, one holding 20,000 failed jobs with 10 KB payloads (264 MB in Redis); the small run keeps that
+            queue and 3 others. Bullship 0.4.0 signed in (its 4-queue memory on 0.3.1), Bull Board CLI 9.14.0, Durabull
+            1.49.0, Workbench 0.9.1, QueueDash 4.2.1, Bullpane 0.7.1 (free), Bullstudio 2.5.5. Linux x64, 4 vCPU, Valkey
+            8.1, medians of three interleaved runs, 29–30 Nov 2026. Arena is left out: its queue list shows names
+            without counts.
+          </p>
           <a class="btn small" href="https://github.com/bullshipped/bullship/blob/main/bench/compare.ts"
             >Reproduce: <code>pnpm bench</code> →</a
           >
@@ -2202,7 +2533,7 @@
     </section>
 
     <section id="compare">
-      <div class="wrap narrow" style="max-width: 960px">
+      <div class="wrap narrow" style="max-width: 1120px">
         <div class="center">
           <div class="label">Compare</div>
           <h2>Why another BullMQ dashboard?</h2>
@@ -2215,42 +2546,99 @@
               <th class="us">Bullship</th>
               <th>Bull Board</th>
               <th>Durabull</th>
+              <th>Bullpane</th>
+              <th>QueueDash</th>
               <th>Taskforce.sh</th>
             </tr>
           </thead>
           <tbody>
             <tr>
               <th>How it runs</th>
-              <td class="us">Its own container</td>
+              <td class="us">Its own container, or <code>npx</code></td>
               <td>Mounted in your app, or a CLI</td>
               <td>Cloud first, or self-hosted</td>
+              <td>Its own container</td>
+              <td>Mounted in your app, or a container</td>
               <td>Hosted, or on-premises</td>
             </tr>
             <tr>
               <th>Memory under load</th>
               <td class="us"><span class="yes">Flat</span>, about 100 MB</td>
-              <td>About 175 MB as a CLI</td>
-              <td>Grows with Redis and users, to 1.8 GB</td>
+              <td>About 200 MB as a CLI</td>
+              <td>Grows with Redis and users, to 2 GB</td>
+              <td>About 190 MB</td>
+              <td>About 370 MB</td>
               <td>Runs on their servers</td>
             </tr>
             <tr>
+              <th>Redis commands a minute, page open</th>
+              <td class="us"><span class="yes">About 5,000</span></td>
+              <td>122,000</td>
+              <td>103,000</td>
+              <td>367,000</td>
+              <td>49,000</td>
+              <td>Not measured</td>
+            </tr>
+            <tr>
+              <th>Redis connections at 301 queues</th>
+              <td class="us"><span class="yes">1</span></td>
+              <td>1</td>
+              <td>302</td>
+              <td>1</td>
+              <td>301</td>
+              <td>Not measured</td>
+            </tr>
+            <tr>
+              <th>Search every job</th>
+              <td class="us"><span class="yes">Yes</span>, inside Redis</td>
+              <td>Only with your own index</td>
+              <td>Yes, loads every job into memory</td>
+              <td>Yes, inside Redis</td>
+              <td>Newest 5,000</td>
+              <td>Not checked</td>
+            </tr>
+            <tr>
+              <th>Traces of a job</th>
+              <td class="us"><span class="yes">Yes</span>, OpenTelemetry</td>
+              <td>No</td>
+              <td>No</td>
+              <td>No</td>
+              <td>No</td>
+              <td>Not checked</td>
+            </tr>
+            <tr>
               <th>Database to run</th>
-              <td class="us"><span class="yes">None</span></td>
+              <td class="us"><span class="yes">None</span> (Postgres optional)</td>
               <td>None</td>
               <td>PGlite or Postgres</td>
+              <td>SQLite or MySQL</td>
+              <td>None</td>
               <td>Theirs</td>
             </tr>
             <tr>
               <th>Health, errors, alerts</th>
               <td class="us"><span class="yes">Yes</span></td>
-              <td>Viewer only</td>
+              <td>Viewer; metrics history with <code>--history</code></td>
               <td>Yes</td>
+              <td>Alerts in paid Pro</td>
+              <td>Alerts in paid hosted Pro</td>
               <td>Yes</td>
             </tr>
             <tr>
               <th>Accounts and roles</th>
               <td class="us"><span class="yes">Built in</span></td>
               <td>Bring your own</td>
+              <td>Yes</td>
+              <td>Paid Pro</td>
+              <td>One login, per-queue rules</td>
+              <td>Yes</td>
+            </tr>
+            <tr>
+              <th>Redis Cluster</th>
+              <td class="us">Not yet</td>
+              <td>Yes, and Sentinel</td>
+              <td>Not checked</td>
+              <td>Not checked</td>
               <td>Yes</td>
               <td>Yes</td>
             </tr>
@@ -2259,17 +2647,19 @@
               <td class="us"><span class="yes">Free</span>, Apache-2.0</td>
               <td>Free, MIT</td>
               <td>Free to self-host, cloud from $9/mo</td>
+              <td>Free core (MIT), Pro is paid</td>
+              <td>Free (MIT), hosted Pro is paid</td>
               <td>Paid, 15-day trial</td>
             </tr>
           </tbody>
         </table>
         <p class="fair center">
-          Bull Board is great when you want a viewer inside your own server. Checked 28 Nov 2026 against each project's
-          own docs. <a href="#sources">Sources ↓</a>
+          Bull Board is great when you want a viewer inside your own server, or need Redis Cluster today. Checked 29 Nov
+          2026 against each project's own docs and source. <a href="#sources">Sources ↓</a>
         </p>
         <ol class="sources" id="sources">
           <li>
-            Bull Board: mounting and the standalone CLI,
+            Bull Board: mounting, the standalone CLI and <code>--history</code>,
             <a href="https://felixmosh.github.io/bull-board/">felixmosh.github.io/bull-board</a>; MIT license,
             <a href="https://github.com/felixmosh/bull-board">github.com/felixmosh/bull-board</a>
           </li>
@@ -2277,9 +2667,17 @@
             Durabull: cloud, desktop and self-hosted with PGlite or PostgreSQL, pricing from $9/mo,
             <a href="https://durabull.io">durabull.io</a>
           </li>
+          <li>
+            Bullpane: MIT core with a paid Pro edition, SQLite or MySQL,
+            <a href="https://github.com/madmorett/bullpane">github.com/madmorett/bullpane</a>
+          </li>
+          <li>
+            QueueDash: MIT, a filter over the newest 5,000 jobs, hosted Pro for alerts,
+            <a href="https://github.com/alexbudure/queuedash">github.com/alexbudure/queuedash</a>
+          </li>
           <li>Taskforce.sh: hosted or on-premises, 15-day trial, <a href="https://taskforce.sh">taskforce.sh</a></li>
           <li>
-            Memory figures: the benchmark above,
+            Memory, Redis and search figures: the benchmark above,
             <a href="https://github.com/bullshipped/bullship/blob/main/bench/compare.ts">bench/compare.ts</a>
           </li>
         </ol>
@@ -2525,6 +2923,27 @@ claude mcp add --transport http bullship \
         )
         fills.forEach((f) => io.observe(f))
       }
+      // The Benchmark tabs show one group of cards at a time; arrow keys move between tabs.
+      const benchTabs = [...document.querySelectorAll('.bench-tabs [role=tab]')]
+      const showBench = (tab) => {
+        for (const t of benchTabs) {
+          const on = t === tab
+          t.setAttribute('aria-selected', on)
+          t.tabIndex = on ? 0 : -1
+          document.getElementById(t.getAttribute('aria-controls')).hidden = !on
+        }
+      }
+      benchTabs.forEach((tab, i) => {
+        tab.addEventListener('click', () => showBench(tab))
+        tab.addEventListener('keydown', (e) => {
+          const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key]
+          if (!step) return
+          const next = benchTabs[(i + step + benchTabs.length) % benchTabs.length]
+          showBench(next)
+          next.focus()
+        })
+      })
+
       // The hero's Docker / With your agent tabs swap the command box and the note under it.
       document.querySelectorAll('.cmd-tabs button').forEach((tab) =>
         tab.addEventListener('click', () => {

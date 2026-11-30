@@ -29,6 +29,19 @@ Bullship's releases, newest first. Upgrading is described in the docs under
   stays with its button as the page scrolls, puts the keyboard on its first item, and closes on
   Escape.
 
+### Sign-in
+- People can sign in with Google or GitHub, through an OAuth app your team makes for its own
+  Bullship: set `BULLSHIP_GOOGLE_CLIENT_ID` and `_SECRET`, or `BULLSHIP_GITHUB_CLIENT_ID` and
+  `_SECRET`, with `BULLSHIP_URL`. The sign-in page shows a button only for each one set up.
+- Nobody gets an account just by having a Google or GitHub account. People connect Google or
+  GitHub to their existing account from the menu under their name, signed in; an identity never
+  joins an account because the emails match. To let new people join on their own, as viewers, set
+  `BULLSHIP_GOOGLE_DOMAINS` (Google Workspace domains, checked by Google's signed `hd` claim) or
+  `BULLSHIP_GITHUB_ORG` (active members only, checked at every sign-in).
+- Google and GitHub never create the first account: the admin still comes from the welcome
+  screen or `BULLSHIP_ADMIN_EMAIL`. Bullship keeps none of the providers' tokens, and joining,
+  connecting and disconnecting are recorded in Settings › Activity.
+
 ## 0.3.2 (2026-11-29)
 
 ### Site

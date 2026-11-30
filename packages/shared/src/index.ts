@@ -530,8 +530,13 @@ export interface MeResponse {
   setup: boolean
   /** True when people can reset a forgotten password by email (BULLSHIP_SMTP_URL and BULLSHIP_URL set). */
   reset?: boolean
+  /** Sign-in with Google or GitHub, when the instance set up that provider. */
+  providers?: Provider[]
   user: { id: string; name: string; email: string; role: Role } | null
 }
+
+/** Where people can sign in besides a password. */
+export type Provider = 'google' | 'github'
 
 export * from './verdict.ts'
 export * from './grouping.ts'

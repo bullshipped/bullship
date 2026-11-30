@@ -20,6 +20,7 @@ import { ConnectionStore } from '../src/connections.ts'
 import { dbFiles, openPostgres, type Db } from '../src/db.ts'
 import { QueueService } from '../src/queues.ts'
 import { RedisPool } from '../src/redis-pool.ts'
+import { CLIENTS, routeProviders, startStandIn } from './stand-in.ts'
 
 type Need = 'public' | 'viewer' | 'operator' | 'admin'
 interface Rule {
@@ -147,6 +148,28 @@ const AUTH_ADMIN: Array<[string, string, object?]> = [
   ['POST', '/auth/admin/impersonate-user', { userId: 'x' }],
 ]
 
+// Google and GitHub sign-in: anyone may start one or come back from one, signed in or not, since
+// that is how people sign in. Connecting and disconnecting one need a session, whatever the role (an
+// API token can't); nobody here has one connected, so disconnecting answers 404. Provider tokens
+// aren't kept, so their endpoints aren't served at all.
+const AUTH_PROVIDER_OPEN: Array<[string, string, object?]> = [
+  ['POST', '/auth/sign-in/social', { provider: 'google' }],
+  ['POST', '/auth/sign-in/social', { provider: 'github' }],
+  ['GET', '/auth/callback/google?state=x&code=y'],
+  ['GET', '/auth/callback/github?state=x&code=y'],
+]
+const AUTH_PROVIDER_SESSION: Array<[string, string, object, number]> = [
+  ['POST', '/auth/link-social', { provider: 'google' }, 200],
+  ['POST', '/auth/link-social', { provider: 'github' }, 200],
+  ['POST', '/auth/unlink-account', { providerId: 'google' }, 404],
+]
+const AUTH_PROVIDER_CLOSED: Array<[string, string, object?]> = [
+  ['POST', '/auth/unlink-account', { providerId: 'credential' }],
+  ['POST', '/auth/get-access-token', { providerId: 'google' }],
+  ['POST', '/auth/refresh-token', { providerId: 'google' }],
+  ['GET', '/auth/account-info'],
+]
+
 // The README's MCP table.
 const TOOLS: Record<string, Rule> = {
   list_connections: V,
@@ -198,17 +221,23 @@ async function makeApp(viewerOnly: boolean) {
     pool,
     service,
     await ConnectionStore.open(conns, pool, { dataDir, files, editable: !viewerOnly }),
-    await createAuth({ enabled: !viewerOnly, viewerOnly, dataDir, db, files }),
+    // With Google and GitHub sign-in set up (against the stand-in), so their endpoints are served.
+    await createAuth({ enabled: !viewerOnly, viewerOnly, dataDir, db, files, url: base, providers: CLIENTS }),
     await AlertService.open(pool, service, { dataDir, db, files }),
     new ConnectionMonitor(pool, service),
     { dataDir }
   )
   return { api, app: new Hono().route('/api', api) }
 }
+const base = 'http://bullship.test'
+const standIn = await startStandIn()
+const unroute = routeProviders(standIn.origin)
 const signedIn = await makeApp(false)
 const visitors = await makeApp(true)
 
 after(async () => {
+  unroute()
+  await standIn.close()
   const keys = await redis.keys(`${prefix}:*`)
   if (keys.length) await redis.del(...keys)
   await pool.close()
@@ -217,7 +246,6 @@ after(async () => {
   for (const db of dbs) await db.close()
 })
 
-const base = 'http://bullship.test'
 interface Caller {
   name: string
   app: Hono
@@ -225,17 +253,22 @@ interface Caller {
   cookie?: string
   token?: { value: string; canDelete: boolean }
 }
-async function send(who: Caller, method: string, path: string, body?: unknown) {
-  const res = await who.app.request(`${base}/api${path}`, {
-    method,
-    headers: {
-      origin: base,
-      'content-type': 'application/json',
-      ...(who.cookie && { cookie: who.cookie }),
-      ...(who.token && { authorization: `Bearer ${who.token.value}` }),
+/** `from`: the client address, for calls that sign-in's rate limit (3 in 10 s per address) counts. */
+async function send(who: Caller, method: string, path: string, body?: unknown, from?: string) {
+  const res = await who.app.request(
+    `${base}/api${path}`,
+    {
+      method,
+      headers: {
+        origin: base,
+        'content-type': 'application/json',
+        ...(who.cookie && { cookie: who.cookie }),
+        ...(who.token && { authorization: `Bearer ${who.token.value}` }),
+      },
+      body: method === 'GET' || method === 'HEAD' ? undefined : JSON.stringify(body ?? {}),
     },
-    body: method === 'GET' || method === 'HEAD' ? undefined : JSON.stringify(body ?? {}),
-  })
+    from && { incoming: { socket: { remoteAddress: from, remoteFamily: 'IPv4', remotePort: 50000 } } }
+  )
   const text = await res.text()
   return {
     status: res.status,
@@ -351,6 +384,30 @@ test('Better Auth’s admin endpoints refuse everyone but an admin', async () =>
       const { status } = await send(who, method, path, body)
       if (status !== 401 && status !== 403) wrong.push(`${who.name}: ${method} ${path} got ${status}`)
     }
+  assert.deepEqual(wrong, [])
+})
+
+test('anyone may start a Google or GitHub sign-in and come back from one; only someone signed in connects one; provider tokens are served to nobody', async () => {
+  const wrong: string[] = []
+  let address = 0
+  for (const who of callers) {
+    for (const [method, path, body] of AUTH_PROVIDER_OPEN) {
+      const { status, text } = await send(who, method, path, body, `10.9.0.${++address}`)
+      // With sign-in off (a visitor) there is nothing to sign in to: Better Auth isn't served.
+      const expected = who.app === visitors.app ? [404] : path.includes('/callback/') ? [302] : [200]
+      if (!expected.includes(status)) wrong.push(`${who.name}: ${method} ${path} got ${status} ${text.slice(0, 80)}`)
+    }
+    for (const [method, path, body, signedInStatus] of AUTH_PROVIDER_SESSION) {
+      const { status, text } = await send(who, method, path, body)
+      const expected = who.app === visitors.app ? 404 : who.cookie ? signedInStatus : 401
+      if (status !== expected)
+        wrong.push(`${who.name}: ${method} ${path} got ${status}, expected ${expected} ${text.slice(0, 80)}`)
+    }
+    for (const [method, path, body] of AUTH_PROVIDER_CLOSED) {
+      const { status } = await send(who, method, path, body)
+      if (status !== 404) wrong.push(`${who.name}: ${method} ${path} got ${status}, expected 404`)
+    }
+  }
   assert.deepEqual(wrong, [])
 })
 

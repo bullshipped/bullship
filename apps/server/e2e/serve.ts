@@ -45,4 +45,19 @@ await reports.close()
 await connection.quit()
 
 process.env.BULLSHIP_DATA_DIR ||= mkdtempSync(join(tmpdir(), 'bullship-e2e-'))
+// BULLSHIP_STAND_IN_PORT: Google and GitHub sign-in, against test/stand-in.ts on that port. The
+// browser test sends the two providers' authorize pages there; Bullship's own requests go there too.
+if (process.env.BULLSHIP_STAND_IN_PORT) {
+  const { CLIENTS, PEOPLE, routeProviders, startStandIn } = await import('../test/stand-in.ts')
+  const standIn = await startStandIn({ port: Number(process.env.BULLSHIP_STAND_IN_PORT), people: PEOPLE })
+  routeProviders(standIn.origin)
+  process.env.BULLSHIP_GOOGLE_CLIENT_ID = CLIENTS.google.clientId
+  process.env.BULLSHIP_GOOGLE_CLIENT_SECRET = CLIENTS.google.clientSecret
+  process.env.BULLSHIP_GITHUB_CLIENT_ID = CLIENTS.github.clientId
+  process.env.BULLSHIP_GITHUB_CLIENT_SECRET = CLIENTS.github.clientSecret
+  // PEOPLE's acme.dev Workspace and acme organization may join; Mallory may not.
+  process.env.BULLSHIP_GOOGLE_DOMAINS ||= 'acme.dev'
+  process.env.BULLSHIP_GITHUB_ORG ||= 'acme'
+  process.env.BULLSHIP_URL ||= `http://localhost:${process.env.PORT}`
+}
 await import('../src/index.ts')

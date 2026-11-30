@@ -64,6 +64,7 @@ const auth = await startup(`opening ${where('auth.db')}`, () =>
     mail,
     apiToken: config.apiToken,
     admin: config.admin,
+    providers: config.providers,
   })
 )
 

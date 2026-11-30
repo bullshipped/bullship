@@ -1,16 +1,28 @@
 // Sign-in and roles, with Better Auth on Node's built-in SQLite (node:sqlite), so the server
 // stays plain JavaScript with no native modules. Accounts and sessions live in
 // <dataDir>/auth.db. The first account made on a new instance is the admin; after that only
-// admins add people (Settings › Users), so there is no public sign-up.
+// admins add people (Settings › Users), so there is no public sign-up. Google and GitHub sign in
+// people who connected them, and add people only from an allowlist (see providers.ts).
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomBytes } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import type { BetterAuthOptions } from 'better-auth'
 import type { Context, MiddlewareHandler } from 'hono'
-import { atLeast, ROLES, type MeResponse, type Role, type TokenRole } from '@bullship/shared'
+import {
+  atLeast,
+  ROLES,
+  type ActivityEntry,
+  type MeResponse,
+  type Provider,
+  type Role,
+  type TokenRole,
+} from '@bullship/shared'
 import { BoundedCache } from './cache.ts'
+import type { Providers } from './config.ts'
 import { DatabaseError, dirFiles, sqliteDb, type Db, type Files } from './db.ts'
 import type { Mailer } from './mail.ts'
+import { githubUserInfo, googleUserInfo, type Refusal } from './providers.ts'
 import { TokenStore } from './tokens.ts'
 
 export type User = NonNullable<MeResponse['user']> & {
@@ -32,6 +44,8 @@ export interface Auth {
   setup(): Promise<boolean>
   /** True when a forgotten password can be reset by email. */
   reset: boolean
+  /** The providers people can sign in with besides a password, in the order the page shows them. */
+  providers: Provider[]
   /** When each person was last active (their newest session) and who created this Bullship. */
   activity(): Promise<{ lastActive: Record<string, number>; firstUser?: string }>
   /** When the person last changed their password. */
@@ -85,6 +99,10 @@ export async function createAuth(opts: {
   apiToken?: { token: string; role: TokenRole }
   /** BULLSHIP_ADMIN_EMAIL and _PASSWORD: the first admin, made at start, so nobody can claim an empty Bullship. */
   admin?: { email: string; password: string; name: string }
+  /** Google and GitHub sign-in (BULLSHIP_GOOGLE_CLIENT_ID and the rest). Needs `url`. */
+  providers?: Providers
+  /** Records who joined or connected Google or GitHub, in Settings › Activity. */
+  activity?: (entry: Omit<ActivityEntry, 'id' | 'at'>) => Promise<void>
 }): Promise<Auth> {
   if (!opts.enabled) {
     return {
@@ -93,6 +111,7 @@ export async function createAuth(opts: {
       user: async () => (opts.viewerOnly ? VIEWER : NOBODY),
       setup: async () => false,
       reset: false,
+      providers: [],
       activity: async () => ({ lastActive: {} }),
       passwordChangedAt: async () => undefined,
     }
@@ -134,6 +153,25 @@ export async function createAuth(opts: {
   }
 
   const trusted = opts.trustedProxies ?? []
+  const providers = PROVIDERS.filter((p) => opts.providers?.[p])
+  if (providers.length && !opts.url) throw new Error('Google and GitHub sign-in need BULLSHIP_URL')
+  const root = opts.url?.replace(/\/$/, '')
+  // One Google or GitHub callback: why providers.ts refused it, and who it added, for the handler.
+  const flow = new AsyncLocalStorage<{ refused?: Refusal; joined?: string }>()
+  const refuse = (why: Refusal) => {
+    const store = flow.getStore()
+    if (store) store.refused = why
+    return null
+  }
+  const google = opts.providers?.google
+  const github = opts.providers?.github
+  const NAMES: Record<string, string> = { google: 'Google', github: 'GitHub' }
+  const record = async (userId: string, action: string, detail?: string) => {
+    const user = await db.get<{ name: string; email: string }>('SELECT name, email FROM "user" WHERE id = ?', userId)
+    await opts
+      .activity?.({ who: user?.name || user?.email || userId, userId, email: user?.email, action, detail })
+      .catch((e: Error) => console.error(`Recording "${action}" failed: ${e.message}`))
+  }
   const reset = !!(opts.mail && opts.url)
   const ac = createAccessControl(defaultStatements)
   const roles = {
@@ -187,13 +225,70 @@ export async function createAuth(opts: {
     telemetry: { enabled: false },
     logger: { level: 'error' },
     plugins: [admin({ ac, roles, defaultRole: 'viewer', adminRoles: ['admin'] })],
+    ...(providers.length && {
+      socialProviders: {
+        // select_account: someone signed in to several Google accounts picks one, rather than
+        // being signed in with whichever one Google used last.
+        // Signing up through a provider is open only with its allowlist, which providers.ts checks.
+        ...(google && {
+          google: {
+            clientId: google.clientId,
+            clientSecret: google.clientSecret,
+            prompt: 'select_account' as const,
+            disableSignUp: !google.domains,
+            getUserInfo: googleUserInfo({ clientId: google.clientId, domains: google.domains, refuse }),
+          },
+        }),
+        ...(github && {
+          github: {
+            clientId: github.clientId,
+            clientSecret: github.clientSecret,
+            // Only to ask GitHub whether the person is in BULLSHIP_GITHUB_ORG.
+            ...(github.org && { scope: ['read:org'] }),
+            disableSignUp: !github.org,
+            getUserInfo: githubUserInfo({ org: github.org, refuse }),
+          },
+        }),
+      },
+      // A sign-in that fails comes back to the app, whose sign-in page says why (?error=<code>).
+      onAPIError: { errorURL: `${root}/` },
+    }),
+    // A Google or GitHub identity never joins an account by its email: none of Bullship's emails is
+    // verified, and people change their own, so the address on an account says nothing about who
+    // owns it. It joins one only when its owner, signed in, connects it (link-social), which proves
+    // both sides; so the two emails needn't match.
+    account: { accountLinking: { disableImplicitLinking: true, allowDifferentEmails: true } },
     databaseHooks: {
+      // Sign-in needs only who someone is, so the provider's tokens are not kept: a stolen
+      // database or a script in the page can't use them on Google or GitHub.
+      account: {
+        create: {
+          before: async (account) => ({ data: withoutTokens(account) }),
+          after: async (account) => {
+            const store = flow.getStore()
+            if (!store || account.providerId === 'credential') return
+            const name = NAMES[account.providerId] ?? account.providerId
+            if (store.joined === account.userId)
+              await record(account.userId, `join with ${name}`, allowlist(account.providerId))
+            else await record(account.userId, `connect ${name}`)
+          },
+        },
+        update: { before: async (account) => ({ data: withoutTokens(account) }) },
+      },
       user: {
         create: {
-          // The first account is the admin. Sign-up is closed after it (see handler below).
-          before: async (user) => ({
-            data: { ...user, role: (await userCount()) === 0 ? 'admin' : (user as { role?: string }).role },
-          }),
+          // The first account is the admin. Sign-up is closed after it (see handler below), and
+          // Google and GitHub never make the first account: an allowlisted stranger would be admin.
+          before: async (user) => {
+            const first = (await userCount()) === 0
+            if (first && flow.getStore()) return false
+            // Otherwise the role an admin chose, or the plugin's default, viewer, for someone who joined.
+            return { data: { ...user, role: first ? 'admin' : (user as { role?: string }).role } }
+          },
+          after: async (user) => {
+            const store = flow.getStore()
+            if (store) store.joined = user.id
+          },
         },
       },
     },
@@ -259,9 +354,102 @@ export async function createAuth(opts: {
   // Better Auth's SQLite columns hold dates as ISO text or epoch ms, depending on the column.
   const ms = (v: unknown) =>
     typeof v === 'number' ? v : typeof v === 'string' ? Date.parse(v) : v instanceof Date ? v.getTime() : undefined
+  /**
+   * The request that starts a Google or GitHub sign-in, rebuilt from the provider's name alone.
+   * Better Auth would take the pages to return to, the scopes, extra authorization parameters and
+   * an ID token to sign in with from the body; here the server decides all of them, so a link
+   * someone is tricked into following can't send them, or their session, anywhere else.
+   */
+  const socialSignIn = async (request: Request): Promise<Request> => {
+    const body = (await request
+      .clone()
+      .json()
+      .catch(() => ({}))) as { provider?: unknown }
+    // An unknown or unconfigured name fails Better Auth's check and answers 404.
+    const provider = providers.find((p) => p === body.provider) ?? 'none'
+    const headers = new Headers(request.headers)
+    headers.delete('content-length')
+    return new Request(request.url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        provider,
+        callbackURL: `${root}/`,
+        // Better Auth adds ?error=<code>; via= says which provider it was about.
+        errorCallbackURL: `${root}/?via=${provider}`,
+        disableRedirect: true,
+      }),
+    })
+  }
+  /**
+   * A Google or GitHub callback. It never makes the first account (see the user hook), and when
+   * providers.ts refused the person, the page is told why instead of a generic failure.
+   */
+  const callback = async (request: Request): Promise<Response> => {
+    if ((await userCount()) === 0) return Response.redirect(`${root}/?error=no_admin_yet`, 302)
+    const store: { refused?: Refusal; joined?: string } = {}
+    const res = await flow.run(store, () => auth.handler(request))
+    const location = res.headers.get('location')
+    if (!store.refused || !location) return res
+    const to = new URL(location)
+    to.searchParams.set('error', store.refused)
+    const headers = new Headers(res.headers)
+    headers.set('location', to.toString())
+    return new Response(null, { status: res.status, headers })
+  }
+  /** Connect (link-social), rebuilt from the provider's name alone, as socialSignIn is. */
+  const connect = async (request: Request): Promise<Request> => {
+    const body = (await request
+      .clone()
+      .json()
+      .catch(() => ({}))) as { provider?: unknown }
+    const provider = providers.find((p) => p === body.provider) ?? 'none'
+    const headers = new Headers(request.headers)
+    headers.delete('content-length')
+    return new Request(request.url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        provider,
+        callbackURL: `${root}/?connected=${provider}`,
+        errorCallbackURL: `${root}/?via=${provider}&connect=1`,
+        disableRedirect: true,
+      }),
+    })
+  }
   const handle = async (original: Request, clientIp?: string): Promise<Response> => {
     const request = withClientIp(original, clientIp, trusted.length > 0)
     const path = new URL(request.url).pathname
+    if (path === '/api/auth/sign-in/social') return auth.handler(await socialSignIn(request))
+    if (path.startsWith('/api/auth/callback/')) return callback(request)
+    if (path === '/api/auth/link-social') return auth.handler(await connect(request))
+    // Disconnecting Google or GitHub; a password is changed or reset, never disconnected. Better
+    // Auth refuses to remove someone's last way to sign in.
+    if (path === '/api/auth/unlink-account') {
+      const { providerId } = (await request
+        .clone()
+        .json()
+        .catch(() => ({}))) as { providerId?: unknown }
+      if (!providers.some((p) => p === providerId)) return Response.json({ error: 'Not found' }, { status: 404 })
+      const session = await auth.api.getSession({ headers: request.headers })
+      if (!session) return Response.json({ error: 'Sign in first' }, { status: 401 })
+      const row = await db.get<{ id: string }>(
+        'SELECT id FROM "account" WHERE "userId" = ? AND "providerId" = ?',
+        session.user.id,
+        providerId as string
+      )
+      if (!row) return Response.json({ error: `${NAMES[providerId as string]} isn’t connected` }, { status: 404 })
+      const headers = new Headers(request.headers)
+      headers.delete('content-length')
+      const res = await auth.handler(
+        new Request(request.url, { method: 'POST', headers, body: JSON.stringify({ accountId: row.id }) })
+      )
+      if (res.ok) await record(session.user.id, `disconnect ${NAMES[providerId as string]}`)
+      return res
+    }
+    // Provider tokens aren't kept (see databaseHooks), so there is nothing to hand out.
+    if (/^\/api\/auth\/(get-access-token|refresh-token|account-info)$/.test(path))
+      return Response.json({ error: 'Not found' }, { status: 404 })
     if (path.startsWith('/api/auth/sign-up/')) {
       // Only the first account signs itself up; one at a time (see claimFirst).
       if ((await userCount()) > 0 || !(await claimFirst()))
@@ -314,11 +502,19 @@ export async function createAuth(opts: {
     return auth.handler(request)
   }
 
+  /** Which allowlist let someone join, for the activity log. */
+  function allowlist(providerId: string) {
+    if (providerId === 'google' && google?.domains) return `Google Workspace ${google.domains.join(', ')}`
+    if (providerId === 'github' && github?.org) return `GitHub organization ${github.org}`
+    return undefined
+  }
+
   return {
     enabled: true,
     tokens,
     setup: async () => (await userCount()) === 0,
     reset,
+    providers,
     async activity() {
       const rows = await db.all<{ userId: string; at: unknown }>(
         'SELECT "userId", max("updatedAt") AS at FROM "session" GROUP BY "userId"'
@@ -393,6 +589,17 @@ export async function createAuth(opts: {
   }
 }
 
+const PROVIDERS = ['google', 'github'] as const satisfies readonly Provider[]
+
+const withoutTokens = <T extends object>(account: T): T => ({
+  ...account,
+  accessToken: null,
+  refreshToken: null,
+  idToken: null,
+  accessTokenExpiresAt: null,
+  refreshTokenExpiresAt: null,
+})
+
 const CLIENT_IP = 'x-bullship-client-ip'
 /** How long a verified session is reused without asking Better Auth again. */
 const SESSION_CACHE_MS = 5_000
@@ -443,6 +650,7 @@ export async function me(auth: Auth, c: Context): Promise<MeResponse> {
     auth: auth.enabled,
     setup: await auth.setup(),
     ...(auth.reset && { reset: true }),
+    ...(auth.providers.length && { providers: auth.providers }),
     user: await auth.user(c.req.raw.headers),
   }
 }

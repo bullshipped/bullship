@@ -35,6 +35,10 @@ See [Connections](/docs/connections/) for examples.
 | `BULLSHIP_AUTH_SECRET` | generated | Signs sessions. When unset, a random one is saved as `auth-secret` in the data directory |
 | `BULLSHIP_URL` | from each request | The address people open, such as `https://bullship.example.com`. An `https` URL makes session cookies `Secure` and turns on HSTS. Links in alerts and password reset emails use it |
 | `BULLSHIP_ALLOWED_HOSTS` | | Host names people open Bullship at besides `BULLSHIP_URL`'s, comma-separated; `*` allows any (see [Security](/docs/security/#host-names)) |
+| `BULLSHIP_GOOGLE_CLIENT_ID`, `BULLSHIP_GOOGLE_CLIENT_SECRET` | | A Google OAuth client, for [sign-in with Google](/docs/auth-and-roles/#google). Needs `BULLSHIP_URL` |
+| `BULLSHIP_GITHUB_CLIENT_ID`, `BULLSHIP_GITHUB_CLIENT_SECRET` | | A GitHub OAuth app, for [sign-in with GitHub](/docs/auth-and-roles/#github). Needs `BULLSHIP_URL` |
+| `BULLSHIP_GOOGLE_DOMAINS` | | Google Workspace domains, comma-separated, whose people may [join with Google](/docs/auth-and-roles/#who-can-sign-in-with-them) on their own, as viewers |
+| `BULLSHIP_GITHUB_ORG` | | A GitHub organization whose active members may [join with GitHub](/docs/auth-and-roles/#who-can-sign-in-with-them) on their own, as viewers |
 | `BULLSHIP_TRUSTED_PROXIES` | | Addresses or CIDRs of your reverse proxies, comma-separated, so sign-in rate limits count the client address they forward |
 | `BULLSHIP_METRICS_TOKEN` | | The bearer token Prometheus sends to [`/api/metrics`](/docs/prometheus/) |
 | `BULLSHIP_API_TOKEN` | | An [API token](/docs/api-tokens/#a-token-from-the-environment) from the environment, `bsk_` and 32 to 96 letters or digits, for the API and MCP before anyone signs in |

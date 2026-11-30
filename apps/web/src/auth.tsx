@@ -1,11 +1,11 @@
 // Who is signed in, and what their role allows. AuthGate shows the sign-in page until there is
 // a user; any API call that answers 401 (session expired or revoked) sends the user back to it.
-import { Check, Eye, EyeOff, KeyRound, LogOut } from 'lucide-react'
+import { Check, CircleAlert, Eye, EyeOff, KeyRound, Link2, LogOut } from 'lucide-react'
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
-import { atLeast, type MeResponse, type Role } from '@bullship/shared'
+import { atLeast, type MeResponse, type Provider, type Role } from '@bullship/shared'
 import { api, formatAgo, usePolled } from './api.ts'
 import { Dialog, Field, InputBox } from './Dialog.tsx'
-import { ResetPasswordPage, SignInPage } from './SignInPage.tsx'
+import { GitHubMark, GoogleMark, PROVIDER_NAMES, providerError, ResetPasswordPage, SignInPage } from './SignInPage.tsx'
 
 export const SIGNED_OUT = 'bullship:signed-out'
 
@@ -38,7 +38,8 @@ export function AuthGate({ children }: { children: ReactNode }) {
   }
   if (error && !me) return <div className="error">{error}</div>
   if (!me) return null
-  if (me.auth && !me.user) return <SignInPage setup={me.setup} reset={me.reset} onSignedIn={() => void load()} />
+  if (me.auth && !me.user)
+    return <SignInPage setup={me.setup} reset={me.reset} providers={me.providers} onSignedIn={() => void load()} />
   return <Me.Provider value={me}>{children}</Me.Provider>
 }
 
@@ -62,9 +63,18 @@ export async function signOut() {
 
 /** The signed-in person at the bottom of the sidebar, with their role and Sign out. */
 export function UserMenu() {
-  const { auth, user } = useMe()
+  const { auth, user, providers = [] } = useMe()
   const [open, setOpen] = useState(false)
   const [changing, setChanging] = useState(false)
+  // Back from connecting Google or GitHub (?connected=… or ?connect=1&error=…): the dialog says how it went.
+  const [methods, setMethods] = useState<{ note?: string; bad?: boolean } | undefined>(() => {
+    const params = new URLSearchParams(location.search)
+    const connected = params.get('connected') as Provider | null
+    const failed = params.has('connect') ? providerError(location.search) : undefined
+    if (!connected && !failed) return undefined
+    history.replaceState(null, '', location.pathname + location.hash)
+    return failed ? { note: failed, bad: true } : { note: `${PROVIDER_NAMES[connected!] ?? 'It'} is connected.` }
+  })
   const ref = useRef<HTMLDivElement>(null)
   useEffect(() => {
     if (!open) return
@@ -109,6 +119,12 @@ export function UserMenu() {
             <KeyRound size={14} aria-hidden="true" />
             Change password…
           </button>
+          {providers.length > 0 && (
+            <button type="button" role="menuitem" onClick={() => (setOpen(false), setMethods({}))}>
+              <Link2 size={14} aria-hidden="true" />
+              {providers.map((p) => PROVIDER_NAMES[p]).join(' and ')}…
+            </button>
+          )}
           <button type="button" role="menuitem" onClick={() => void signOut()}>
             <LogOut size={14} aria-hidden="true" />
             Sign out
@@ -116,7 +132,96 @@ export function UserMenu() {
         </div>
       )}
       {changing && <ChangePasswordDialog onClose={() => setChanging(false)} onChanged={() => setChanging(false)} />}
+      {methods && <SignInMethodsDialog providers={providers} {...methods} onClose={() => setMethods(undefined)} />}
     </div>
+  )
+}
+
+/**
+ * Connect or disconnect Google and GitHub, so they sign this person in. Connecting is the only way
+ * a Google or GitHub account joins a Bullship account: never by a matching email.
+ */
+function SignInMethodsDialog({
+  providers,
+  note,
+  bad,
+  onClose,
+}: {
+  providers: Provider[]
+  note?: string
+  bad?: boolean
+  onClose: () => void
+}) {
+  const { data: accounts, reload } = usePolled<Array<{ providerId: string }>>('/auth/list-accounts')
+  const [busy, setBusy] = useState<Provider>()
+  const [status, setStatus] = useState<{ note?: string; bad?: boolean }>({ note, bad })
+  const post = (path: string, body: object) =>
+    api<{ url?: string }>(path, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+  const act = async (p: Provider, connected: boolean) => {
+    setBusy(p)
+    setStatus({})
+    try {
+      if (connected) {
+        await post('/auth/unlink-account', { providerId: p })
+        setStatus({ note: `${PROVIDER_NAMES[p]} is disconnected.` })
+        reload()
+        setBusy(undefined)
+      } else location.assign((await post('/auth/link-social', { provider: p })).url!)
+    } catch (err) {
+      setStatus({ note: (err as Error).message, bad: true })
+      setBusy(undefined)
+    }
+  }
+  return (
+    <Dialog
+      title="Google and GitHub"
+      sub="Connect an account to sign in to Bullship with it, as you."
+      onClose={onClose}
+      foot={
+        <>
+          <span className="spacer" />
+          <button type="button" className="primary" onClick={onClose}>
+            Done
+          </button>
+        </>
+      }
+    >
+      <ul className="methods">
+        {providers.map((p) => {
+          const connected = !!accounts?.some((a) => a.providerId === p)
+          return (
+            <li key={p}>
+              <span className="method-mark">{p === 'google' ? <GoogleMark /> : <GitHubMark />}</span>
+              <span className="method-name">
+                {PROVIDER_NAMES[p]}
+                <span className="caption">{!accounts ? '\u00a0' : connected ? 'Connected' : 'Not connected'}</span>
+              </span>
+              <button
+                type="button"
+                className="sm"
+                disabled={!accounts || !!busy}
+                onClick={() => void act(p, connected)}
+              >
+                {busy === p ? (connected ? 'Disconnecting…' : 'Opening…') : connected ? 'Disconnect' : 'Connect'}
+              </button>
+            </li>
+          )
+        })}
+      </ul>
+      {status.note && (
+        <p
+          className={status.bad ? 'form-error methods-note' : 'caption methods-note'}
+          role={status.bad ? 'alert' : 'status'}
+        >
+          {status.bad ? <CircleAlert size={14} aria-hidden="true" /> : <Check size={14} aria-hidden="true" />}
+          {status.note}
+        </p>
+      )}
+    </Dialog>
   )
 }
 

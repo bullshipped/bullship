@@ -8,6 +8,75 @@ admin; nobody can sign themselves up after that. Admins add people in **Settings
 set a first password that they pass on themselves. Bullship emails nobody unless
 [`BULLSHIP_SMTP_URL`](/docs/configuration/#email) is set.
 
+## Google and GitHub sign-in
+
+People can also sign in with Google or GitHub, through an OAuth app your team makes for its own
+Bullship. The sign-in page shows a button for each provider you set up, and none otherwise. Each
+needs [`BULLSHIP_URL`](/docs/configuration/#sign-in-and-access), because the provider sends people
+back only to the callback address registered with it.
+
+### Google
+
+1. In the [Google Cloud console](https://console.cloud.google.com/apis/credentials), set up the
+   OAuth consent screen. With Google Workspace, choose **Internal**: Google then lets only your
+   Workspace's people through, before Bullship checks anything.
+2. Under **Credentials**, create an **OAuth client ID** of type **Web application**, with this
+   authorized redirect URI (your `BULLSHIP_URL` followed by `/api/auth/callback/google`):
+   ```text
+   https://bullship.example.com/api/auth/callback/google
+   ```
+3. Give Bullship the client ID and secret:
+   ```sh
+   BULLSHIP_URL=https://bullship.example.com
+   BULLSHIP_GOOGLE_CLIENT_ID=1234567890-abc.apps.googleusercontent.com
+   BULLSHIP_GOOGLE_CLIENT_SECRET=GOCSPX-…
+   ```
+
+### GitHub
+
+1. Make the OAuth app in your organization's settings, under **Developer settings › OAuth Apps ›
+   New OAuth App**, so the organization owns it. Set **Homepage URL** to your `BULLSHIP_URL` and
+   **Authorization callback URL** to:
+   ```text
+   https://bullship.example.com/api/auth/callback/github
+   ```
+2. Generate a client secret, and give Bullship both:
+   ```sh
+   BULLSHIP_URL=https://bullship.example.com
+   BULLSHIP_GITHUB_CLIENT_ID=Ov23li…
+   BULLSHIP_GITHUB_CLIENT_SECRET=…
+   ```
+
+### Who can sign in with them
+
+Setting up a provider lets nobody new in. By default Google and GitHub sign in only people who
+already have a Bullship account and connected Google or GitHub to it themselves: signed in, from
+the menu under their name, **Google and GitHub… › Connect**. A Google or GitHub account never joins
+a Bullship account because the two emails match, since Bullship's emails aren't verified and people
+change their own.
+
+To let your team join on their own, add an allowlist. People who join through it are viewers; an
+admin gives them more in **Settings › Members**.
+
+| Variable | Who may join |
+| --- | --- |
+| `BULLSHIP_GOOGLE_DOMAINS` | Google Workspace accounts of these domains, comma-separated, such as `acme.com,acme.co.uk`. Checked by the `hd` claim Google signs, so a personal Google account that uses a work address doesn't count |
+| `BULLSHIP_GITHUB_ORG` | Active members of this GitHub organization; a pending invitation doesn't count. Bullship then also asks GitHub for `read:org`, and checks membership at every sign-in |
+
+- Someone whose email already has a Bullship account is told to sign in with their password and
+  connect the provider, instead of getting a second account.
+- Google and GitHub never create the first account. The first admin still comes from the welcome
+  screen or [`BULLSHIP_ADMIN_EMAIL`](/docs/configuration/#storage-and-the-server).
+- Leaving the Workspace or organization stops the next sign-in, not a session already open, which
+  lasts up to 7 days. To end it at once, remove or ban the person in **Settings › Members**.
+- If the GitHub organization restricts OAuth apps, approve Bullship's app in the organization's
+  settings (or make it there), or GitHub won't say who its members are and nobody joins.
+- Joining, connecting and disconnecting are recorded in **Settings › Activity**.
+
+Keep the client secrets where you keep your other secrets, not in a file in your repository.
+Bullship asks Google only for the person's name, email and account id, and GitHub only for their
+profile and email addresses, and it keeps none of the tokens either one returns.
+
 ## Roles
 
 Each person has one of three roles, the same on every connection:

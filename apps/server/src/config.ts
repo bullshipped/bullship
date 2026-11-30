@@ -59,6 +59,8 @@ export interface Config {
   apiToken?: { token: string; role: TokenRole }
   /** BULLSHIP_ADMIN_EMAIL, _PASSWORD and _NAME: the first admin, made at start when there is no account yet. */
   admin?: { email: string; password: string; name: string }
+  /** BULLSHIP_GOOGLE_CLIENT_ID/_SECRET and BULLSHIP_GITHUB_CLIENT_ID/_SECRET: sign-in with each, when set. */
+  providers: Providers
   /** BULLSHIP_HISTORY_DAYS: how long metrics history is kept, 1 to 90 days; 0 turns it off. */
   historyDays: number
   /** BULLSHIP_HISTORY_INTERVAL: seconds between history readings, 15 to 60 (default 15). */
@@ -72,6 +74,17 @@ export interface Config {
   tracesDays: number
   /** BULLSHIP_TRACES_MAX_MB: how large traces.db may grow, 16 to 10,240 MB (default 256). */
   tracesMaxMb: number
+}
+
+export interface OAuthApp {
+  clientId: string
+  clientSecret: string
+}
+export interface Providers {
+  /** domains: BULLSHIP_GOOGLE_DOMAINS, the Google Workspace domains whose people may join on their own. */
+  google?: OAuthApp & { domains?: string[] }
+  /** org: BULLSHIP_GITHUB_ORG, the GitHub organization whose active members may join on their own. */
+  github?: OAuthApp & { org?: string }
 }
 
 const URL_VAR = /^BULLSHIP_REDIS_URL_([A-Z0-9_]+)$/
@@ -133,6 +146,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     metricsToken: env.BULLSHIP_METRICS_TOKEN || undefined,
     apiToken: apiToken(env.BULLSHIP_API_TOKEN, env.BULLSHIP_API_TOKEN_ROLE),
     admin: firstAdmin(env.BULLSHIP_ADMIN_EMAIL, env.BULLSHIP_ADMIN_PASSWORD, env.BULLSHIP_ADMIN_NAME),
+    providers: providers(env),
     historyDays: historyDays(env.BULLSHIP_HISTORY_DAYS),
     historyIntervalSec: historyInterval(env.BULLSHIP_HISTORY_INTERVAL),
     tracesToken: tracesToken(env.BULLSHIP_TRACES_TOKEN),
@@ -195,6 +209,46 @@ function firstAdmin(email?: string, password?: string, name?: string): Config['a
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('BULLSHIP_ADMIN_EMAIL must be an email address')
   if (password.length < 12) throw new Error('BULLSHIP_ADMIN_PASSWORD must be at least 12 characters')
   return { email, password, name: name || 'Admin' }
+}
+
+/**
+ * Google and GitHub sign-in. Each needs BULLSHIP_URL: the provider sends people back only to the
+ * callback address registered with it, and one built from a request's Host header could be any.
+ */
+function providers(env: NodeJS.ProcessEnv): Providers {
+  const out: Providers = {}
+  for (const [id, name] of [
+    ['google', 'GOOGLE'],
+    ['github', 'GITHUB'],
+  ] as const) {
+    const clientId = env[`BULLSHIP_${name}_CLIENT_ID`]
+    const clientSecret = env[`BULLSHIP_${name}_CLIENT_SECRET`]
+    if (!clientId && !clientSecret) continue
+    if (!clientId || !clientSecret)
+      throw new Error(`Set BULLSHIP_${name}_CLIENT_ID and BULLSHIP_${name}_CLIENT_SECRET together`)
+    if (env.BULLSHIP_AUTH === 'false' || env.BULLSHIP_AUTH === 'viewer')
+      throw new Error(`BULLSHIP_${name}_CLIENT_ID is set, but sign-in is off (BULLSHIP_AUTH=${env.BULLSHIP_AUTH})`)
+    if (!env.BULLSHIP_URL)
+      throw new Error(
+        `BULLSHIP_${name}_CLIENT_ID needs BULLSHIP_URL, the address people open, such as https://bullship.example.com`
+      )
+    out[id] = { clientId, clientSecret }
+  }
+  const domains = csv(env.BULLSHIP_GOOGLE_DOMAINS).map((d) => d.toLowerCase())
+  if (domains.length) {
+    if (!out.google) throw new Error('BULLSHIP_GOOGLE_DOMAINS is set without BULLSHIP_GOOGLE_CLIENT_ID')
+    const bad = domains.find((d) => !/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(d))
+    if (bad) throw new Error(`BULLSHIP_GOOGLE_DOMAINS: ${bad} is not a domain name, such as acme.com`)
+    out.google.domains = domains
+  }
+  const org = env.BULLSHIP_GITHUB_ORG?.trim()
+  if (org) {
+    if (!out.github) throw new Error('BULLSHIP_GITHUB_ORG is set without BULLSHIP_GITHUB_CLIENT_ID')
+    if (!/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(org))
+      throw new Error(`BULLSHIP_GITHUB_ORG: ${org} is not a GitHub organization name, such as acme`)
+    out.github.org = org
+  }
+  return out
 }
 
 function historyDays(value: string | undefined): number {

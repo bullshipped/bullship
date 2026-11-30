@@ -842,6 +842,12 @@ button.more-msgs { justify-self: start; height: var(--control-h); margin-top: 4p
 .signin-head h1 { font-size: var(--text-xl); line-height: 32px; }
 .signin-lede { margin: 0; max-width: 32ch; color: var(--muted); text-wrap: balance; }
 .signin-fields { display: flex; flex-direction: column; gap: var(--space-4); }
+.signin-alt { display: flex; flex-direction: column; gap: 24px; margin-bottom: -8px; }
+.signin-providers { display: flex; flex-direction: column; gap: var(--space-2); }
+.signin-providers .form-error { margin: 4px 0 0; }
+button.signin-provider { width: 100%; height: 36px; gap: 10px; }
+.signin-or { display: flex; align-items: center; gap: var(--space-3); margin: 0; color: var(--faint); font-size: var(--text-sm); }
+.signin-or::before, .signin-or::after { content: ''; flex: 1; height: 1px; background: var(--border); }
 .field-label { font-weight: 500; font-size: var(--text-sm); }
 .field-help { font-size: var(--text-sm); color: var(--muted); }
 .signin-fields input { width: 100%; height: 36px; padding: 0 12px; }
@@ -1592,3 +1598,12 @@ input[type='checkbox']:indeterminate::before { content: ''; position: absolute; 
 .mt-trend .base { stroke: var(--border); }
 .mt-pager { justify-content: flex-end; }
 @media (max-width: 1100px) { .mt-row { grid-template-columns: minmax(120px, 1fr) 80px 80px 90px; } .mt-row > :nth-child(n + 5) { display: none; } }
+
+/* Account menu › Google and GitHub */
+.methods { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; border-radius: var(--radius); box-shadow: 0 0 0 1px var(--border); }
+.methods li { display: flex; align-items: center; gap: var(--space-3); padding: 10px 12px; }
+.methods li + li { border-top: 1px solid var(--border); }
+.method-mark { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; background: var(--panel); box-shadow: 0 0 0 1px var(--border); color: var(--fg); }
+.method-name { flex: 1; display: grid; gap: 2px; font-weight: 500; }
+.methods-note { display: flex; align-items: flex-start; gap: 6px; margin: var(--space-3) 0 0; }
+.methods-note svg { flex: none; margin-top: 2px; }

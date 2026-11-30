@@ -43,13 +43,13 @@ export default defineConfig({
     { name: 'setup-phone', testMatch: 'setup.ts', use: { ...phone, baseURL: base('phone') } },
     {
       name: 'desktop',
-      testMatch: 'flows.spec.ts',
+      testMatch: /(flows|sidebar)\.spec\.ts/,
       dependencies: ['setup-desktop'],
       use: { ...desktop, baseURL: base('desktop'), storageState: 'e2e/.auth/desktop.json' },
     },
     {
       name: 'phone',
-      testMatch: /(flows|fit)\.spec\.ts/,
+      testMatch: /(flows|fit|sidebar)\.spec\.ts/,
       dependencies: ['setup-phone'],
       use: { ...phone, baseURL: base('phone'), storageState: 'e2e/.auth/phone.json' },
     },

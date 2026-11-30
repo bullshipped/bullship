@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { ArrowUp, ChevronRight, Ellipsis, Search, SearchX } from 'lucide-react'
+import { ArrowUp, ChevronRight, Ellipsis, PanelLeftClose, PanelLeftOpen, Search, SearchX } from 'lucide-react'
 import { createPortal } from 'react-dom'
 import { REDACTED, type HealthTone } from '@bullship/shared'
 import { useReach } from './api.ts'
-import { wall } from './prefs.ts'
-import { useRoute } from './router.ts'
+import { setRail, usePrefs, wall } from './prefs.ts'
+import { isTyping, useRoute } from './router.ts'
 
 export function Dot({ tone }: { tone?: HealthTone | 'info' | 'idle' }) {
   return <span className="dot" data-tone={tone ?? 'idle'} aria-hidden="true" />
@@ -417,7 +417,7 @@ export function SortHeader<K extends string>(props: {
 export const openPalette = () => window.dispatchEvent(new Event('bullship:palette'))
 
 /**
- * A page beside the sidebar: the top bar (breadcrumb and search) over the content.
+ * A page beside the sidebar: the top bar (sidebar toggle, breadcrumb and search) over the content.
  */
 export function Frame({ crumbs, after, children }: { crumbs: ReactNode[]; after?: ReactNode; children: ReactNode }) {
   const route = useRoute()
@@ -425,6 +425,7 @@ export function Frame({ crumbs, after, children }: { crumbs: ReactNode[]; after?
     <div className="layout">
       <div className="layout-main">
         <header className="topbar">
+          <RailToggle />
           <nav className="crumbs" aria-label="Breadcrumb">
             {crumbs.map((c, i) => (
               <span key={i} className="crumb">
@@ -444,6 +445,34 @@ export function Frame({ crumbs, after, children }: { crumbs: ReactNode[]; after?
         {children}
       </div>
     </div>
+  )
+}
+
+/** Collapses the sidebar to an icon rail and back, from its button or the [ key. Remembered in this browser. */
+function RailToggle() {
+  const { rail } = usePrefs()
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== '[' || isTyping(e) || e.metaKey || e.ctrlKey || e.altKey || document.querySelector('.overlay'))
+        return
+      e.preventDefault()
+      setRail(!rail)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [rail])
+  const label = rail ? 'Expand sidebar' : 'Collapse sidebar'
+  return (
+    <button
+      type="button"
+      className="icon-btn tip rail-toggle"
+      aria-label={label}
+      aria-keyshortcuts="["
+      data-tip={`${label} [`}
+      onClick={() => setRail(!rail)}
+    >
+      {rail ? <PanelLeftOpen size={14} aria-hidden="true" /> : <PanelLeftClose size={14} aria-hidden="true" />}
+    </button>
   )
 }
 

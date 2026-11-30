@@ -8,10 +8,12 @@
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <script>
-      // Apply a theme the user picked before first paint; otherwise follow the system.
+      // Apply a theme the user picked before first paint; otherwise follow the system. The same
+      // goes for a collapsed sidebar, so the page never jumps sideways as it loads.
       try {
         const t = localStorage.getItem('bullship-theme')
         if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t
+        if (localStorage.getItem('bullship-sidebar') === 'rail') document.documentElement.dataset.sidebar = 'rail'
       } catch {}
     </script>
   </head>

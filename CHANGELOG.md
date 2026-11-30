@@ -3,6 +3,16 @@
 Bullship's releases, newest first. Upgrading is described in the docs under
 [Upgrading](https://bullship.app/docs/upgrading/).
 
+## Unreleased
+
+### Sidebar
+- The sidebar collapses to a narrow rail of icons, from the button at the start of every page's
+  top bar or the `[` key, and opens again the same way. Each queue keeps its health dot, Alerts
+  keeps its red count, and hovering an icon shows its name, counts and health. The browser
+  remembers the choice and opens collapsed with no jump. Phones keep the full sidebar.
+- The connection name lines up with the page's top bar, and the connection and account menus open
+  above the page's tables instead of underneath them.
+
 ## 0.3.2 (2026-11-29)
 
 ### Site

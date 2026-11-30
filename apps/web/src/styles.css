@@ -74,13 +74,15 @@ button.ebar:focus-visible { outline: none; }
 /* Shell: sidebar | page (top bar over content) */
 .shell { display: grid; grid-template-columns: var(--sidebar-width) minmax(0, 1fr); min-height: 100vh; }
 main { min-width: 0; }
-.sidebar { position: sticky; top: 0; align-self: start; height: 100vh; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; padding: 12px 8px; background: var(--sidebar); border-right: 1px solid var(--border); }
+/* The 8 px top padding centres the sidebar's top row on the page's top bar (22 px down), so the connection name, the sidebar toggle and the breadcrumb share one line. */
+.sidebar { position: sticky; top: 0; align-self: start; height: 100vh; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; padding: 8px 8px 12px; background: var(--sidebar); border-right: 1px solid var(--border); }
 .side-top { display: flex; align-items: center; gap: 4px; }
 a.logo { display: grid; place-items: center; width: 24px; height: 24px; flex: none; border-radius: var(--radius); color: var(--fg); }
 a.logo:hover { background: var(--hover); }
 .logo-sep { flex: none; font-size: 18px; line-height: 1; color: var(--border); margin: 0 -1px; }
 .conn { position: relative; flex: 1; min-width: 0; }
-button.conn-sw { width: 100%; justify-content: flex-start; gap: 8px; height: var(--control-h); padding: 0 8px; border-radius: var(--radius); background: transparent; box-shadow: none; color: var(--fg); font-weight: 500; }
+/* line-height matches the breadcrumb's, so the two "Default"s and the sidebar toggle between them share one line. */
+button.conn-sw { width: 100%; justify-content: flex-start; gap: 8px; height: var(--control-h); padding: 0 8px; line-height: 20px; border-radius: var(--radius); background: transparent; box-shadow: none; color: var(--fg); font-weight: 500; }
 button.conn-sw:hover:not(:disabled), .conn-sw[aria-expanded='true'] { background: var(--hover); }
 .conn-sw svg { margin-left: auto; flex: none; color: var(--faint); }
 button.icon-btn, a.icon-btn { display: grid; place-items: center; width: 24px; height: 24px; padding: 0; flex: none; border-radius: var(--radius); background: transparent; box-shadow: none; color: var(--muted); }
@@ -113,6 +115,43 @@ button.more { justify-content: flex-start; height: 24px; padding: 0 8px; backgro
 .side-foot { margin-top: auto; display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 0 8px; }
 /* The search, settings and theme buttons match the 28 px switcher and account rows beside them. */
 .side-top button.icon-btn, .side-foot .icon-btn { width: var(--control-h); height: var(--control-h); }
+/*
+ * Collapsed sidebar (html[data-sidebar='rail'], set before first paint): a 49 px rail of the same
+ * links as icons. Labels and gray counts move into a tooltip (App.tsx useRailTip); red counts stay
+ * as a badge, and queues keep their health dot. The width eases like every other enter and exit,
+ * at once from the keyboard or with reduced motion. Phones keep the full sidebar above the page,
+ * without the toggle.
+ */
+.shell { transition: grid-template-columns 180ms var(--ease-out); }
+:root[data-input='keyboard'] .shell { transition-duration: 0s; }
+@media (prefers-reduced-motion: reduce) { .shell { transition: none; } }
+/* Menus and tooltips that leave the sidebar paint over the page's positioned rows, under dialogs. */
+.sidebar { overflow-x: hidden; z-index: 7; }
+@media (min-width: 761px) {
+  :root[data-sidebar='rail'] { --sidebar-width: 49px; }
+  [data-sidebar='rail'] .side-top, [data-sidebar='rail'] .side-foot { flex-direction: column; gap: 4px; padding: 0; }
+  [data-sidebar='rail'] .logo-sep, [data-sidebar='rail'] .conn-sw > :not(.dot), [data-sidebar='rail'] .user-btn > :not(.avatar), [data-sidebar='rail'] .user.read-only > span { display: none; }
+  [data-sidebar='rail'] a.logo, [data-sidebar='rail'] button.conn-sw, [data-sidebar='rail'] button.user-btn, [data-sidebar='rail'] .user.read-only, [data-sidebar='rail'] .side-top .icon-btn, [data-sidebar='rail'] .side-foot .icon-btn { width: 100%; height: var(--control-h); justify-content: center; padding: 0; }
+  [data-sidebar='rail'] .conn, [data-sidebar='rail'] .user { flex: none; width: 100%; margin: 0; }
+  [data-sidebar='rail'] .user-menu { position: fixed; bottom: 12px; left: calc(var(--sidebar-width) + 4px); }
+  [data-sidebar='rail'] .sidebar a { justify-content: center; gap: 0; padding: 0; font-size: 0; }
+  [data-sidebar='rail'] .sidebar .nav a { position: relative; height: 28px; }
+  [data-sidebar='rail'] .sidebar .nav .count { display: none; }
+  [data-sidebar='rail'] .sidebar > .nav:not(.queue-list) .count:is(.alert, .danger-text) { display: block; position: absolute; top: 1px; left: calc(50% + 3px); min-width: 14px; height: 14px; padding: 0 3px; border-radius: 7px; background: var(--red); box-shadow: 0 0 0 2px var(--sidebar); color: #fff; font: 500 9px/14px var(--sans); text-align: center; }
+  [data-sidebar='rail'] .nav-label { height: 1px; margin: 4px 6px 5px; padding: 0; background: var(--border); font-size: 0; }
+  [data-sidebar='rail'] .sidebar .tip::after { display: none; }
+}
+/* The toggle starts the top bar of every page, where it stays whichever way the sidebar is. */
+.topbar .rail-toggle { width: var(--control-h); height: var(--control-h); margin-left: -6px; }
+.topbar .rail-toggle::after { right: auto; left: 0; }
+@media (max-width: 760px) { .topbar .rail-toggle { display: none; } }
+.rail-tip { position: fixed; z-index: 30; display: grid; gap: 1px; translate: 0 -50%; padding: 4px 8px; border-radius: var(--radius); background: var(--panel); box-shadow: var(--shadow); color: var(--fg); font: 400 var(--text-sm)/18px var(--sans); white-space: nowrap; pointer-events: none; animation: fade-in 100ms 150ms both; }
+.rail-tip.instant { animation: none; }
+.rail-tip-row { display: flex; gap: 8px; }
+.rail-tip .count { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
+.rail-tip .count.danger-text { color: var(--red); }
+.rail-tip .caption { color: var(--muted); }
+@media (prefers-reduced-motion: reduce) { .rail-tip { animation-duration: 0s; } }
 .menu { position: absolute; z-index: 20; display: grid; padding: 4px; border-radius: var(--radius-md); background: var(--panel); box-shadow: var(--shadow); }
 /*
  * Menus and popovers grow out of their trigger when the pointer opens them. Opened from the

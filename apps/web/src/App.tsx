@@ -14,7 +14,7 @@ import {
   Sun,
   Workflow,
 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type FocusEvent, type PointerEvent } from 'react'
 import type { ConnectionInfo, ConnectionsResponse, QueueListResponse, QueueSummary } from '@bullship/shared'
 import { formatCount, prefetch, usePolled, useReach } from './api.ts'
 import { useDenied, UserMenu } from './auth.tsx'
@@ -248,13 +248,16 @@ function Sidebar({
       : null,
     10_000
   )
+  const { rail } = usePrefs()
   const openQueue = route.view === 'queue' || route.view === 'job' ? route.queue : undefined
   const row = (q: QueueSummary) => (
     <a
       key={q.name}
       className="queue"
       href={queueHref(conn!, q.name)}
-      title={q.health.label}
+      // Collapsed, the rail's tooltip shows the health instead of the browser's title.
+      title={rail ? undefined : q.health.label}
+      data-tip-sub={q.health.label}
       aria-current={q.name === openQueue ? 'page' : undefined}
     >
       <Dot tone={verdictOf(q).tone ?? 'idle'} />
@@ -264,8 +267,9 @@ function Sidebar({
   )
   // Pinned queues in the order they were pinned; a pin whose queue is gone is skipped.
   const pinnedRows = pinned ? pins.flatMap((n) => pinned.queues.find((q) => q.name === n) ?? []) : []
+  const tips = useRailTip(rail)
   return (
-    <nav className="sidebar" aria-label="Main">
+    <nav className="sidebar" aria-label="Main" {...tips.handlers}>
       <div className="side-top">
         <a className="logo" href={conn ? homeHref(conn) : '#/'} aria-label="Bullship home">
           <Logo />
@@ -369,8 +373,76 @@ function Sidebar({
         )}
         <ThemeToggle />
       </footer>
+      {tips.tip}
     </nav>
   )
+}
+
+type Tip = { label: string; count?: string; red?: boolean; sub?: string; top: number; left: number; instant: boolean }
+
+/**
+ * In the rail every link and button is an icon, so hovering or focusing one shows what it is, with
+ * the count and health the full sidebar shows beside it. The label comes from the control itself
+ * (data-tip, aria-label, or its text without its count), so a new sidebar item needs nothing here.
+ * The tooltip is fixed to the viewport, since the sidebar's scroll box would clip it.
+ */
+function useRailTip(rail: boolean) {
+  const [tip, setTip] = useState<Tip>()
+  const shown = useRef(false)
+  const hiddenAt = useRef(0)
+  const hide = () => {
+    if (shown.current) hiddenAt.current = performance.now()
+    shown.current = false
+    setTip(undefined)
+  }
+  const show = (target: EventTarget, focus: boolean) => {
+    const el = (target as HTMLElement).closest<HTMLElement>('.sidebar a:not(.logo), .sidebar button')
+    if (!el || (focus && !el.matches(':focus-visible')) || el.getAttribute('aria-expanded') === 'true') return hide()
+    const countEl = el.querySelector('.count')
+    const text = [...el.childNodes]
+      .filter((n) => n !== countEl)
+      .map((n) => n.textContent)
+      .join('')
+      .trim()
+    const r = el.getBoundingClientRect()
+    // Once one tooltip is showing, its neighbours show at once, as in the full sidebar's footer.
+    const instant = shown.current || performance.now() - hiddenAt.current < 300
+    shown.current = true
+    setTip({
+      label: el.dataset.tip ?? el.getAttribute('aria-label') ?? text,
+      count: countEl?.textContent || undefined,
+      red: !!countEl?.matches('.alert, .danger-text'),
+      sub: el.dataset.tipSub,
+      top: r.top + r.height / 2,
+      left: r.right + 8,
+      instant,
+    })
+  }
+  useEffect(hide, [rail])
+  if (!rail) return { handlers: {}, tip: null }
+  return {
+    handlers: {
+      onPointerOver: (e: PointerEvent) => e.pointerType === 'mouse' && show(e.target, false),
+      onPointerLeave: hide,
+      onPointerDown: hide,
+      onFocus: (e: FocusEvent) => show(e.target, true),
+      onBlur: hide,
+      onScrollCapture: hide,
+    },
+    tip: tip && (
+      <div
+        className={`rail-tip${tip.instant ? ' instant' : ''}`}
+        role="tooltip"
+        style={{ top: tip.top, left: tip.left }}
+      >
+        <span className="rail-tip-row">
+          {tip.label}
+          {tip.count && <span className={`count${tip.red ? ' danger-text' : ''}`}>{tip.count}</span>}
+        </span>
+        {tip.sub && <span className="caption">{tip.sub}</span>}
+      </div>
+    ),
+  }
 }
 
 /** Connection name with a menu of every connection. Stays visible with one connection, since the menu will hold Add connection. */

@@ -101,17 +101,10 @@ export function HomePage({
   const fleet = fleetSize.get(conn)
   const local = fleet !== undefined && fleet <= PAGE_SIZE
   const groupQuery = `&list=${listParam ?? 'auto'}&flip=${encList(flipped)}`
-  const {
-    data: polled,
-    error,
-    status: httpStatus,
-    updatedAt,
-  } = usePolled<QueueListResponse>(
-    local
-      ? localPath(conn)
-      : `/c/${enc(conn)}/queues?page=${page}&pageSize=${PAGE_SIZE}&sort=${sort}&dir=${dir}&filter=${show}&search=${enc(search)}${groupQuery}`,
-    3_000
-  )
+  const listPath = local
+    ? localPath(conn)
+    : `/c/${enc(conn)}/queues?page=${page}&pageSize=${PAGE_SIZE}&sort=${sort}&dir=${dir}&filter=${show}&search=${enc(search)}${groupQuery}`
+  const { data: polled, dataPath, error, status: httpStatus, updatedAt } = usePolled<QueueListResponse>(listPath, 3_000)
   // Switching to the local list keeps the last server response until the flat one arrives; a grouped
   // response has no rows of its own, so filtering it here would read as "no queues". Wait instead.
   const data = local && polled?.view === 'groups' ? undefined : polled
@@ -136,7 +129,8 @@ export function HomePage({
   // Live refreshes keep rows in place under the pointer; a sort, filter, page or group the user picks applies at once.
   const stable = useStableOrder<Pick<QueueGroup, 'key' | 'open' | 'rows'>>(
     liveGroups ?? (view ? [{ key: null, open: true, rows: view.queues }] : undefined),
-    `${sort}:${dir}:${show}:${search}:${page}:${grouped}:${encList(flipped)}`
+    `${sort}:${dir}:${show}:${search}:${page}:${grouped}:${encList(flipped)}`,
+    dataPath === listPath
   )
   const groups = liveGroups && (stable as QueueGroup[])
   const rows = stable.flatMap((g) => g.rows)
@@ -709,17 +703,18 @@ function Stat({ label, value, sub }: { label: string; value: ReactNode; sub: Rea
  * Keeps the rows where they are while the pointer is over the table or a row has focus, so a
  * 3-second refresh never moves the row you are about to click. Rows take their new numbers in
  * place; new rows are appended to their group, and rows that left stay until the pointer does.
- * Takes the flat list as one group.
+ * Takes the flat list as one group. A new `orderKey` (a sort, filter, page or group the user
+ * picked) shows in full as soon as `ready` says the groups answer it, pointer or not: the sort
+ * header the user just clicked is in the table and keeps focus.
  */
 function useStableOrder<G extends { key: string | null; open: boolean; rows: QueueSummary[] }>(
   groups: G[] | undefined,
-  orderKey: string
+  orderKey: string,
+  ready: boolean
 ): G[] {
   const hovering = useRef(false)
   const shown = useRef<G[]>([])
   const lastKey = useRef(orderKey)
-  // The response for a new sort arrives after the click; wait for data newer than the click.
-  const staleData = useRef<G[] | undefined>(undefined)
   const pending = useRef(false)
   useEffect(() => {
     const enter = (e: MouseEvent) => {
@@ -731,10 +726,9 @@ function useStableOrder<G extends { key: string | null; open: boolean; rows: Que
   if (!groups) return []
   if (lastKey.current !== orderKey) {
     lastKey.current = orderKey
-    staleData.current = groups
     pending.current = true
   }
-  const userChanged = pending.current && groups !== staleData.current
+  const userChanged = pending.current && ready
   if (userChanged) pending.current = false
   const frozen = hovering.current || !!document.querySelector('.qtable')?.contains(document.activeElement)
   if (!frozen || userChanged || shown.current.length === 0) {

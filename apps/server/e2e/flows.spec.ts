@@ -108,3 +108,68 @@ test('Add job adds a job the queue then counts as waiting', async ({ page, shot 
   await open(page, '#/c/default/q/email.send', 'email.send')
   await expect(page.getByRole('region', { name: 'Queue health' })).toContainText(/Waiting\s*2/)
 })
+
+test('one click on a column header sorts a list too long to sort in the browser, and nothing else moves', async ({
+  page,
+  shot,
+}, info) => {
+  test.setTimeout(120_000)
+  // Over 50 queues, so the server sorts and pages the list (fewer are sorted in the browser).
+  const prefix = `bse2e${info.project.name}`
+  const connection = new Redis(process.env.REDIS_URL || 'redis://localhost:6379', { maxRetriesPerRequest: null })
+  const extra = Array.from(
+    { length: 60 },
+    (_, i) => new Queue(`sort.q${String(i).padStart(2, '0')}`, { connection, prefix })
+  )
+  try {
+    for (const q of extra) await q.add('x', {})
+    // Bullship rediscovers queues every 10 s; open the list once it has all 62.
+    await expect
+      .poll(async () => ((await (await page.request.get('/api/c/default/queues?pageSize=1')).json()) as any).total, {
+        timeout: 30_000,
+      })
+      .toBe(62)
+    await open(page, '#/c/default', 'Queues')
+    const main = page.getByRole('main')
+    const rows = main.locator('.qtable a.qrow')
+    await expect(rows).toHaveCount(50, { timeout: 30_000 })
+    // Worst first, so sort.q59 (one waiting job, the last name) is not first until the list sorts by name, Z to A.
+    await expect(rows.first()).not.toContainText('sort.q59')
+    // Where the table sits on the page on every frame from here on (clicks may scroll the page).
+    await page.evaluate(() => {
+      const w = globalThis as any
+      w.tops = new Set<number>()
+      const sample = () => {
+        w.tops.add(Math.round(w.document.querySelector('.qtable').getBoundingClientRect().top + w.scrollY))
+        w.requestAnimationFrame(sample)
+      }
+      sample()
+    })
+
+    // Each click shows its order before the next 3-second refresh, though the pointer and focus stay on the table.
+    const header = (name: string) => main.locator('.qtable .sorth').filter({ hasText: name })
+    await header('Queue').getByRole('button').click()
+    await expect(header('Queue')).toHaveAttribute('aria-sort', 'ascending')
+    await expect(rows.first()).toContainText('email.send', { timeout: 2_000 })
+    await header('Queue').getByRole('button').click()
+    await expect(header('Queue')).toHaveAttribute('aria-sort', 'descending')
+    await expect(rows.first()).toContainText('sort.q59', { timeout: 2_000 })
+    await header('Failed').getByRole('button').click()
+    await expect(header('Failed')).toHaveAttribute('aria-sort', 'descending')
+    await expect(rows.first()).toContainText('email.send', { timeout: 2_000 })
+    await shot('queue-list-sorted')
+    await expect(main).not.toContainText('Loading')
+    expect(await page.evaluate(() => [...(globalThis as any).tops]), 'the table never moved').toHaveLength(1)
+  } finally {
+    await page.goto('about:blank')
+    for (const q of extra) await q.obliterate({ force: true })
+    for (const q of extra) await q.close()
+    await connection.quit()
+  }
+  // The flows after this one see the two seeded queues again once Bullship rediscovers queues.
+  await expect
+    .poll(async () => ((await (await page.request.get('/api/c/default/queues?pageSize=1')).json()) as any).total, {
+      timeout: 30_000,
+    })
+    .toBe(2)
+})

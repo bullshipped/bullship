@@ -36,6 +36,9 @@ Bullship's releases, newest first. Upgrading is described in the docs under
   phone it used to run off the screen; the Pause, Retry and Add job buttons move below it when there
   isn't room beside it. Dialogs that ask you to type the queue name, such as Obliterate, wrap it
   inside the dialog instead of past its edge.
+- With more than 50 queues, one click on a column header sorts the queue list. Before, the arrow
+  moved but the rows stayed in the old order while the pointer was on the table, so it took
+  several clicks, or a click elsewhere, to see a sort.
 
 ### Deleting from a queue
 - Drain moved from a queue's Settings › Actions to its Danger zone, beside Clean and Obliterate.

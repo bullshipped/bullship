@@ -9,7 +9,18 @@ import type { JobAttempt, JobDetail, JobLogsResponse, TextField } from '@bullshi
 import { JOB_TABS, parseExact } from '@bullship/shared'
 import { api, formatBytes, formatCount, post, usePolled } from './api.ts'
 import { useDenied } from './auth.tsx'
-import { Elapsed, Frame, KV, NotFound, Pager, QueueName, RowMenu, Skeleton, useConfirm } from './components.tsx'
+import {
+  Elapsed,
+  Frame,
+  KV,
+  NotFound,
+  Pager,
+  QueueName,
+  RowMenu,
+  Skeleton,
+  useConfirm,
+  visibleName,
+} from './components.tsx'
 import { ChangeJobDialog, UNSTARTED } from './JobDialogs.tsx'
 import { spanDur, TraceTab } from './TraceTab.tsx'
 import { go, homeHref, isTyping, jobHref, queueHref, settingsHref, withParams } from './router.ts'
@@ -757,7 +768,7 @@ export function JobPage({
         title: `Delete job #${id}?`,
         body: (
           <p>
-            Its data and logs are deleted from <code>{queue}</code>.
+            Its data and logs are deleted from <code>{visibleName(queue)}</code>.
             {job?.children === 1 &&
               ' Its child job is not deleted: it stays in its queue, and still runs if it hasn’t yet.'}
             {!!job?.children &&
@@ -766,8 +777,8 @@ export function JobPage({
             {job?.parent && (
               <>
                 {' '}
-                If its parent #{job.parent.id} in <code>{job.parent.queue}</code> still waits for it, the parent stops
-                waiting and runs once its other children finish.
+                If its parent #{job.parent.id} in <code>{visibleName(job.parent.queue)}</code> still waits for it, the
+                parent stops waiting and runs once its other children finish.
               </>
             )}
           </p>
@@ -831,12 +842,12 @@ export function JobPage({
         <NotFound
           title={
             <>
-              Job <span className="mono">#{id}</span> isn't in <span className="mono">{queue}</span>
+              Job <span className="mono">#{id}</span> isn't in <span className="mono">{visibleName(queue)}</span>
             </>
           }
           back={
             <a className="btn" href={queueHref(conn, queue)}>
-              Back to {queue}
+              Back to {visibleName(queue)}
             </a>
           }
         >
@@ -1055,7 +1066,7 @@ export function JobPage({
               <dt>Queue</dt>
               <dd>
                 <a className="mono" href={queueHref(conn, queue)}>
-                  {queue}
+                  {visibleName(queue)}
                 </a>
               </dd>
               <dt>Job ID</dt>
@@ -1086,7 +1097,7 @@ export function JobPage({
                   <dt>Parent</dt>
                   <dd>
                     <a className="mono" href={jobHref(conn, job.parent.queue, job.parent.id)}>
-                      {job.parent.queue} #{job.parent.id}
+                      {visibleName(job.parent.queue)} #{job.parent.id}
                     </a>
                   </dd>
                 </>

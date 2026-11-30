@@ -8,7 +8,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import type { LimitRecord, QueueSettings } from '@bullship/shared'
 import { api, bulkOf, formatAgo, formatCount, post, usePolled } from './api.ts'
 import { useDenied, useMe } from './auth.tsx'
-import { Skeleton } from './components.tsx'
+import { Skeleton, visibleName } from './components.tsx'
 import { go, homeHref } from './router.ts'
 
 type Ask = (o: {
@@ -211,7 +211,7 @@ export function SettingsTab(props: {
         title: `Retry ${n} failed jobs?`,
         body: (
           <p>
-            Moves failed jobs in {queue} back to waiting.{note}
+            Moves failed jobs in {visibleName(queue)} back to waiting.{note}
           </p>
         ),
         confirmLabel: `Retry ${n}`,
@@ -230,7 +230,7 @@ export function SettingsTab(props: {
         title: `Promote ${n} delayed jobs?`,
         body: (
           <p>
-            Runs delayed jobs in {queue} now instead of waiting for their delay.{note}
+            Runs delayed jobs in {visibleName(queue)} now instead of waiting for their delay.{note}
           </p>
         ),
         confirmLabel: `Promote ${n}`,
@@ -267,7 +267,7 @@ export function SettingsTab(props: {
   const drain = async () => {
     const n = formatCount(unstarted)
     const ok = await ask({
-      title: `Drain ${queue}?`,
+      title: `Drain ${visibleName(queue)}?`,
       body: (
         <>
           <p>Deletes every job that hasn't started. There is no undo.</p>
@@ -290,7 +290,7 @@ export function SettingsTab(props: {
           </p>
         </>
       ),
-      confirmLabel: `Delete ${n} jobs`,
+      confirmLabel: `Delete ${n} job${unstarted === 1 ? '' : 's'}`,
       typeToConfirm: queue,
       danger: true,
     })
@@ -309,13 +309,13 @@ export function SettingsTab(props: {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ confirm: queue }),
       })
-      return `Deleted ${n} jobs from ${queue}: ${what}.`
+      return `Deleted ${n} jobs from ${visibleName(queue)}: ${what}.`
     })
   }
   const allJobs = Object.values(counts).reduce((a, b) => a + b, 0)
   const obliterate = async () => {
     const ok = await ask({
-      title: `Obliterate ${queue}?`,
+      title: `Obliterate ${visibleName(queue)}?`,
       body: (
         <>
           <p>

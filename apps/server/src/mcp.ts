@@ -444,6 +444,10 @@ const TOOLS: Tool[] = [
       return {
         ...(!r.canList && { note: 'This Redis refuses CLIENT LIST, so connected workers are unknown.' }),
         activeJobs: r.activeTotal,
+        finishedLastHour: r.processed,
+        ...(r.uncounted.length > 0 && {
+          finishedByWorkersNotListed: r.uncounted.slice(0, 20).map((u) => ({ worker: u.name || null, runs: u.runs })),
+        }),
         workers: r.workers.slice(0, 50).map((w) => ({
           name: w.name,
           addrs: w.addrs,

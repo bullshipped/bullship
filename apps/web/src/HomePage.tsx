@@ -25,6 +25,7 @@ import {
   StepChart,
   useConfirm,
   useHold,
+  visibleName,
 } from './components.tsx'
 import { verdict } from './QueueHealth.tsx'
 import { SparkHover } from './SparkHover.tsx'
@@ -516,7 +517,7 @@ function AttentionBar({ conn, data, children }: { conn: string; data?: QueueList
                 {n === 1 ? '1 queue needs attention' : `${formatCount(n)} queues need attention`}
               </span>
               <span className="att-names mono">
-                {data.queues.map((q) => q.name).join(', ')}
+                {data.queues.map((q) => visibleName(q.name)).join(', ')}
                 {n > data.queues.length ? ', …' : ''}
               </span>
               <ChevronDown className="att-chev" size={14} aria-hidden="true" />

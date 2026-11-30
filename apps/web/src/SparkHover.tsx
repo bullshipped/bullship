@@ -7,6 +7,7 @@ import { useEffect, useRef, useState, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import type { QueueSummary } from '@bullship/shared'
 import { formatCount } from './api.ts'
+import { visibleName } from './components.tsx'
 import { hhmm } from './jobFilters.ts'
 
 const MIN = 60_000
@@ -158,7 +159,7 @@ export function SparkHover({
     const ago = n - live.i
     const at = hhmm((Math.floor(generatedAt / MIN) - ago) * MIN)
     const rate = c + f ? Math.round((f / (c + f)) * 1000) / 10 : 0
-    readout = `${live.queue}, ${at}: ${formatCount(c)} completed, ${formatCount(f)} failed`
+    readout = `${visibleName(live.queue)}, ${at}: ${formatCount(c)} completed, ${formatCount(f)} failed`
     // Beside the bar, on its left, rather than over it, so the band down the other rows stays in view.
     const transform = `translate(calc(${live.left - 10}px - 100%), calc(${live.mid}px - 50%))`
     tip = createPortal(

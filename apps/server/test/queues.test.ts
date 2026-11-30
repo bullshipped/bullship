@@ -593,7 +593,11 @@ describe('workers and writes', () => {
       await new Promise((r) => setTimeout(r, 5_100)) // CLIENT LIST results are shared for 5 s
       const res = await service.listQueues('t', { page: 1, pageSize: 100, search: name })
       assert.equal(res.queues.find((q) => q.name === name)?.workers, 1)
+      // Runs by a worker whose name has a space: Redis refuses it as a client name, so no row has it.
+      for (const id of ['s1', 's2']) await failedJob(name, id, { failedReason: 'x', pb: 'w b' }, Date.now())
       const tab = await service.workerTab('t', name)
+      assert.equal(tab.processed, 5, 'every run in the span, whoever ran it')
+      assert.deepEqual(tab.uncounted, [{ name: 'w b', runs: 2 }])
       assert.deepEqual(
         tab.workers.map((w) => [
           w.name,

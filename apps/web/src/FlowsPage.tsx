@@ -15,7 +15,7 @@ import type {
 import { verdictOf } from '@bullship/shared'
 import { formatCount, formatSpan, post, shortId, usePolled } from './api.ts'
 import { useDenied } from './auth.tsx'
-import { Dot, Frame, NewRowsPill, PageSkeleton, RowMenu, Skeleton, useAutoUpdate } from './components.tsx'
+import { Dot, Frame, NewRowsPill, PageSkeleton, RowMenu, Skeleton, useAutoUpdate, visibleName } from './components.tsx'
 import { flowsHref, go, homeHref, jobHref, queueHref, withParams } from './router.ts'
 import { wall } from './prefs.ts'
 
@@ -90,7 +90,7 @@ function QueueLink({ conn, queue, tone }: { conn: string; queue: string; tone?: 
   return (
     <a className="sc-queue one-line" href={queueHref(conn, queue)} onClick={(e) => e.stopPropagation()}>
       <Dot tone={tone ?? 'idle'} />
-      <span className="mono">{queue}</span>
+      <span className="mono">{visibleName(queue)}</span>
     </a>
   )
 }
@@ -142,7 +142,7 @@ export function FlowsPage({ conn, connName, params }: { conn: string; connName: 
   const retry = async (queue: string, id: string) => {
     try {
       await post(`/c/${enc(conn)}/queues/${enc(queue)}/jobs/${enc(id)}/retry`)
-      setNote(`Retried #${id} on ${queue}. Its parent goes on once it completes.`)
+      setNote(`Retried #${id} on ${visibleName(queue)}. Its parent goes on once it completes.`)
       reload()
     } catch (e) {
       setNote((e as Error).message)
@@ -356,7 +356,10 @@ export function FlowsPage({ conn, connName, params }: { conn: string; connName: 
                               </span>
                             ))}
                             {f.queues.length > fitQueues(f.queues) && (
-                              <span className="faint" title={f.queues.slice(fitQueues(f.queues)).join(', ')}>
+                              <span
+                                className="faint"
+                                title={f.queues.slice(fitQueues(f.queues)).map(visibleName).join(', ')}
+                              >
                                 +{f.queues.length - fitQueues(f.queues)}
                               </span>
                             )}
@@ -504,7 +507,8 @@ function FlowSheet(props: {
               <>
                 <p>
                   <b>Stuck since {c.finishedOn ? hms(c.finishedOn) : 'its child failed'}.</b> <code>{c.name}</code> #
-                  {c.id} on <code>{c.queue}</code> failed after {c.attemptsMade} of {c.maxAttempts ?? 1} attempts.
+                  {c.id} on <code>{visibleName(c.queue)}</code> failed after {c.attemptsMade} of {c.maxAttempts ?? 1}{' '}
+                  attempts.
                 </p>
                 <p className="muted">
                   The parent <code>{c.parent.name}</code> #{shortId(c.parent.id)} waits for every child, so it stays in
@@ -518,7 +522,8 @@ function FlowSheet(props: {
                   <b>
                     {d.name} #{shortId(d.id)} failed because a child failed.
                   </b>{' '}
-                  <code>{c.name}</code> #{shortId(c.id)} on <code>{c.queue}</code> has <code>failParentOnFailure</code>.
+                  <code>{c.name}</code> #{shortId(c.id)} on <code>{visibleName(c.queue)}</code> has{' '}
+                  <code>failParentOnFailure</code>.
                 </p>
                 {c.reason && <p className="mono fl-reason">{c.reason}</p>}
               </>
@@ -636,7 +641,7 @@ function Waterfall({ conn, detail, now }: { conn: string; detail: FlowDetail; no
   const hover = (n: FlowNode) => (
     <div className="fl-hover">
       <b className="mono">{n.name}</b> <span className="faint">#{shortId(n.id)}</span>
-      <div className="mono muted">{n.queue}</div>
+      <div className="mono muted">{visibleName(n.queue)}</div>
       <dl>
         <dt>Waited</dt>
         <dd>{fdur((n.processedOn ?? now) - n.timestamp)}</dd>

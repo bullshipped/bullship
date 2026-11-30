@@ -51,7 +51,6 @@ export function WorkersTab({ conn, queue, base }: { conn: string; queue: string;
   const busy = workers.filter((w) => w.active.length > 0)
   const mostOnOne = Math.max(0, ...workers.map((w) => w.active.length))
   const counted = workers.filter((w) => w.completed !== null)
-  const processed = counted.reduce((n, w) => n + runs(w), 0)
   const minutes = Math.max(1, (data.now - data.since) / 60_000)
   const partial = data.since > data.now - 3_600_000 + 60_000
   const compared = counted.filter((w) => runs(w) >= MIN_RUNS)
@@ -86,13 +85,10 @@ export function WorkersTab({ conn, queue, base }: { conn: string; queue: string;
         </div>
         <div className="stat">
           <span className="stat-label">Processed, last hour</span>
-          <span className="stat-value">{counted.length ? formatCount(processed) : '—'}</span>
+          <span className="stat-value">{formatCount(data.processed)}</span>
           <span className="stat-sub">
-            {!counted.length
-              ? "unnamed workers, so runs can't be matched to one"
-              : partial
-                ? `${formatCount(Math.round(processed / minutes))}/min · Redis only holds runs since ${hhmm(data.since)}`
-                : `${formatCount(Math.round(processed / minutes))}/min across all workers`}
+            {formatCount(Math.round(data.processed / minutes))}/min
+            {partial ? ` · Redis only holds runs since ${hhmm(data.since)}` : ' across all workers'}
           </span>
         </div>
         <div className="stat">
@@ -218,6 +214,7 @@ export function WorkersTab({ conn, queue, base }: { conn: string; queue: string;
       </table>
       {tip && <BlockTip tip={tip} data={data} />}
 
+      <Uncounted data={data} />
       <p className="wk-foot">
         From BullMQ's worker list (<code>getWorkers</code>, Redis <code>CLIENT LIST</code>) and each job's{' '}
         <code>processedBy</code>. Name workers with the <code>name</code> option to see them here instead of connection
@@ -253,6 +250,43 @@ function BlockTip({ tip, data }: { tip: { x: number; y: number; block: Block }; 
   )
 }
 
+/** BullMQ names a worker's Redis connection after its name option, which Redis refuses when it has a space. */
+const spaced = (name: string) => /\s/.test(name)
+const SHOWN_UNCOUNTED = 4
+
+/** Who ran the hour's runs that no row counts, so "Processed, last hour" adds up and a missing worker is explained. */
+function Uncounted({ data }: { data: WorkerTabResponse }) {
+  if (!data.uncounted.length) return null
+  const unnamedRows = data.workers.filter((w) => !w.named).length
+  const more = data.uncounted.slice(SHOWN_UNCOUNTED).reduce((n, u) => n + u.runs, 0)
+  const n = (runs: number) => `${formatCount(runs)} run${runs === 1 ? '' : 's'}`
+  return (
+    <ul className="wk-uncounted" aria-label="Runs not in the table">
+      {data.uncounted.slice(0, SHOWN_UNCOUNTED).map(({ name, runs }) => (
+        <li key={name}>
+          {!name ? (
+            unnamedRows > 1 ? (
+              `${n(runs)} by unnamed workers, which can't be told apart.`
+            ) : (
+              `${n(runs)} by unnamed workers that are no longer connected.`
+            )
+          ) : spaced(name) ? (
+            <>
+              {n(runs)} by <code>{name}</code>, which isn't listed even while it runs: Redis refuses a connection name
+              with a space, so BullMQ connects it without one. Use a name without spaces to see it here.
+            </>
+          ) : (
+            <>
+              {n(runs)} by <code>{name}</code>, which is no longer connected.
+            </>
+          )}
+        </li>
+      ))}
+      {more > 0 && <li>{n(more)} by other workers that aren't in the table.</li>}
+    </ul>
+  )
+}
+
 function NoWorkers({ data }: { data: WorkerTabResponse }) {
   return (
     <div className="card wk-empty">
@@ -266,6 +300,7 @@ function NoWorkers({ data }: { data: WorkerTabResponse }) {
               ? `The last job finished at ${hhmm(data.last.at)}${data.last.name ? `, on ${data.last.name}` : ''}. Jobs wait until a worker connects.`
               : 'No job has finished on this queue yet. Jobs wait until a worker connects.'}
         </p>
+        {data.canList && <Uncounted data={{ ...data, uncounted: data.uncounted.filter((u) => spaced(u.name)) }} />}
       </div>
     </div>
   )

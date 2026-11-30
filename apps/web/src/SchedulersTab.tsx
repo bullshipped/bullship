@@ -7,7 +7,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import type { HealthTone, SchedulerRow, SchedulerRun, SchedulersResponse } from '@bullship/shared'
 import { api, formatCount, post, usePolled } from './api.ts'
 import { useDenied } from './auth.tsx'
-import { Dot, KV, PageSkeleton, RowMenu } from './components.tsx'
+import { Dot, KV, PageSkeleton, RowMenu, visibleName } from './components.tsx'
 import { hhmm } from './jobFilters.ts'
 import { jobHref, queueHref } from './router.ts'
 import { wall } from './prefs.ts'
@@ -312,7 +312,7 @@ export function SchedulerList(props: {
                         onClick={(e) => e.stopPropagation()}
                       >
                         <Dot tone={props.tones?.[s.queue] ?? 'idle'} />
-                        <span className="mono">{s.queue}</span>
+                        <span className="mono">{visibleName(s.queue)}</span>
                       </a>
                     ) : (
                       <div className="sc-sub one-line">

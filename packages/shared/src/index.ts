@@ -254,6 +254,10 @@ export interface WorkerTabResponse {
   stripFrom: number
   slotMs: number
   slots: number
+  /** Every run finished since `since`, by any worker, connected or not. */
+  processed: number
+  /** Runs since `since` that no row counts, by worker name ("" for unnamed workers), most first. */
+  uncounted: Array<{ name: string; runs: number }>
   /** Jobs running now that no connected worker can be matched to (several unnamed workers). */
   unmatchedActive: number
   /** Active jobs in the queue (read up to a cap). */

@@ -7,12 +7,14 @@ import { expect, test } from './fixtures.ts'
 
 const PREFIX = 'prod.eu-west-1.billing-service.invoices.'
 const NAMES = [`${PREFIX}reconcile-stripe-webhooks`, `${PREFIX}send-payment-reminders`]
+// A right-to-left override would draw this as "RTLlive"; it is drawn as an escape instead.
+const BIDI = 'RTL\u202Eevil'
 
 test('a long queue name keeps its end, its full name and its row in the palette', async ({ page, shot }, info) => {
   // Waits up to 30 s for the server's next scan to find the new queues.
   test.setTimeout(60_000)
   const connection = new Redis(process.env.REDIS_URL || 'redis://localhost:6379', { maxRetriesPerRequest: null })
-  const queues = NAMES.map((n) => new Queue(n, { connection, prefix: `bse2e${info.project.name}` }))
+  const queues = [...NAMES, BIDI].map((n) => new Queue(n, { connection, prefix: `bse2e${info.project.name}` }))
   for (const q of queues) await q.add('job', {})
   try {
     await page.goto('/#/c/default')
@@ -45,6 +47,7 @@ test('a long queue name keeps its end, its full name and its row in the palette'
       expect(fit.tailWhole, `"${fit.tail}" is shown whole`).toBe(true)
     }
     await shot('palette-long-names')
+    await expect(palette.locator('.qn', { hasText: 'RTL\\u202Eevil' })).toBeVisible()
 
     // What was typed is the start of the end it keeps, highlighted.
     await page.keyboard.type('stripe')

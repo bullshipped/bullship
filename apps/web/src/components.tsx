@@ -11,12 +11,33 @@ export function Dot({ tone }: { tone?: HealthTone | 'info' | 'idle' }) {
 }
 
 /**
+ * A queue name as it should be read: control and format characters (bidi overrides, zero-width
+ * characters), which draw nothing or reorder the text after them, become escapes such as \u202E,
+ * and so do spaces other than U+0020. Spaces at either end or in a run become ␣, since HTML
+ * collapses them. So two different names never look alike and no name reads as another. A
+ * zero-width joiner inside an emoji stays.
+ */
+export function visibleName(name: string) {
+  return name
+    .replace(
+      /(?!\u200D\p{Extended_Pictographic})[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]/gu,
+      (c) => {
+        const hex = c.codePointAt(0)!.toString(16).toUpperCase()
+        return hex.length > 4 ? `\\u{${hex}}` : `\\u${hex.padStart(4, '0')}`
+      }
+    )
+    .replace(/^ +| +$| {2,}/g, (s) => '␣'.repeat(s.length))
+}
+
+/**
  * A queue name on one line that, short of room, cuts its middle rather than its end, since queue
  * names often share a long prefix and differ at the end. The end it keeps starts after a `.`, `-`,
  * `_` or `/` when one leaves at most 20 characters, else it is the last 12; with `match`, it starts
- * at the match instead, which is highlighted. Its accessible name is the whole name.
+ * at the match instead, which is highlighted. It draws the name as visibleName does; its accessible
+ * name is the whole name as it is.
  */
-export function QueueName({ name, match, title }: { name: string; match?: string; title?: string }) {
+export function QueueName({ name: raw, match, title }: { name: string; match?: string; title?: string }) {
+  const name = visibleName(raw)
   const at = match ? name.toLowerCase().indexOf(match.toLowerCase()) : -1
   let cut = at
   if (cut < 0) {
@@ -27,9 +48,9 @@ export function QueueName({ name, match, title }: { name: string; match?: string
   }
   const tail = name.slice(cut)
   return (
-    <span className="qn" title={title}>
+    <span className="qn" title={title && visibleName(title)}>
       {/* Browsers name the two parts with a space between them, so screen readers get the name whole. */}
-      <span className="sr-only">{name}</span>
+      <span className="sr-only">{raw}</span>
       {/* The head keeps a few characters before its ellipsis, so a cut always shows. */}
       {cut > 0 && (
         <span className="qn-head" aria-hidden="true" style={{ minWidth: `${Math.min(cut, 3)}ch` }}>
@@ -379,7 +400,8 @@ export function useConfirm(): [ReactNode, (opts: ConfirmOptions) => Promise<bool
     else confirmRef.current?.focus()
   }, [opts])
 
-  const ready = !opts?.typeToConfirm || typed === opts.typeToConfirm
+  // A name with invisible characters can't be typed, so what the dialog shows of it counts too.
+  const ready = !opts?.typeToConfirm || typed === opts.typeToConfirm || typed === visibleName(opts.typeToConfirm)
   // Portaled to <body> so the dim overlay covers the sticky top bar and inspector too.
   const element =
     opts &&
@@ -403,7 +425,7 @@ export function useConfirm(): [ReactNode, (opts: ConfirmOptions) => Promise<bool
           {opts.typeToConfirm && (
             <label className="field">
               <span className="caption">
-                Type <code>{opts.typeToConfirm}</code> to confirm
+                Type <code>{visibleName(opts.typeToConfirm)}</code> to confirm
               </span>
               <input
                 ref={inputRef}

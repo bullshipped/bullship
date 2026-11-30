@@ -12,7 +12,7 @@ import {
   type HistorySort,
 } from '@bullship/shared'
 import { formatCount, usePolled } from './api.ts'
-import { Frame, PageSkeleton, SortHeader } from './components.tsx'
+import { Frame, PageSkeleton, SortHeader, visibleName } from './components.tsx'
 import { HistoryChart, ms, perMin } from './HistoryTab.tsx'
 import { wall } from './prefs.ts'
 import { go, homeHref, metricsHref, queueHref, withParams } from './router.ts'
@@ -251,7 +251,7 @@ export function MetricsPage({ conn, connName, params }: { conn: string; connName
                     className="qrow mt-row"
                     href={queueHref(conn, q.queue, { view: 'history', ...(range !== '24h' && { range }) })}
                   >
-                    <span className="mono name">{q.queue}</span>
+                    <span className="mono name">{visibleName(q.queue)}</span>
                     <span className="num">{formatCount(done)}</span>
                     <span className={`num${rate >= 0.05 ? ' bad' : q.failed ? '' : ' faint'}`}>
                       {q.failed ? `${formatCount(q.failed)} (${(rate * 100).toFixed(rate < 0.1 ? 1 : 0)}%)` : '0'}

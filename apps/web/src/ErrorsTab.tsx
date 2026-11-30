@@ -27,7 +27,7 @@ import type {
 } from '@bullship/shared'
 import { ERROR_WINDOWS } from '@bullship/shared'
 import { api, formatAgo, formatCount, usePolled } from './api.ts'
-import { Skeleton, useMenu } from './components.tsx'
+import { Skeleton, useMenu, visibleName } from './components.tsx'
 import { Json, pretty } from './JobPage.tsx'
 import { hhmm } from './jobFilters.ts'
 import { go, isTyping, jobHref, queueHref } from './router.ts'
@@ -223,8 +223,8 @@ export function ErrorsTab(props: {
             title: `Delete ${n} failed jobs?`,
             body: (
               <p>
-                Permanently deletes the jobs that failed with this error from {queue}. This cannot be undone. Child jobs
-                of a deleted parent are kept.
+                Permanently deletes the jobs that failed with this error from {visibleName(queue)}. This cannot be
+                undone. Child jobs of a deleted parent are kept.
               </p>
             ),
             confirmLabel: `Delete ${n}`,

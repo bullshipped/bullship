@@ -88,6 +88,18 @@ Bullship's releases, newest first. Upgrading is described in the docs under
   phone it used to run off the screen; the Pause, Retry and Add job buttons move below it when there
   isn't room beside it. Dialogs that ask you to type the queue name, such as Obliterate, wrap it
   inside the dialog instead of past its edge.
+- A queue name with invisible characters shows them, so it can't pass for another queue: a
+  right-to-left override, which made `RTL\u202Eevil` read as `RTLlive`, a zero-width space or other
+  control and format characters show as escapes such as `\u202E`, and spaces at either end or in a
+  run show as `␣`. This holds wherever a queue is named: its page, the breadcrumb, the sidebar, the
+  queue list, the ⌘K search, Metrics, Schedulers, Flows, Alerts, Activity and the dialogs. Drain
+  and Obliterate accept the name as shown when you type it to confirm.
+- On a queue's Workers tab, "Processed, last hour" counts every run in the hour, not only those of
+  the workers in the table. Before, runs by unnamed workers that can't be told apart, by workers
+  that have left, and by a worker whose name has a space (Redis refuses it as a connection name, so
+  that worker is never listed) were left out, while the card blamed Redis for keeping too little.
+  Below the table, Bullship says whose runs those are, and why a worker with a space in its name
+  isn't listed. The MCP `list_workers` tool returns the same total.
 - With more than 50 queues, one click on a column header sorts the queue list. Before, the arrow
   moved but the rows stayed in the old order while the pointer was on the table, so it took
   several clicks, or a click elsewhere, to see a sort.

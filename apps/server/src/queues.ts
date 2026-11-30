@@ -1278,6 +1278,15 @@ export class QueueService {
         jobs: (Array.isArray(jobs) ? jobs : []).map(([id, name, f]) => ({ id, name, failed: f === 1 })),
       }))
     }
+    // Runs no row shows: by workers that left, by unnamed workers that can't be told apart, and by
+    // named workers whose name Redis refused as a client name (BullMQ can't set one with a space).
+    let processed = 0
+    const uncounted: WorkerTabResponse['uncounted'] = []
+    for (const [pb, r] of runs) {
+      processed += r.c + r.f
+      if (owner(pb)?.completed == null) uncounted.push({ name: pb, runs: r.c + r.f })
+    }
+    uncounted.sort((a, b) => b.runs - a.runs)
     let unmatchedActive = 0
     for (const [id, pb, name, startedAt] of active.sort((a, b) => a[3] - b[3])) {
       const row = owner(pb)
@@ -1303,6 +1312,8 @@ export class QueueService {
       stripFrom,
       slotMs,
       slots,
+      processed,
+      uncounted,
       unmatchedActive,
       activeTotal: active.length,
       last,

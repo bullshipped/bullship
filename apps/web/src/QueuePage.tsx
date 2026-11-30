@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { ErrorTabResponse, QueueDetail, QueueErrorsResponse } from '@bullship/shared'
 import { verdictOf } from '@bullship/shared'
 import { bulkOf, formatCount, post, usePolled } from './api.ts'
-import { Action, Frame, LoadError, NotFound, QueueName, useConfirm, useHold } from './components.tsx'
+import { Action, Frame, LoadError, NotFound, QueueName, useConfirm, useHold, visibleName } from './components.tsx'
 import { ErrorsTab } from './ErrorsTab.tsx'
 import { HistoryTab } from './HistoryTab.tsx'
 import { AddJobDialog } from './JobDialogs.tsx'
@@ -105,7 +105,7 @@ export function QueuePage({
       title: `Retry ${bulk.count} failed jobs?`,
       body: (
         <p>
-          Moves failed jobs in <code>{queue}</code> back to waiting.{bulk.note}
+          Moves failed jobs in <code>{visibleName(queue)}</code> back to waiting.{bulk.note}
         </p>
       ),
       confirmLabel: `Retry ${bulk.count} jobs`,
@@ -169,7 +169,7 @@ export function QueuePage({
         <NotFound
           title={
             <>
-              No queue named <span className="mono">{queue}</span> on {connName}
+              No queue named <span className="mono">{visibleName(queue)}</span> on {connName}
             </>
           }
           back={

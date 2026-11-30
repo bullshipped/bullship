@@ -4,7 +4,7 @@ import { useState } from 'react'
 import type { ActivityEntry, ActivityResponse } from '@bullship/shared'
 import { api, formatAgo, usePolled } from './api.ts'
 import { wall } from './prefs.ts'
-import { useHold } from './components.tsx'
+import { useHold, visibleName } from './components.tsx'
 import { SectionHead } from './SettingsPage.tsx'
 
 export function ActivitySection() {
@@ -59,7 +59,7 @@ export function ActivitySection() {
               {e.detail && <span className="st-td-muted"> · {e.detail}</span>}
             </span>
             <span role="cell" className="mono st-td-muted truncate">
-              {[e.conn, e.queue].filter(Boolean).join(' / ') || '—'}
+              {[e.conn, e.queue && visibleName(e.queue)].filter(Boolean).join(' / ') || '—'}
             </span>
           </div>
         ))}

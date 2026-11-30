@@ -24,7 +24,7 @@ import type {
 } from '@bullship/shared'
 import { JOB_SORTS, JOB_TABS } from '@bullship/shared'
 import { api, ApiError, apiStream, bulkOf, formatCount, formatTime, idParts } from './api.ts'
-import { Dot, Elapsed, NewRowsPill, Skeleton, SortHeader, useAutoUpdate } from './components.tsx'
+import { Dot, Elapsed, NewRowsPill, Skeleton, SortHeader, useAutoUpdate, visibleName } from './components.tsx'
 import { FilterChips, FilterPopover } from './JobFilters.tsx'
 import { activeFields, filterBody, filterQuery, formatMs, hhmm, readFilters, type FilterField } from './jobFilters.ts'
 import { go, homeHref, isTyping, jobHref, queueHref } from './router.ts'
@@ -510,8 +510,8 @@ export function JobsTab(props: {
       title: `Delete ${bulk.count} ${filtered ? 'matching ' : ''}${state} jobs?`,
       body: (
         <p>
-          Permanently deletes them from {queue}. There is no undo.{bulk.note} Child jobs of a deleted parent are kept
-          and still run.
+          Permanently deletes them from {visibleName(queue)}. There is no undo.{bulk.note} Child jobs of a deleted
+          parent are kept and still run.
         </p>
       ),
       confirmLabel: `Delete ${bulk.count}`,
@@ -906,8 +906,8 @@ export function JobsTab(props: {
                   title: `Delete ${formatCount(selected.size)} jobs?`,
                   body: (
                     <p>
-                      Deletes the selected jobs from {queue}. This cannot be undone. Child jobs of a deleted parent are
-                      kept and still run.
+                      Deletes the selected jobs from {visibleName(queue)}. This cannot be undone. Child jobs of a
+                      deleted parent are kept and still run.
                     </p>
                   ),
                   confirmLabel: 'Delete',

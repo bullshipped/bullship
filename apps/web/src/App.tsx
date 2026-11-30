@@ -22,7 +22,7 @@ import { CommandPalette } from './CommandPalette.tsx'
 import { AddConnectionForm } from './ConnectionDialogs.tsx'
 import { ConnectionsPage } from './ConnectionsPage.tsx'
 import { sortQueues, verdictOf } from '@bullship/shared'
-import { Dot, openPalette, QueueName, ServerBanner } from './components.tsx'
+import { Dot, openPalette, QueueName, ServerBanner, visibleName } from './components.tsx'
 import { fleetSize, HomePage, homePaths, localPath, noteFleetSize } from './HomePage.tsx'
 import { JobPage } from './JobPage.tsx'
 import { QueuePage } from './QueuePage.tsx'
@@ -255,8 +255,8 @@ function Sidebar({
       className="queue"
       href={queueHref(conn!, q.name)}
       // Collapsed, the rail's tooltip shows the name and health instead of the browser's title.
-      title={rail ? undefined : `${q.name}\n${q.health.label}`}
-      data-tip={q.name}
+      title={rail ? undefined : `${visibleName(q.name)}\n${q.health.label}`}
+      data-tip={visibleName(q.name)}
       data-tip-sub={q.health.label}
       aria-current={q.name === openQueue ? 'page' : undefined}
     >

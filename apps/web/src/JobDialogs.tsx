@@ -4,6 +4,7 @@ import { Check, ChevronDown } from 'lucide-react'
 import { useState } from 'react'
 import { parseExact, type JobDetail } from '@bullship/shared'
 import { api, usePolled } from './api.ts'
+import { visibleName } from './components.tsx'
 import { Dialog, Field, InputBox } from './Dialog.tsx'
 import { wall } from './prefs.ts'
 import { go, jobHref } from './router.ts'
@@ -147,7 +148,7 @@ export function AddJobDialog({
           </span>
           <b>
             <span className="mono">{name.trim()}</span> <span className="faint">#{added}</span> is in{' '}
-            <span className="mono">{queue}</span>
+            <span className="mono">{visibleName(queue)}</span>
           </b>
           <p>
             {typeof d === 'number' && d > 0
@@ -163,7 +164,7 @@ export function AddJobDialog({
       title="Add job"
       sub={
         <>
-          Adds one job to <code>{queue}</code>. Options left blank use your app's defaults for the queue.
+          Adds one job to <code>{visibleName(queue)}</code>. Options left blank use your app's defaults for the queue.
         </>
       }
       wide

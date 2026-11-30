@@ -52,7 +52,7 @@ import {
 import { AlertChart, hm, readingParts } from './AlertChart.tsx'
 import { api, formatCount, usePolled } from './api.ts'
 import { useDenied } from './auth.tsx'
-import { Dot, Frame, PageSkeleton, RowMenu, Skeleton, useConfirm } from './components.tsx'
+import { Dot, Frame, PageSkeleton, RowMenu, Skeleton, useConfirm, visibleName } from './components.tsx'
 import { DestinationDialog } from './DestinationDialog.tsx'
 import { useTabTrap } from './Dialog.tsx'
 import { alertsHref, go, homeHref, queueHref, settingsHref, withParams } from './router.ts'
@@ -177,7 +177,7 @@ function ScopeLine({
     return (
       <a className="sc-queue one-line" href={queueHref(conn, scope.queue)} onClick={(e) => e.stopPropagation()}>
         <Dot tone={tones[scope.queue] ?? 'idle'} />
-        <span className="mono">{scope.queue}</span>
+        <span className="mono">{visibleName(scope.queue)}</span>
       </a>
     )
   if (scope.kind === 'connection')
@@ -1066,10 +1066,10 @@ function RuleDrawer({
                       onChange={(e) => setQueue(e.target.value)}
                       aria-label="Queue"
                     >
-                      {!names && <option value={queue}>{queue}</option>}
+                      {!names && <option value={queue}>{visibleName(queue)}</option>}
                       {names?.names.map((n) => (
                         <option key={n} value={n}>
-                          {n}
+                          {visibleName(n)}
                         </option>
                       ))}
                     </select>

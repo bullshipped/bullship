@@ -6,7 +6,7 @@ import { useEffect, useState } from 'react'
 import type { QueueListResponse, SchedulerRow, SchedulersResponse } from '@bullship/shared'
 import { verdictOf } from '@bullship/shared'
 import { formatCount, usePolled } from './api.ts'
-import { Dot, Frame, PageSkeleton, useConfirm } from './components.tsx'
+import { Dot, Frame, PageSkeleton, useConfirm, visibleName } from './components.tsx'
 import { go, homeHref, schedulersHref, withParams } from './router.ts'
 import { SchedulerList, Summary, moreText } from './SchedulersTab.tsx'
 
@@ -116,7 +116,7 @@ export function SchedulersPage({
                 {queues.map((q) => (
                   <button key={q} type="button" aria-pressed={sq === q} onClick={() => set({ sq: q })}>
                     <Dot tone={tones[q] ?? 'idle'} />
-                    <span className="mono">{q}</span>
+                    <span className="mono">{visibleName(q)}</span>
                     <span className="n">{rows.filter((s) => s.queue === q).length}</span>
                   </button>
                 ))}

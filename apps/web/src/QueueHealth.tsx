@@ -4,7 +4,7 @@
 import type { ReactNode } from 'react'
 import type { QueueDetail, QueueErrorsResponse } from '@bullship/shared'
 import { formatCount } from './api.ts'
-import { Skeleton, StepChart } from './components.tsx'
+import { Skeleton, StepChart, visibleName } from './components.tsx'
 import { verdictOf, type QueueVerdict } from '@bullship/shared'
 import { wall } from './prefs.ts'
 
@@ -178,7 +178,7 @@ export function QueueHealth({
     <section className="qh" aria-label="Queue health">
       <div className="qh-head">
         <div className="qh-title">
-          <h1 className="mono">{q.name}</h1>
+          <h1 className="mono">{visibleName(q.name)}</h1>
           <div className="qh-status">
             <span className="pill" data-tone={v.tone}>
               {v.word}
@@ -290,7 +290,7 @@ export function QueueHealthSkeleton({
     <section className="qh" aria-label="Queue health" aria-busy="true">
       <div className="qh-head">
         <div className="qh-title">
-          <h1 className="mono">{name}</h1>
+          <h1 className="mono">{visibleName(name)}</h1>
           <div className="qh-status">
             <Skeleton width={64} />
             <Skeleton width={180} />

@@ -306,7 +306,7 @@ a.qrow { color: var(--fg); text-decoration: none; }
 .qname.title { display: block; font-size: var(--text-md); color: var(--fg); }
 /* QueueName (components.tsx): a long name gives up its middle. The end it keeps never shrinks below
  * the room the head's few characters leave, so the cut shows; with a match the rest is muted. */
-.qn { display: inline-flex; min-width: 0; overflow: hidden; white-space: nowrap; font-family: var(--mono); }
+.qn { display: inline-flex; min-width: 0; overflow: hidden; white-space: nowrap; font-family: var(--mono); unicode-bidi: isolate; }
 .qn > span { overflow: hidden; text-overflow: ellipsis; }
 .qn-tail { flex: none; max-width: 100%; }
 .qn-head + .qn-tail { max-width: calc(100% - 3ch); }
@@ -961,6 +961,9 @@ button.wk-more { height: 22px; padding: 0 8px; border-radius: 6px; border: 1px s
 .wk-tip .wk-tip-more { opacity: 0.7; }
 .wk-foot { margin: 0; color: var(--faint); font-size: 12px; }
 .wk-foot code { font-size: 12px; }
+.wk-uncounted { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; color: var(--muted); font-size: 12px; }
+.wk-uncounted code { font-size: 12px; }
+.wk-empty .wk-uncounted { margin-top: 8px; }
 .wk-empty { display: flex; gap: 12px; align-items: baseline; padding: 16px 20px; }
 .wk-empty p { margin: 4px 0 0; }
 .dialog.pw-dialog { width: min(420px, 92vw); gap: var(--space-4); }

@@ -6,6 +6,9 @@
 // refreshes the rows already in it and counts the jobs that arrived since (`fresh`, counted in
 // Redis for the current tab and filters). New jobs come in when the reader clicks the pill, or
 // on their own with Auto-update, except while the pointer is on the table or jobs are selected.
+// A row whose job left the tab (it ran, finished, or was deleted) stays where it is, dimmed and
+// saying where the job is now, until the reader clears it or Auto-update takes it out with the
+// arrivals. The counts, the pager and the bulk actions always count the jobs there are now.
 // When rows are inserted above the reader, the first visible row keeps its screen position.
 import { ArrowUp, ChevronLeft, ChevronRight, ListFilter, Search, X } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
@@ -29,6 +32,8 @@ import { useDenied } from './auth.tsx'
 import { wall } from './prefs.ts'
 
 type Params = Record<string, string | number | undefined | null>
+/** Where the rows a poll no longer returned are now: the ids asked about, and the jobs still in Redis. */
+type Looked = { ids: string[]; jobs: JobSummary[] }
 type Ask = (o: {
   title: string
   body: ReactNode
@@ -164,7 +169,8 @@ export function JobsTab(props: {
   const [sortNote, setSortNote] = useState<string>()
   // False when the tab was too big to sort and came back in queue order.
   const [sorted, setSorted] = useState(true)
-  const [counts, setCounts] = useState<Record<JobTab, number> | null>(null)
+  // Rows whose job left the tab: where it is now, or 'gone' once its hash is gone from Redis.
+  const [left, setLeft] = useState<Map<string, JobState | 'gone'>>(new Map())
   const [since, setSince] = useState<number>()
   const [fresh, setFresh] = useState(0)
   const [pageSize, setPageSize] = useState(PAGE_SIZE)
@@ -191,12 +197,11 @@ export function JobsTab(props: {
   const tableRef = useRef<HTMLTableElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
   const anchor = useRef<{ id: string; top: number } | null>(null)
+  // What the table shows, for the poll that asks where its missing rows went.
+  const shown = useRef({ rows, left })
+  shown.current = { rows, left }
 
   const tabCount = (t: JobTab) => (detail ? JOB_TABS[t].reduce((n, s) => n + detail.counts[s], 0) : undefined)
-  const countsNow = () =>
-    detail
-      ? (Object.fromEntries(Object.keys(JOB_TABS).map((t) => [t, tabCount(t as JobTab)!])) as Record<JobTab, number>)
-      : null
 
   // A new view starts from scratch; changing tab or filters also drops the selection. The rows on
   // screen stay until the new ones arrive, so the table keeps its height. When only the sort
@@ -214,6 +219,7 @@ export function JobsTab(props: {
     setSince(undefined)
     setProgress(undefined)
     setFresh(0)
+    setLeft(new Map())
     setPageSize(PAGE_SIZE)
     setInserted(false)
     setAbove(0)
@@ -229,12 +235,19 @@ export function JobsTab(props: {
   const listPath = (size: number, withSince: boolean) =>
     `${base}/jobs?tab=${tab}&pageSize=${size}&start=${start}${picked ? `&sort=${picked}&dir=${dir}` : ''}${fq}${withSince && since ? `&since=${since}` : ''}`
 
-  const onData = useRef<(res: JobListResponse, forView: string) => void>(() => {})
-  onData.current = (res, forView) => {
+  /** Applies a poll; `looked` is where the rows it no longer returned are now (see `load`). */
+  const onData = useRef<(res: JobListResponse, forView: string, looked?: Looked) => void>(() => {})
+  onData.current = (res, forView, looked) => {
     if (forView !== view) return
     if (loaded.current !== view) {
+      // A page past the end, such as a link kept after jobs finished: open the last page instead.
+      if (start > 0 && res.jobs.length === 0 && res.total > 0) {
+        set({ start: Math.floor((res.total - 1) / PAGE_SIZE) * PAGE_SIZE || undefined })
+        return
+      }
       loaded.current = view
       setRows(res.jobs)
+      setLeft(new Map())
       setRowsTab(tab)
       setTotal(res.total)
       setScanned(res.scanned)
@@ -242,13 +255,35 @@ export function JobsTab(props: {
       setSortNote(res.sortNote)
       setSorted(res.sort !== null)
       setSince(res.now)
-      setCounts(countsNow())
       return
     }
-    // Same view: refresh the rows on screen in place, and count arrivals. Nothing moves.
-    const byId = new Map(res.jobs.map((j) => [j.id, j]))
-    setRows((prev) => prev && prev.map((r) => byId.get(r.id) ?? r))
+    // Same view: refresh the rows on screen in place, mark the ones whose job left the tab, and
+    // count arrivals. Nothing moves.
+    const now = new Map(res.jobs.map((j) => [j.id, j]))
+    for (const j of looked?.jobs ?? []) if (!now.has(j.id)) now.set(j.id, j)
+    const asked = new Set(looked?.ids)
+    const inTab = new Set<JobState>(JOB_TABS[tab])
+    const before = shown.current.left
+    const next = new Map<string, JobState | 'gone'>()
+    for (const r of shown.current.rows ?? []) {
+      const j = now.get(r.id)
+      if (j) {
+        if (!inTab.has(j.state)) next.set(r.id, j.state)
+      } else if (asked.has(r.id) || before.get(r.id) === 'gone') next.set(r.id, 'gone')
+      else if (before.has(r.id)) next.set(r.id, before.get(r.id)!)
+    }
+    setRows((prev) => prev && prev.map((r) => now.get(r.id) ?? r))
+    setLeft(next)
+    setTotal(res.total)
+    setScanned(res.scanned)
     setFresh(res.fresh ?? 0)
+  }
+
+  /** Takes the rows whose job left the tab out of the table. */
+  const clearLeft = () => {
+    captureAnchor()
+    setRows((prev) => prev && prev.filter((r) => !shown.current.left.has(r.id)))
+    setLeft(new Map())
   }
 
   const path = listPath(pageSize, true)
@@ -269,8 +304,34 @@ export function JobsTab(props: {
                   { signal: controller.signal }
                 )
               : await api<JobListResponse>(path, { signal: controller.signal })
+          // Rows on screen this page no longer has either left the tab or moved to another page
+          // (newer jobs pushed them down, or older ones left above them): ask where they are.
+          let looked: Looked | undefined
+          const { rows: onScreen, left: marked } = shown.current
+          if (!stopped && loaded.current === forView && onScreen) {
+            const here = new Set(res.jobs.map((j) => j.id))
+            let query = ''
+            const ids: string[] = []
+            for (const r of onScreen) {
+              if (here.has(r.id) || marked.get(r.id) === 'gone') continue
+              const part = `&id=${encodeURIComponent(r.id)}`
+              // Kept under a safe URL length; a row whose id doesn't fit stays as it was.
+              if (query.length + part.length > 6_000) continue
+              query += part
+              ids.push(r.id)
+            }
+            if (ids.length)
+              looked = {
+                ids,
+                jobs: (
+                  await api<{ jobs: JobSummary[] }>(`${base}/jobs-by-id?${query.slice(1)}`, {
+                    signal: controller.signal,
+                  })
+                ).jobs,
+              }
+          }
           if (!stopped) {
-            onData.current(res, forView)
+            onData.current(res, forView, looked)
             setError(undefined)
           }
         } catch (e) {
@@ -311,12 +372,12 @@ export function JobsTab(props: {
       const table = tableRef.current?.getBoundingClientRect()
       if (table && table.top < TOPBAR) setAbove((n) => n + added.length)
       setRows(res.jobs)
+      setLeft(new Map())
       setTotal(res.total)
       setScanned(res.scanned)
       setPageSize(size)
       setSince(res.now)
       setFresh(0)
-      setCounts(countsNow())
       setInserted(true)
       if (added.length) {
         setTinted((t) => new Set([...t, ...added]))
@@ -361,7 +422,9 @@ export function JobsTab(props: {
   useEffect(() => {
     // A failed insert leaves the pill up; the next poll tries again.
     if (auto && pillTab && fresh > 0 && !held) insert().catch(() => {})
-  }, [auto, fresh, held, pillTab])
+    // Auto-update also takes out the rows that left, under the same hold.
+    else if (auto && pillTab && left.size > 0 && !held) clearLeft()
+  }, [auto, fresh, held, pillTab, left])
 
   const jobs = rows ?? []
   const colTab = rows ? rowsTab : tab
@@ -407,9 +470,9 @@ export function JobsTab(props: {
   const postJson = <T,>(p: string, body: unknown) =>
     api<T>(p, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
 
-  // Bulk actions for the current state tab, labelled with how many jobs they change.
-  const shownCounts = counts ?? countsNow()
-  const n = filtered ? total : (shownCounts?.[tab] ?? 0)
+  // Bulk actions for the current state tab, labelled with how many jobs they change: always the
+  // count now, like the queue's header, whatever the rows on screen still show.
+  const n = filtered ? total : (tabCount(tab) ?? 0)
   const nText = formatCount(n)
   // Retry and promote change at most 1,000 jobs a call.
   const bulk = bulkOf(n)
@@ -531,6 +594,8 @@ export function JobsTab(props: {
   const someSelected = jobs.some((j) => selected.has(j.id))
 
   const noun = filtered ? 'matching jobs' : tab === 'all' ? 'jobs' : `${tab} jobs`
+  // Rows still in the tab, for the pager.
+  const live = jobs.length - left.size
   const freshLabel = `${formatCount(fresh)} new ${filtered ? 'matching ' : ''}job${fresh === 1 ? '' : 's'}${!inserted && !filtered ? ' since you opened this' : ''}`
   const filterCount = activeFields(filters).length
 
@@ -539,7 +604,7 @@ export function JobsTab(props: {
       <div className="toolbar jobs-bar">
         <div className="tabs" role="tablist" aria-label="Job states">
           {(Object.keys(JOB_TABS) as JobTab[]).map((t) => {
-            const c = shownCounts?.[t]
+            const c = tabCount(t)
             return (
               <button
                 key={t}
@@ -731,6 +796,8 @@ export function JobsTab(props: {
               cursor={i === cursor}
               selected={selected.has(j.id)}
               tinted={tinted.has(j.id)}
+              left={left.get(j.id)}
+              tab={colTab}
               showState={showState}
               showStarted={showStarted}
               showError={showError}
@@ -766,11 +833,21 @@ export function JobsTab(props: {
           )}
         </tbody>
       </table>
-      {rows && total > 0 && (
+      {rows && (total > 0 || left.size > 0) && (
         <div className="pager">
           <span className="caption">
-            {formatCount(start + 1)}–{formatCount(start + jobs.length)} of {formatCount(total)} {noun}
+            {live > 0 && `${formatCount(start + 1)}–${formatCount(start + live)} of `}
+            {formatCount(total)} {noun}
           </span>
+          {left.size > 0 && (
+            <span className="caption">
+              · {formatCount(left.size)} dimmed {left.size === 1 ? 'job' : 'jobs'} no longer{' '}
+              {tab === 'all' ? 'in the queue' : TAB_LABEL[tab].toLowerCase()}
+              <button type="button" className="link" onClick={clearLeft}>
+                Clear
+              </button>
+            </span>
+          )}
           <span className="spacer" />
           <button
             type="button"
@@ -780,11 +857,7 @@ export function JobsTab(props: {
             <ChevronLeft size={14} aria-hidden="true" />
             Newer
           </button>
-          <button
-            type="button"
-            disabled={start + jobs.length >= total}
-            onClick={() => set({ start: start + jobs.length }, false)}
-          >
+          <button type="button" disabled={start + live >= total} onClick={() => set({ start: start + live }, false)}>
             Older
             <ChevronRight size={14} aria-hidden="true" />
           </button>
@@ -859,12 +932,14 @@ function JobRow(props: {
   cursor: boolean
   selected: boolean
   tinted: boolean
+  left?: JobState | 'gone'
+  tab: JobTab
   showState: boolean
   showStarted: boolean
   showError: boolean
   onToggle: () => void
 }) {
-  const { j } = props
+  const { j, left } = props
   const id = idParts(j.id)
   const ran = j.processedOn && j.finishedOn ? j.finishedOn - j.processedOn : undefined
   const made = j.state === 'active' ? Math.max(1, j.attemptsMade) : j.attemptsMade
@@ -874,7 +949,16 @@ function JobRow(props: {
     <tr
       data-id={j.id}
       aria-selected={props.selected}
-      className={[props.cursor && 'cursor', props.tinted && 'arrived'].filter(Boolean).join(' ') || undefined}
+      className={
+        [props.cursor && 'cursor', props.tinted && 'arrived', left && 'left'].filter(Boolean).join(' ') || undefined
+      }
+      title={
+        left === 'gone'
+          ? 'This job is no longer in Redis: it finished and BullMQ removed it, or it was deleted'
+          : left
+            ? `This job left ${props.tab === 'all' ? 'the queue' : `the ${TAB_LABEL[props.tab]} tab`}; it is ${left} now`
+            : undefined
+      }
       onClick={() => go(props.href)}
     >
       <td className="check" onClick={(e) => (e.stopPropagation(), props.onToggle())}>
@@ -894,6 +978,7 @@ function JobRow(props: {
         </a>
       </td>
       <td className="mono" title={j.name}>
+        {left && <span className="left-tag">{left === 'gone' ? 'Gone' : `Now ${left}`}</span>}
         {j.name}
       </td>
       {props.showState && (
@@ -915,7 +1000,7 @@ function JobRow(props: {
       <td className="num">
         {ran !== undefined ? (
           formatMs(ran)
-        ) : j.state === 'active' && j.processedOn ? (
+        ) : j.state === 'active' && j.processedOn && left !== 'gone' ? (
           <span className="caption">
             running <Elapsed since={j.processedOn} />
           </span>

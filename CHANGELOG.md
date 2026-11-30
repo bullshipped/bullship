@@ -29,6 +29,16 @@ Bullship's releases, newest first. Upgrading is described in the docs under
   wait list inside Redis to find the job's state. At 200,000 waiting jobs each action blocked Redis
   for 40 to 80 ms, and removing 1,000 jobs at once for about 30 seconds; now each job takes under a
   millisecond.
+- The Jobs table no longer keeps showing jobs that left it. Its rows still stay put while you
+  look, but a job that ran, finished or was deleted is dimmed and says where it is now ("Now
+  completed", "Gone") until you clear it, bring in new jobs, or Auto-update does; a job deleted
+  while active stops counting "running". The tab counts, the pager and the bulk actions count the
+  jobs there are now, as the header does, instead of those there were when the view opened.
+  Versions 0.1.0 to 0.4.1 are affected.
+- A queue obliterated while its page is open shows "No queue named …" instead of its last jobs,
+  counts and actions. A Jobs or Queues page past the end, such as a link kept after jobs finished,
+  opens the last page instead of "No BullMQ queues found under this prefix" or "5,001–5,000 of 61
+  jobs".
 - A job whose hash BullMQ can't read, such as one another tool wrote with options that aren't
   JSON, is refused with a 422 that says why, instead of a 500.
 - A job's page shows the times of earlier attempts that BullMQ retried without a backoff. BullMQ

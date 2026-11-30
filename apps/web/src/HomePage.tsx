@@ -196,6 +196,11 @@ export function HomePage({
   }, [rows, sel, conn, params])
 
   const pages = view && !groups ? Math.max(1, Math.ceil(view.total / PAGE_SIZE)) : 1
+  // A page past the end, such as a link kept after queues went away: open the last page instead.
+  const pastEnd = !!view && !groups && dataPath === listPath && page > pages
+  useEffect(() => {
+    if (pastEnd) set({ page: pages === 1 ? undefined : pages })
+  }, [pastEnd, pages])
   return (
     <Frame
       crumbs={[
@@ -313,7 +318,7 @@ export function HomePage({
               })
             : rows.map((q) => <QueueRow key={q.name} q={q} conn={conn} sel={sel} onSelect={(n) => set({ sel: n })} />)}
           <SparkHover table={tableRef} rows={rows} generatedAt={data?.generatedAt} />
-          {view && (groups ? groups.length === 0 : rows.length === 0) && (
+          {view && !pastEnd && (groups ? groups.length === 0 : rows.length === 0) && (
             <p className="caption empty">
               {search
                 ? `No queue matches \u201c${search}\u201d.`

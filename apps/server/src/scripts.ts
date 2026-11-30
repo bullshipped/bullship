@@ -34,6 +34,35 @@ return out
 `
 
 /**
+ * Where each job is now: its state, "unknown" when its hash is in no state's list or set, or ""
+ * when the hash is gone. KEYS[1] queue key prefix, ARGV ids. Sorted sets are checked first
+ * (O(log n)); lists only when the job is in none of them, active (short) before wait.
+ */
+export const JOBS_NOW = `
+local prefix = KEYS[1]
+local sets = {'delayed', 'prioritized', 'waiting-children', 'completed', 'failed'}
+local lists = {{'active', 'active'}, {'wait', 'waiting'}, {'paused', 'paused'}}
+local out = {}
+for i = 1, #ARGV do
+  local id = ARGV[i]
+  local state = ''
+  if redis.call('EXISTS', prefix .. id) == 1 then
+    state = 'unknown'
+    for _, s in ipairs(sets) do
+      if redis.call('ZSCORE', prefix .. s, id) then state = s break end
+    end
+    if state == 'unknown' then
+      for _, l in ipairs(lists) do
+        if redis.call('LPOS', prefix .. l[1], id) then state = l[2] break end
+      end
+    end
+  end
+  out[i] = state
+end
+return out
+`
+
+/**
  * One job with every large field truncated to ARGV[1] bytes.
  * KEYS[1] job key, KEYS[2] logs key.
  * Returns: found(0/1), then [value, fullLength] pairs for data, opts, returnvalue, failedReason,

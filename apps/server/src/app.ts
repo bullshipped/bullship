@@ -398,6 +398,11 @@ export function createApi(
     )
   })
 
+  // ?id=…&id=…: where these jobs are now (see QueueService.jobsById); gone jobs are left out.
+  q.get('/:queue/jobs-by-id', async (c) =>
+    c.json({ jobs: await service.jobsById(c.req.param('conn')!, c.req.param('queue'), c.req.queries('id') ?? []) })
+  )
+
   q.get('/:queue/job-names', async (c) =>
     c.json(
       await service.jobNames(

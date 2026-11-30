@@ -60,6 +60,7 @@ const ROUTES: Record<string, Rule> = {
   'GET /c/:conn/queues/:queue': V,
   'GET /c/:conn/queues/:queue/history': V,
   'GET /c/:conn/queues/:queue/jobs': V,
+  'GET /c/:conn/queues/:queue/jobs-by-id': V,
   'GET /c/:conn/queues/:queue/job-names': V,
   'GET /c/:conn/queues/:queue/jobs/:id': V,
   'GET /c/:conn/queues/:queue/jobs/:id/trace': V,

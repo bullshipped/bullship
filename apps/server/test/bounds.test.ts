@@ -170,6 +170,7 @@ const READS: Array<[string, number]> = [
   ['/queues/big/jobs?tab=failed&data=u7', scripts(PER_STATE)],
   ['/queues/big/jobs?tab=all&name=job1', scripts(4 * PER_STATE)],
   ['/queues/big/job-names?tab=all', FEW],
+  ['/queues/big/jobs-by-id?id=f1&id=w1&id=gone', FEW],
   ['/queues/big/errors', FEW],
   ['/queues/big/error-groups', FEW],
   // One HMGET per completed job it reads, at most LIMITS.runTimeScan.

@@ -772,6 +772,10 @@ button.above-chip:hover:not(:disabled) { background: var(--fg); opacity: 0.9; }
 .table.jobs tr.arrived td { animation: row-arrived 2.6s ease-out; }
 .table.jobs tr.arrived td:first-child { box-shadow: inset 2px 0 0 var(--blue); }
 @keyframes row-arrived { 0%, 35% { background: color-mix(in oklab, var(--blue) 12%, transparent); } 100% { background: transparent; } }
+/* A row whose job left the tab: it keeps its place, dimmed, saying where the job is now. */
+.table.jobs tr.left td:not(.check) { color: var(--faint); }
+.table.jobs tr.left .err-class { color: inherit; }
+.table.jobs .left-tag { margin-right: 6px; padding: 1px 6px; border-radius: 9px; background: var(--hover); color: var(--muted); font: 500 11px/16px var(--sans); }
 .pager .spacer { flex: 1; }
 
 /* Floating bar for selected jobs, centred on the main area */

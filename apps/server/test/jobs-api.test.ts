@@ -288,6 +288,29 @@ test('job writes act only on jobs, never on the queue keys next to them', async 
   assert.equal(raw.status, 422)
 })
 
+test('jobs-by-id says where each job is now, and leaves out jobs that are gone', async () => {
+  const q = `${prefix}:moves:`
+  for (const id of ['moved-w', 'moved-a', 'moved-c', 'moved-d', 'orphan'])
+    await redis.hset(q + id, { name: id, timestamp: '1', data: '{}', opts: '{}' })
+  await redis.lpush(`${q}wait`, 'moved-w')
+  await redis.lpush(`${q}active`, 'moved-a')
+  await redis.zadd(`${q}completed`, 5, 'moved-c')
+  await redis.zadd(`${q}delayed`, 5, 'moved-d')
+  const res = await app.request(
+    `${base}/api/c/t/queues/moves/jobs-by-id?id=moved-w&id=moved-a&id=moved-c&id=moved-d&id=orphan&id=gone&id=meta`
+  )
+  assert.equal(res.status, 200)
+  assert.deepEqual(
+    ((await res.json()) as any).jobs.map((j: any) => [j.id, j.state]),
+    [
+      ['moved-w', 'waiting'],
+      ['moved-a', 'active'],
+      ['moved-c', 'completed'],
+      ['moved-d', 'delayed'],
+    ]
+  )
+})
+
 test('job filters run only on tabs, where they are bounded', async () => {
   const res = await call('GET', '/jobs?state=failed&data=x')
   assert.equal(res.status, 400)

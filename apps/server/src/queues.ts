@@ -69,6 +69,7 @@ import {
   JOB_DETAIL,
   JOB_STATE,
   JOB_RUNS,
+  JOBS_NOW,
   QUEUE_BACKLOG,
   JOB_SUMMARIES,
   QUEUE_LIST,
@@ -179,6 +180,7 @@ const NEWEST_FIRST = new Set<JobState>(['completed', 'failed'])
 
 type ScriptClient = Redis & {
   bsSummaries(prefix: string, maxReason: number, ...ids: string[]): Promise<unknown[]>
+  bsNow(prefix: string, ...ids: string[]): Promise<string[]>
   bsDetail(jobKey: string, logsKey: string, max: number): Promise<unknown[]>
   bsErrors(failedKey: string, prefix: string, sample: number, since: number | '', keys: string): Promise<unknown[]>
   bsBacklog(prefix: string, sample: number): Promise<number[]>
@@ -213,6 +215,7 @@ const withScripts = new WeakSet<Redis>()
 function scripts(client: Redis): ScriptClient {
   if (!withScripts.has(client)) {
     client.defineCommand('bsSummaries', { numberOfKeys: 1, lua: JOB_SUMMARIES })
+    client.defineCommand('bsNow', { numberOfKeys: 1, lua: JOBS_NOW })
     client.defineCommand('bsDetail', { numberOfKeys: 2, lua: JOB_DETAIL })
     client.defineCommand('bsMetrics', { numberOfKeys: 4, lua: QUEUE_METRICS })
     client.defineCommand('bsErrors', { numberOfKeys: 2, lua: ERROR_GROUPS })
@@ -1505,18 +1508,17 @@ export class QueueService {
     const dir = opts.sort ? opts.dir : 'desc'
     if (filtering) {
       const view = [connectionId, base, opts.tab, sort, dir, from, size, spec].join('\u0000')
+      const kept = opts.since !== undefined && this.filterPages.get(`${view}\u0000${opts.since}`)
       const page =
-        (opts.since !== undefined && this.filterPages.get(`${view}\u0000${opts.since}`)) ||
-        (await this.filterTab(connectionId, redis, base, states, SORT_FIELD[sort], dir, from, size, spec, opts))
+        kept || (await this.filterTab(connectionId, redis, base, states, SORT_FIELD[sort], dir, from, size, spec, opts))
       this.filterPages.set(`${view}\u0000${opts.since ?? now}`, page)
+      const ids = page.rows.map((r) => r.id)
       const stateOf = new Map(page.rows.map((r) => [r.id, r.state]))
       return {
-        jobs: await this.summarize(
-          redis,
-          base,
-          page.rows.map((r) => r.id),
-          (id) => stateOf.get(id)!
-        ),
+        // A kept page's jobs may have moved on since it was read: they come with where they are now.
+        jobs: kept
+          ? await this.jobsNow(redis, base, ids)
+          : await this.summarize(redis, base, ids, (id) => stateOf.get(id)!),
         total: page.total,
         start: from,
         pageSize: size,
@@ -1575,6 +1577,24 @@ export class QueueService {
       fresh: await fresh,
       now,
     }
+  }
+
+  /**
+   * Summaries of these jobs with the state each is in now, wherever that is; jobs that are gone
+   * (or in no state's list) are left out. The Jobs tab asks for the rows it shows that a poll of
+   * its page no longer returns, to tell a job that left the tab from one that moved to another page.
+   */
+  async jobsById(connectionId: string, queue: string, ids: string[]): Promise<JobSummary[]> {
+    const redis = await this.pool.get(connectionId)
+    return this.jobsNow(redis, this.queueKey(connectionId, queue), ids.slice(0, LIMITS.maxPageSize))
+  }
+
+  private async jobsNow(redis: Redis, base: string, ids: string[]): Promise<JobSummary[]> {
+    if (ids.length === 0) return []
+    const states = await scripts(redis).bsNow(base, ...ids)
+    const stateOf = new Map(ids.map((id, i) => [id, states[i] as JobState | 'unknown' | '']))
+    const known = ids.filter((id) => stateOf.get(id) !== '' && stateOf.get(id) !== 'unknown')
+    return this.summarize(redis, base, known, (id) => stateOf.get(id) as JobState)
   }
 
   /** Jobs in the tab that arrived after `since` and match the filter; see FRESH_JOBS. */

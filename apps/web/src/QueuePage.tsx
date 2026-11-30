@@ -153,7 +153,8 @@ export function QueuePage({
     </div>
   )
 
-  if (httpStatus === 404 && !detail)
+  // Also when the queue was there a moment ago: an obliterated queue's last jobs, counts and actions are gone.
+  if (httpStatus === 404)
     return (
       <Frame
         crumbs={[

@@ -17,6 +17,14 @@ Bullship's releases, newest first. Upgrading is described in the docs under
   a tooltip: BullMQ trimmed their events (with the time of the oldest event the stream keeps and
   its `streams.events.maxLen`), or they are further back than Bullship reads for one job.
 
+### Flows
+- An opened flow lists each parent's jobs in the order they started, earliest first, with jobs
+  that have not started after them by when they were added, then by name. A sub-flow sits where
+  its first job started, and large fan-outs order their per-name rows the same way. Before, the
+  jobs came in the order Redis kept them: those still waiting or running first, in no set order,
+  then the finished ones in the order they finished. While a flow runs, a job moves only when it
+  starts. The order comes from times Bullship already reads, so a flow costs no extra Redis reads.
+
 ## 0.4.1 (2026-11-30)
 
 ### Sign-in

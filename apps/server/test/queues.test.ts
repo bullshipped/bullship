@@ -720,6 +720,47 @@ describe('flows', () => {
     const out = summarizeFlow([failedRoot, { ...failed, failParent: true }])
     assert.deepEqual([out.status, out.culprit?.id, out.children.failed], ['failed', 'c', 1])
   })
+
+  test('a flow lists each parent’s children by when they started, then the rest by when they were added', async () => {
+    const base = `${prefix}:fo:`
+    const t = Date.now() - 60_000
+    const job = async (id: string, fields: Record<string, number | string>, list?: string) => {
+      await redis.hset(`${base}${id}`, { name: id, data: '{}', opts: '{}', timestamp: t, ...fields })
+      if (list === 'active') await redis.lpush(`${base}active`, id)
+      else if (list) await redis.zadd(`${base}${list}`, t, id)
+    }
+    const parentOf = (id: string) => ({ parentKey: `${base}${id}`, parent: JSON.stringify({ id, queueKey: 'fo' }) })
+    await redis.hset(`${base}meta`, 'opts.maxLenEvents', '10000')
+    await job('root', {}, 'waiting-children')
+    // Redis hands back the unfinished children first and the finished ones in the order they
+    // finished: neither is the order they ran in.
+    await job('queued-2', { ...parentOf('root'), timestamp: t + 20 })
+    await job('queued-1', { ...parentOf('root'), timestamp: t + 10 })
+    await job('running', { ...parentOf('root'), processedOn: t + 200 }, 'active')
+    await job('sub', parentOf('root'), 'waiting-children')
+    await job('sub-a', { ...parentOf('sub'), processedOn: t + 50, finishedOn: t + 60 }, 'completed')
+    await job('late', { ...parentOf('root'), processedOn: t + 300, finishedOn: t + 400 }, 'completed')
+    await job('early', { ...parentOf('root'), processedOn: t + 100, finishedOn: t + 500 }, 'completed')
+    await redis.sadd(`${base}root:dependencies`, ...['queued-2', 'queued-1', 'running', 'sub'].map((id) => base + id))
+    await redis.hset(`${base}root:processed`, `${base}late`, '1', `${base}early`, '1')
+    await redis.hset(`${base}sub:processed`, `${base}sub-a`, '1')
+
+    const { nodes } = await service.flow('t', 'fo', 'root')
+    // The sub-flow started when its first child did; steps not started yet follow in added order.
+    assert.deepEqual(
+      nodes.map((n) => [n.id, n.parent === -1 ? null : nodes[n.parent].id]),
+      [
+        ['root', null],
+        ['sub', 'root'],
+        ['sub-a', 'sub'],
+        ['early', 'root'],
+        ['running', 'root'],
+        ['late', 'root'],
+        ['queued-1', 'root'],
+        ['queued-2', 'root'],
+      ]
+    )
+  })
 })
 
 describe('Prometheus', () => {

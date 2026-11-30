@@ -1035,7 +1035,7 @@ while #stack > 0 do
         end
         local g = groups[gname]
         if not g then
-          g = { n = gname, c = 0, done = 0, run = 0, fail = 0, s = 0, e = 0 }
+          g = { n = gname, c = 0, done = 0, run = 0, fail = 0, s = 0, e = 0, ps = 0 }
           groups[gname] = g
           order[#order + 1] = gname
         end
@@ -1045,6 +1045,7 @@ while #stack > 0 do
         elseif st == 'failed' then g.fail = g.fail + 1 end
         if cts > 0 and (g.s == 0 or cts < g.s) then g.s = cts end
         if cf > g.e then g.e = cf end
+        if cp > 0 and (g.ps == 0 or cp < g.ps) then g.ps = cp end
       end
       local list = {}
       for _, name in ipairs(order) do list[#list + 1] = groups[name] end

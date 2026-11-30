@@ -550,7 +550,7 @@ export * from './alerts.ts'
 export * from './history.ts'
 import type { GroupingSettings, QueueGroup } from './grouping.ts'
 
-/** One job in a flow, in depth-first order. */
+/** One job in a flow, in depth-first order, each parent's children in the order they started. */
 export interface FlowNode {
   queue: string
   id: string
@@ -580,6 +580,8 @@ export interface FlowNode {
     failed: number
     start?: number
     end?: number
+    /** When the first of the children read started. */
+    started?: number
   }>
 }
 

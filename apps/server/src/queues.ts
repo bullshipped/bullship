@@ -2235,6 +2235,7 @@ export class QueueService {
             failed: Number(g.fail),
             start: num(g.s),
             end: num(g.e),
+            started: num(g.ps),
           }))
         : undefined
       return {
@@ -2256,7 +2257,7 @@ export class QueueService {
         groups,
       }
     })
-    return { nodes, truncated: !!raw.truncated }
+    return { nodes: byStart(nodes), truncated: !!raw.truncated }
   }
 
   /** Run now: adds one job from the scheduler's template, leaving the schedule as it is. */
@@ -2724,6 +2725,43 @@ export function upcomingRuns(
     }
   }
   return { times, count }
+}
+
+/**
+ * Puts each parent's children in the order they started, from the times already read: Redis keeps
+ * them in sets and hashes, so it hands back the unfinished ones first and the finished ones in the
+ * order they finished. A sub-flow starts when its first job does. Children that have not started
+ * follow by when they were added, then by name and ID (FlowProducer adds a whole flow in one
+ * millisecond), so a refresh moves a row only when a job starts.
+ */
+function byStart(nodes: FlowNode[]): FlowNode[] {
+  const kids = nodes.map((): number[] => [])
+  nodes.forEach((n, i) => n.parent >= 0 && kids[n.parent].push(i))
+  // Depth-first order lists a parent before its children, so walking back sees the children first.
+  const start = nodes.map(() => Infinity)
+  for (let i = nodes.length - 1; i >= 0; i--)
+    start[i] = Math.min(
+      nodes[i].processedOn ?? Infinity,
+      ...(nodes[i].groups ?? []).map((g) => g.started ?? Infinity),
+      ...kids[i].map((k) => start[k])
+    )
+  const out: FlowNode[] = []
+  const walk = (i: number, parent: number) => {
+    const n = nodes[i]
+    const groups = n.groups && [...n.groups].sort((a, b) => (a.started ?? Infinity) - (b.started ?? Infinity) || 0)
+    out.push({ ...n, parent, ...(groups && { groups }) })
+    const me = out.length - 1
+    const order = kids[i].sort(
+      (a, b) =>
+        start[a] - start[b] ||
+        nodes[a].timestamp - nodes[b].timestamp ||
+        nodes[a].name.localeCompare(nodes[b].name, 'en', { numeric: true }) ||
+        nodes[a].id.localeCompare(nodes[b].id, 'en', { numeric: true })
+    )
+    for (const k of order) walk(k, me)
+  }
+  if (nodes.length) walk(0, -1)
+  return out
 }
 
 /**

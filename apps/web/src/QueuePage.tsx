@@ -1,6 +1,6 @@
 // One queue: the health overview, then section tabs (?view=jobs|errors|workers|history|schedulers|settings).
 import { Pause, Pin, Play, Plus, RotateCcw } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { ErrorTabResponse, QueueDetail, QueueErrorsResponse } from '@bullship/shared'
 import { verdictOf } from '@bullship/shared'
 import { bulkOf, formatCount, post, usePolled } from './api.ts'
@@ -63,6 +63,30 @@ export function QueuePage({
   const [busy, setBusy] = useState(false)
   const [note, setNote] = useState<string>()
   const [adding, setAdding] = useState(false)
+  // On a phone the section tabs scroll sideways: keep the open one in view, and fade the right
+  // edge while tabs are hidden past it.
+  const tabsRef = useRef<HTMLElement>(null)
+  useEffect(() => {
+    const nav = tabsRef.current
+    if (!nav) return
+    // Scrolls only the strip; scrollIntoView would also move the page to it.
+    const tab = nav.querySelector('[aria-selected="true"]')
+    if (tab) {
+      const left = tab.getBoundingClientRect().left - nav.getBoundingClientRect().left + nav.scrollLeft
+      const right = left + tab.getBoundingClientRect().width
+      if (right > nav.scrollLeft + nav.clientWidth) nav.scrollLeft = right - nav.clientWidth
+      else if (left < nav.scrollLeft) nav.scrollLeft = left
+    }
+    const mark = () => nav.toggleAttribute('data-more', nav.scrollLeft + nav.clientWidth < nav.scrollWidth - 1)
+    mark()
+    const resize = new ResizeObserver(mark)
+    resize.observe(nav)
+    nav.addEventListener('scroll', mark, { passive: true })
+    return () => {
+      resize.disconnect()
+      nav.removeEventListener('scroll', mark)
+    }
+  }, [view])
 
   const togglePause = async () => {
     setBusy(true)
@@ -193,7 +217,7 @@ export function QueuePage({
           </p>
         )}
 
-        <nav className="sections" role="tablist" aria-label="Queue sections">
+        <nav ref={tabsRef} className="sections" role="tablist" aria-label="Queue sections">
           {VIEWS.map((v) => {
             const count =
               v === 'workers'

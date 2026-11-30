@@ -42,6 +42,9 @@ Bullship's releases, newest first. Upgrading is described in the docs under
 - The queue list no longer breaks with "Something went wrong on this page" while the number of
   queues crosses 50 (20 for the sidebar). An answer from before the change and one from after
   used to switch the page between its two ways of listing queues without end.
+- On a phone, a queue's section tabs (Jobs to Settings) scroll sideways on their own, keep the open
+  tab in view, and fade at the right edge while more tabs are hidden. Before, they were wider than
+  the screen and the whole page scrolled sideways.
 
 ### Deleting from a queue
 - Drain moved from a queue's Settings › Actions to its Danger zone, beside Clean and Obliterate.

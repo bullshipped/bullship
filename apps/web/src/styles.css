@@ -665,8 +665,13 @@ button.icon-btn.pin[aria-pressed='true'] { background: var(--sel); color: var(--
 
 /* Queue page: section tabs */
 .page.queue { max-width: 1920px; gap: 16px; }
-.sections { display: flex; gap: 4px; margin-top: 8px; border-bottom: 1px solid var(--border); }
-.sections a { display: inline-flex; align-items: center; gap: 6px; padding: 8px 10px 10px; margin-bottom: -1px; border-bottom: 2px solid transparent; color: var(--muted); }
+/* On a phone the six tabs are wider than the screen, so the strip scrolls sideways on its own
+ * instead of the page, and its right edge fades while more tabs are off screen. The rule under
+ * the tabs is an inset shadow, so the selected tab's line can cover it without overflowing. */
+.sections { display: flex; gap: 4px; margin-top: 8px; box-shadow: inset 0 -1px var(--border); overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; }
+.sections::-webkit-scrollbar { display: none; }
+.sections[data-more] { mask-image: linear-gradient(to right, #000 calc(100% - 32px), transparent); }
+.sections a { display: inline-flex; flex: none; align-items: center; gap: 6px; padding: 8px 10px 10px; border-bottom: 2px solid transparent; color: var(--muted); white-space: nowrap; }
 .sections a:hover { color: var(--fg); text-decoration: none; }
 .sections a[aria-selected='true'] { color: var(--fg); font-weight: 500; border-bottom-color: var(--fg); }
 .badge { font-size: 11px; line-height: 18px; padding: 0 6px; border-radius: 9px; background: var(--hover); color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }

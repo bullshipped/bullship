@@ -11,7 +11,7 @@ import type {
 } from '@bullship/shared'
 import { QUEUE_FILTERS, QUEUE_SORTS } from '@bullship/shared'
 import { OTHER_GROUP, QUEUE_FILTER_MATCH, groupQueues, sortQueues, verdictOf, type QueueGroup } from '@bullship/shared'
-import { bulkOf, formatCount, post, usePolled } from './api.ts'
+import { answerTime, bulkOf, formatCount, post, usePolled } from './api.ts'
 import {
   Dot,
   Frame,
@@ -35,6 +35,19 @@ const PAGE_SIZE = 50
 // Each connection's queue count, kept across visits, so Queues opens straight on the request it
 // used last time (and finds that answer cached) instead of starting on the server-side list.
 export const fleetSize = new Map<string, number>()
+// When the answer behind each fleetSize arrived. The queue list and the sidebar switch requests on
+// the count, so a cached answer from before the fleet crossed a threshold would switch them back,
+// and the other cached answer forth again, without end ("Maximum update depth exceeded").
+const fleetAt = new Map<string, number>()
+/** Records a connection's queue count from the answer to `path`, unless a newer answer set it; true when it changed. */
+export function noteFleetSize(conn: string, size: number, path: string): boolean {
+  const at = answerTime(path)
+  if (at < (fleetAt.get(conn) ?? 0)) return false
+  fleetAt.set(conn, at)
+  if (fleetSize.get(conn) === size) return false
+  fleetSize.set(conn, size)
+  return true
+}
 /** Every queue of a fleet that fits on one page; the sidebar polls it too then, sharing the request. */
 export const localPath = (conn: string) => `/c/${enc(conn)}/queues?pageSize=${PAGE_SIZE}&list=flat`
 const attentionPath = (conn: string) =>
@@ -108,7 +121,9 @@ export function HomePage({
   // Switching to the local list keeps the last server response until the flat one arrives; a grouped
   // response has no rows of its own, so filtering it here would read as "no queues". Wait instead.
   const data = local && polled?.view === 'groups' ? undefined : polled
-  if (data && (local || !search)) fleetSize.set(conn, local ? data.total : data.filterCounts.all)
+  // A local answer holds every queue; a server answer counts them all only without a search.
+  if (data && dataPath === localPath(conn)) noteFleetSize(conn, data.total, dataPath)
+  else if (data && dataPath === listPath && !search) noteFleetSize(conn, data.filterCounts.all, dataPath)
   // Sorting a fleet that fits on one page happens here too, so it is instant and keeps the URL fixed.
   const view =
     local && data ? filterLocally({ ...data, queues: sortQueues(data.queues, sort, dir) }, show, search) : data

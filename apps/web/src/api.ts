@@ -122,6 +122,8 @@ const lastData = new Map<string, unknown>()
 // the sidebar's, share one request: a poll takes an answer younger than half its interval.
 const fetchedAt = new Map<string, number>()
 const LAST_DATA_MAX = 40
+/** When the answer to `path` that views share arrived; 0 when none is kept. */
+export const answerTime = (path: string) => fetchedAt.get(path) ?? 0
 function remember(path: string, value: unknown) {
   lastData.delete(path)
   lastData.set(path, value)

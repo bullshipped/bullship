@@ -39,6 +39,9 @@ Bullship's releases, newest first. Upgrading is described in the docs under
 - With more than 50 queues, one click on a column header sorts the queue list. Before, the arrow
   moved but the rows stayed in the old order while the pointer was on the table, so it took
   several clicks, or a click elsewhere, to see a sort.
+- The queue list no longer breaks with "Something went wrong on this page" while the number of
+  queues crosses 50 (20 for the sidebar). An answer from before the change and one from after
+  used to switch the page between its two ways of listing queues without end.
 
 ### Deleting from a queue
 - Drain moved from a queue's Settings › Actions to its Danger zone, beside Clean and Obliterate.

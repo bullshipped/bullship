@@ -5,6 +5,26 @@ Bullship's releases, newest first. Upgrading is described in the docs under
 
 ## Unreleased
 
+### Upgrading
+Behavior that scripts, dashboards and alerts may notice:
+- `GET /api/c/:conn/queues/:queue/jobs/:id/trace` answers with `dropped`, the number of
+  spans the job's traces refused once they held 2,000, instead of the `truncated` boolean.
+- `bullship_queue_oldest_waiting_seconds` in Prometheus, the "Oldest waiting job" alert and
+  History count a job's age from when it became ready, so time it spent delayed no longer counts,
+  and they count prioritized jobs. A queue whose jobs all have a priority now has an age, and may
+  fire an alert that never fired before.
+- A "Failed jobs" rule on a queue with `removeOnFail` counts the jobs BullMQ removed too, so it may
+  fire where it never did. A rule on a queue that doesn't exist reports an error instead of 0.
+- While Redis hangs or a command times out, the API answers 503 instead of 500.
+- At start, alert destinations named after their whole host or their email address are renamed,
+  and stored alert history is rewritten in place to use the new names and to remove addresses
+  from its send errors. Later starts find nothing more to change.
+- Deleting a parent job, from its page, in bulk or through the API, keeps its child jobs. Before,
+  BullMQ deleted them with it.
+- A write (retry, remove, promote, pause, add a job and the rest) to a queue that has no `meta` key
+  in Redis answers 404 and creates nothing. Bullship lists only queues with a `meta` key, so this
+  changes nothing for the queues it shows.
+
 ### Security
 - Viewers and operators, including their API tokens and visitors with `BULLSHIP_AUTH=viewer`,
   see only an alert destination's name and kind. Admins see only the URL's host, or the email
@@ -89,6 +109,16 @@ Bullship's releases, newest first. Upgrading is described in the docs under
   jobs came in the order Redis kept them: those still waiting or running first, in no set order,
   then the finished ones in the order they finished. While a flow runs, a job moves only when it
   starts. The order comes from times Bullship already reads, so a flow costs no extra Redis reads.
+- The Flows page costs Redis far less. It read every queue's flows on every poll, about 5.5 ms of
+  Redis per queue for each viewer. It now reads a queue again only when its jobs changed, and only
+  the jobs that finished since; people viewing the same page share one reading for 5 seconds. An
+  opened parent with 200,000 children reads at most 2,000 of them, failed ones first, instead of
+  every one on each poll.
+- The Flows page lists every unfinished flow, including a parent still waiting, running,
+  prioritized or delayed after its children finished. A parent whose failure BullMQ deferred
+  counts as failed, as its job page now says. A failed child inside a fan-out group blocks its
+  parent, large flows list every queue they use, and the percent done rounds down, so a flow with
+  one job left never reads 100%.
 
 ### Queues
 - A queue page no longer blocks Redis for seconds. Its Errors count grouped the newest 10,000
@@ -186,8 +216,8 @@ Bullship's releases, newest first. Upgrading is described in the docs under
   it was back and never fired.
 - A destination that doesn't answer no longer holds up the checks. Notices went out one at a time
   during the check, each waiting up to 10 seconds, so a hanging webhook with 12 queues firing
-  delayed every rule on the connection, "Redis unreachable" included, by 2 minutes.
-- Versions 0.1.0 to 0.4.1 are affected.
+  delayed every rule on the connection, "Redis unreachable" included, by 2 minutes. This and the
+  two above affect versions 0.1.0 to 0.4.1.
 - "Failed jobs" counts the jobs that failed even when `removeOnFail` removed them. It counted only
   the failed jobs BullMQ kept, so with `removeOnFail: true` it always read 0, and with
   `removeOnFail: 5` it never read more than 5 and never fired, however many jobs failed. When the
@@ -200,6 +230,25 @@ Bullship's releases, newest first. Upgrading is described in the docs under
 - While Redis hangs, requests get a quick 503 "Redis is not answering" once it has left a PING
   unanswered for 5 seconds; they waited 30 seconds and got a 500. Requests already waiting get a
   503 after 30 seconds instead of a 500.
+
+### Metrics history
+- A restart, or another instance taking over history with PostgreSQL, no longer counts the last
+  seconds of jobs twice: a queue's first reading starts where the last recorded one ended.
+- A queue whose `metrics:completed` counter stopped, because its workers no longer record
+  metrics, is counted from its jobs instead of reading 0 finished. The queue list and page treat
+  such metrics as off once a job finishes more than two minutes after the counter last moved.
+- Without BullMQ metrics, jobs from a worker whose clock is behind Bullship's are counted. Before,
+  a worker 5 seconds behind lost about a third of its jobs from History.
+- The History tab compares p95 with the range before only when both have 20 jobs, as the Metrics
+  page does, and Wait p95 says every job was retried, instead of "no jobs started", when jobs
+  finished but none on its first attempt.
+
+### Activity
+- An admin's change to a person (role, remove, ban, unban, password reset) names them by email,
+  not by account id, which said nothing once they were removed.
+- Asking to change your email to one another account has is recorded only when the email did
+  change. Before, Activity recorded it though nothing changed, so anyone could make the log say
+  they took someone's email.
 
 ### MCP
 - `get_job` takes `trace: true` to return the job's trace as well. Agents get the same spans as
@@ -226,6 +275,12 @@ Bullship's releases, newest first. Upgrading is described in the docs under
   2,000,000 protobuf fields or 500,000 JSON objects. A 14 KB gzipped request of millions of empty
   attributes, sent with `BULLSHIP_TRACES_TOKEN`, held Bullship for over a second and took about
   650 MB; six at once held it for 10 seconds. Now such a request is refused in about 100 ms.
+
+### Site
+- The landing page's benchmark compares Bullship with six other BullMQ dashboards, one tab each,
+  and its header links to Features, Agents, Docs and the changelog. The README and
+  `bench/README.md` show the same benchmark.
+- The Redis docs say what each command Bullship sends at idle is for and when it costs anything.
 
 ## 0.4.1 (2026-11-30)
 

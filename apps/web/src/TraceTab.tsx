@@ -50,6 +50,13 @@ export function TraceTab({
     : null
   const { data, error } = usePolled<JobTraceResponse>(path)
 
+  if (!summary.spans && summary.unsure)
+    return (
+      <p className="ji-empty">
+        A job with the same queue and id on another connection ran at the same moment, so its spans can't be told apart
+        from this job's, and none are shown.
+      </p>
+    )
   if (!summary.spans) return <NoSpans traceId={summary.traceId} />
   if (error) return <p className="ji-empty">{error}</p>
   // The same rows, axis and summary line as the waterfall, so the spans land in place.
@@ -152,6 +159,12 @@ function Waterfall({
         </span>
         <span>{spanDur(total)}</span>
         {data.hidden > 0 && <span className="faint">{formatCount(data.hidden)} more spans not shown</span>}
+        {!!data.unsure && (
+          <span className="faint">
+            {formatCount(data.unsure)} {data.unsure === 1 ? 'trace' : 'traces'} left out: a job with this id on another
+            connection ran at the same moment
+          </span>
+        )}
         {data.dropped > 0 && (
           <span className="faint">
             {formatCount(data.dropped)} later spans not kept: past 2,000 a trace keeps only BullMQ's

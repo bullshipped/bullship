@@ -403,6 +403,11 @@ export interface TraceSummary {
   /** Spans the Trace tab shows: the job's own, the ones above them and the calls made inside them. */
   spans: number
   services: number
+  /**
+   * Traces left out because a job with the same queue name and id, on another connection, started
+   * an attempt at the same moment, so whose spans they are can't be told.
+   */
+  unsure?: number
   /** The call that failed in the latest attempt, or else its slowest call. */
   culprit?: { id: string; name: string; service: string; duration: number; error: boolean; message?: string }
 }
@@ -438,6 +443,8 @@ export interface JobTraceResponse {
   hidden: number
   /** Spans these traces refused once they held 2,000, so the job's own spans stayed in. */
   dropped: number
+  /** See TraceSummary.unsure. */
+  unsure?: number
 }
 
 export interface JobLogsResponse {

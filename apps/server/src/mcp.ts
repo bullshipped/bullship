@@ -149,7 +149,11 @@ function jobLine(j: JobSummary) {
  * names and of the newest other calls that failed.
  */
 function traceOf(r: JobTraceResponse, culprit?: string) {
-  if (!r.spans.length) return 'No spans for this job: its app may not send traces, or they are past retention.'
+  const unsure = r.unsure
+    ? `${r.unsure} traces were left out: a job with the same queue and id on another connection ran at the same moment, so their spans can't be told apart.`
+    : undefined
+  if (!r.spans.length)
+    return unsure ?? 'No spans for this job: its app may not send traces, or they are past retention.'
   const first = Math.min(...r.spans.map((s) => s.start))
   const shown = r.spans.slice(0, TRACE_LINES)
   const cut = (v: string) => (v.length > ATTR_MAX ? `${v.slice(0, ATTR_MAX)}…` : v)
@@ -167,6 +171,7 @@ function traceOf(r: JobTraceResponse, culprit?: string) {
         (s.error ? ` · FAILED${s.message ? `: ${s.message}` : ''}` : '')
     ),
     ...(r.spans.length > shown.length && { moreSpans: r.spans.length - shown.length }),
+    ...(unsure && { unsure }),
     ...(r.dropped > 0 && {
       note: `A trace reached 2,000 spans, so ${r.dropped} later spans were not kept (BullMQ's own spans were).`,
     }),

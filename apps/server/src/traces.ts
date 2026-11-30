@@ -256,6 +256,7 @@ export class TraceStore {
       traceId: opts.traceId,
       spans: view.shown.length,
       services: new Set(view.shown.map((r) => r.service)).size,
+      ...(view.unsure && { unsure: view.unsure }),
       culprit: culprit && {
         id: culprit.id,
         name: culprit.name,
@@ -291,7 +292,13 @@ export class TraceStore {
         attributes: reread(e.attributes, rules),
       })),
     }))
-    return { traceIds: view.traceIds, spans, hidden: view.total - spans.length, dropped: view.dropped }
+    return {
+      traceIds: view.traceIds,
+      spans,
+      hidden: view.total - spans.length,
+      dropped: view.dropped,
+      ...(view.unsure && { unsure: view.unsure }),
+    }
   }
 
   /**
@@ -309,14 +316,24 @@ export class TraceStore {
     )
       ids.add(opts.traceId)
     // Workers that trace without the producer start a new trace per attempt; they are found by job id.
-    // Spans don't say which Redis they came from, so this runs only for a job without its own trace:
-    // otherwise a job with the same queue name and id on another connection would mix in.
+    let unsure = 0
+    if (!ids.size) {
+      const found = this.attemptTraces(queue, job, opts)
+      for (const id of found.ids) ids.add(id)
+      unsure = found.unsure
+    }
     if (!ids.size)
-      for (const r of this.db
-        .prepare('SELECT DISTINCT trace FROM spans WHERE queue = ? AND job = ? AND start BETWEEN ? AND ? LIMIT ?')
-        .all(queue, job, opts.from * 1000, opts.to * 1000, TRACES_PER_JOB) as Array<{ trace: string }>)
-        ids.add(r.trace)
-    if (!ids.size) return undefined
+      return unsure
+        ? {
+            traceIds: [],
+            shown: [],
+            depth: new Map<string, number>(),
+            total: 0,
+            dropped: 0,
+            unsure,
+            culprit: undefined,
+          }
+        : undefined
     const columns = `trace, id, parent, name, kind, service, start, dur, error, message, queue, job, op${full ? ', attrs, events' : ''}`
     const read = this.db.prepare(`SELECT ${columns} FROM spans WHERE trace = ? LIMIT ${TRACE_JOB_SPANS_MAX}`)
     const rows: Row[] = []
@@ -373,7 +390,46 @@ export class TraceStore {
       depth,
       total: rows.length,
       dropped,
+      unsure,
       culprit: culpritOf(mine, children),
+    }
+  }
+
+  /**
+   * The traces of a job's attempts, found by queue name and job id, for a job without its own trace.
+   * Spans don't say which Redis they came from, and a job on another connection can have the same
+   * queue name and id: a job scheduler's ids are the same in every environment that runs it. So an
+   * attempt is told by when it started, which BullMQ records on its process span (the job's
+   * processedOn, to the millisecond): the latest must start when the job says, and earlier ones
+   * before it. Two environments can start the same cron slot in the same millisecond, so when more
+   * traces match than the job had attempts, the extra ones can't be told apart and none of them is
+   * kept; `unsure` counts them. A trace whose process span doesn't say when it started is kept.
+   */
+  private attemptTraces(queue: string, job: string, opts: JobWindow): { ids: string[]; unsure: number } {
+    const latest: string[] = []
+    const earlier: string[] = []
+    const unknown: string[] = []
+    const startsOf = this.db.prepare(
+      `SELECT attrs FROM spans WHERE trace = ? AND queue = ? AND job = ? AND op = 'process'`
+    )
+    for (const { trace } of this.db
+      .prepare('SELECT DISTINCT trace FROM spans WHERE queue = ? AND job = ? AND start BETWEEN ? AND ? LIMIT ?')
+      .all(queue, job, opts.from * 1000, opts.to * 1000, TRACES_PER_JOB * 10) as Array<{ trace: string }>) {
+      const starts = (startsOf.all(trace, queue, job) as Array<{ attrs: string }>)
+        .map(({ attrs }) =>
+          Number((JSON.parse(attrs) as Attrs).find(([k]) => k === 'bullmq.job.processed.timestamp')?.[1])
+        )
+        .filter((t) => t > 0)
+      if (!starts.length) unknown.push(trace)
+      else if (opts.processedOn === undefined) continue
+      else if (starts.includes(opts.processedOn)) latest.push(trace)
+      else if (opts.started > 1 && starts.some((t) => t < opts.processedOn!)) earlier.push(trace)
+    }
+    const latestOk = latest.length <= 1
+    const earlierOk = earlier.length <= opts.started - 1
+    return {
+      ids: [...(latestOk ? latest : []), ...(earlierOk ? earlier : []), ...unknown].slice(0, TRACES_PER_JOB),
+      unsure: (latestOk ? 0 : latest.length) + (earlierOk ? 0 : earlier.length),
     }
   }
 
@@ -432,6 +488,9 @@ export interface JobWindow {
   traceId?: string
   from: number
   to: number
+  /** When the latest attempt started, and how many attempts have started. */
+  processedOn?: number
+  started: number
 }
 
 const key = (trace: string, id: string) => `${trace}:${id}`

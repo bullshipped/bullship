@@ -192,6 +192,12 @@ Bullship's releases, newest first. Upgrading is described in the docs under
   attempt last, after the calls made inside it, so it used to be refused, the trace was thrown
   away 2 hours later, and the Trace tab said "No spans have arrived for this job". The Trace tab
   and `get_job` now say how many spans were not kept.
+- A job without a trace of its own, such as one a job scheduler added, shows only the spans of
+  its own attempts. Spans don't say which Redis they came from, and a scheduler's job ids are the
+  same in every environment that runs it, so with two connections sending traces a job showed the
+  other environment's spans too, and could name its failed call as the culprit. An attempt is now
+  told by when it started, to the millisecond; when attempts on two connections started at the
+  same moment, the Trace tab leaves them out and says why.
 
 ## 0.4.1 (2026-11-30)
 

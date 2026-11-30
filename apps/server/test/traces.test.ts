@@ -407,3 +407,86 @@ test('a job that makes more calls than a trace keeps still shows its attempt, an
   assert.ok(kept >= TRACE_SPANS_MAX && kept <= TRACE_SPANS_MAX + 5, `kept ${kept}`)
   assert.ok(view.dropped >= 100 && view.dropped <= 105, `dropped ${view.dropped}`)
 })
+
+test('a scheduled job shows only the spans of its own attempt when another connection ran a job with the same id', async () => {
+  // Prod and staging run the same job scheduler, so their jobs share queue name and id, and
+  // neither has a trace of its own: each attempt is found by when it started.
+  const send = async (traceId: string, service: string, started: number, failed: boolean) => {
+    const ns = (ms: number) => String(BigInt(ms) * 1_000_000n)
+    const job = (k: string, v: string) => ({ key: k, value: { stringValue: v } })
+    const res = await fetch(`${base}/otlp/v1/traces`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        resourceSpans: [
+          {
+            resource: { attributes: [job('service.name', service)] },
+            scopeSpans: [
+              {
+                spans: [
+                  {
+                    traceId,
+                    spanId: '1'.repeat(16),
+                    name: 'process nightly',
+                    kind: 5,
+                    startTimeUnixNano: ns(started),
+                    endTimeUnixNano: ns(started + 40),
+                    attributes: [
+                      job('bullmq.queue.name', 'nightly'),
+                      job('bullmq.queue.operation', 'process'),
+                      job('bullmq.job.id', 'repeat:reports:1'),
+                      { key: 'bullmq.job.processed.timestamp', value: { intValue: String(started) } },
+                    ],
+                  },
+                  {
+                    traceId,
+                    spanId: '2'.repeat(16),
+                    parentSpanId: '1'.repeat(16),
+                    name: `SELECT ${service}`,
+                    kind: 3,
+                    startTimeUnixNano: ns(started + 5),
+                    endTimeUnixNano: ns(started + 30),
+                    status: failed ? { code: 2, message: 'relation does not exist' } : {},
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      }),
+    })
+    assert.equal(res.status, 200)
+  }
+  const prodStarted = Date.now() - 1000
+  const job = async (started: number) => {
+    await redis.hset(`${prefix}:nightly:repeat:reports:1`, {
+      name: 'report',
+      data: '{}',
+      opts: '{}',
+      timestamp: String(started - 5),
+      processedOn: String(started),
+      finishedOn: String(started + 40),
+      atm: '1',
+      returnvalue: 'null',
+    })
+    await redis.zadd(`${prefix}:nightly:completed`, started + 40, 'repeat:reports:1')
+  }
+  await job(prodStarted)
+  await send('c1'.repeat(16), 'prod', prodStarted, false)
+  // Staging's attempt started 3 ms later and failed.
+  await send('c2'.repeat(16), 'staging', prodStarted + 3, true)
+  const detail = await get<JobDetail>('/nightly/jobs/repeat%3Areports%3A1')
+  assert.equal(detail.trace?.culprit?.name, 'SELECT prod')
+  const view = await get<JobTraceResponse>('/nightly/jobs/repeat%3Areports%3A1/trace')
+  assert.deepEqual(
+    view.spans.map((s) => s.name),
+    ['process nightly', 'SELECT prod']
+  )
+
+  // Two attempts that started in the same millisecond can't be told apart: neither is shown.
+  await send('c3'.repeat(16), 'staging', prodStarted, true)
+  const unsure = await get<JobTraceResponse>('/nightly/jobs/repeat%3Areports%3A1/trace')
+  assert.deepEqual(unsure.spans, [])
+  assert.equal(unsure.unsure, 2)
+  assert.equal((await get<JobDetail>('/nightly/jobs/repeat%3Areports%3A1')).trace?.unsure, 2)
+})

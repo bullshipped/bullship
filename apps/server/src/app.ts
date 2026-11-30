@@ -426,6 +426,8 @@ export function createApi(
     traceId: job.opts.truncated ? undefined : traceIdOf(job.opts.value),
     from: job.timestamp - 5 * 60_000,
     to: (job.finishedOn ?? Date.now()) + 5 * 60_000,
+    processedOn: job.processedOn,
+    started: job.attempts.filter((a) => a.outcome !== 'pending').length,
   })
   q.get('/:queue/jobs/:id', async (c) => {
     const job = await service.jobDetail(c.req.param('conn')!, c.req.param('queue'), c.req.param('id'))

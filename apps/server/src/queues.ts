@@ -408,6 +408,8 @@ export class QueueService {
   private readonly spiking = new Set<string>()
   /** Per connection, each queue's flow roots as last read; see flowRoots. */
   private readonly flowScans = new BoundedCache<string, Map<string, FlowScan>>({ max: 64, ttlMs: 30 * 60_000 })
+  /** Per connection, the read of flow roots that may go on; an older one stops at its next batch. */
+  private readonly flowFills = new BoundedCache<string, symbol>({ max: 64, ttlMs: 30 * 60_000 })
   // The Flows page: one read of the roots, and one answer per page size and filter, every 5 s whoever polls.
   private readonly flowRootReads = new SharedResults<{ roots: FlowRoot[]; unread: number }>({ max: 64, ttlMs: 5_000 })
   private readonly flowLists = new SharedResults<FlowsResponse>({ max: 128, ttlMs: 5_000 })
@@ -2620,10 +2622,13 @@ export class QueueService {
    * clocks run behind), the ends of the lists a parent waits or runs in, and the roots it had, wherever
    * they are now. A read stops starting queues once it has read LIMITS.flowScanBudget jobs; the
    * queues it left, and those read longest ago, come first next time, and until a queue is read
-   * once its flows are missing (`unread`).
+   * once its flows are missing (`unread`). Forgetting the queues (which a viewer can ask for) starts
+   * a new read; the one it replaces stops at its next batch, so repeated forgets never run reads side by side.
    */
   private flowRoots(connectionId: string): Promise<{ roots: FlowRoot[]; unread: number }> {
     return this.flowRootReads.run(connectionId, async () => {
+      const fill = Symbol(connectionId)
+      this.flowFills.set(connectionId, fill)
       const redis = await this.pool.get(connectionId)
       const { names } = await this.discover(connectionId)
       let scans = this.flowScans.get(connectionId)
@@ -2641,7 +2646,7 @@ export class QueueService {
         .sort((a, b) => (known.get(a)?.at ?? 0) - (known.get(b)?.at ?? 0))
       const after = (mark?: number) => (mark === undefined ? '' : String(mark - FLOW_SKEW_MS))
       let budget = LIMITS.flowScanBudget
-      for (let i = 0; i < due.length && budget > 0; i += 16) {
+      for (let i = 0; i < due.length && budget > 0 && this.flowFills.get(connectionId) === fill; i += 16) {
         const batch = due.slice(i, i + 16)
         // Noted before the queues are read, so an event that comes meanwhile is a change next time.
         const ids = await this.lastEventIds(connectionId, batch)
@@ -2901,6 +2906,7 @@ export class QueueService {
     this.heavyResults.invalidate(`${connectionId}\u0000`)
     this.schedulerResults.invalidate(`${connectionId}\u0000`)
     this.flowScans.delete(connectionId)
+    this.flowFills.delete(connectionId)
     this.flowRootReads.invalidate(connectionId)
     this.flowLists.invalidate(`${connectionId}\u0000`)
   }

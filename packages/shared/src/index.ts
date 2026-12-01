@@ -141,6 +141,8 @@ export interface QueueListResponse {
     throughput: { completed: number[]; failed: number[] } | null
     attention: number
   }
+  /** With ?dismissals=1: the queues dismissed from the Needs attention badge that still hold, by name. */
+  dismissed?: Record<string, QueueDismissal>
 }
 
 export interface ErrorGroup {
@@ -585,6 +587,7 @@ export * from './alerts.ts'
 export * from './history.ts'
 export * from './json.ts'
 import type { GroupingSettings, QueueGroup } from './grouping.ts'
+import type { QueueDismissal } from './verdict.ts'
 
 /** One job in a flow, in depth-first order, each parent's children in the order they started. */
 export interface FlowNode {

@@ -52,11 +52,13 @@ import {
   DEFAULT_GROUPING,
   detectSep,
   QUEUE_FILTER_MATCH,
+  stillDismissed,
   assignGroups,
   groupQueues,
   sortQueues,
   verdictOf,
   type GroupingSettings,
+  type QueueDismissal,
 } from '@bullship/shared'
 import { CronExpression, CronExpressionParser, CronFieldCollection } from 'cron-parser'
 import {
@@ -979,10 +981,13 @@ export class QueueService {
       list?: 'groups' | 'flat' | 'auto'
       /** Groups whose default open state the user flipped. */
       flipped?: string[]
+      /** Answer with the queues dismissed from the Needs attention badge, and leave them out of filter=attention. */
+      dismissals?: boolean
     }
   ): Promise<QueueListResponse> {
     const { names, truncated } = await this.discover(connectionId)
     const all = await this.allQueues(connectionId)
+    const dismissed = opts.dismissals ? await this.dismissals(connectionId, all) : undefined
 
     const figures = this.fleetFigures(all)
     const search = opts.search?.toLowerCase()
@@ -991,6 +996,7 @@ export class QueueService {
     const named = search ? sorted.filter((q) => q.name.toLowerCase().includes(search)) : sorted
     const filterCounts = search ? filterCountsOf(named) : figures.filterCounts
     let filtered = opts.filter && opts.filter !== 'all' ? named.filter(QUEUE_FILTER[opts.filter]) : named
+    if (dismissed && opts.filter === 'attention') filtered = filtered.filter((q) => !Object.hasOwn(dismissed, q.name))
     if (opts.names) {
       const byName = new Map(filtered.map((q) => [q.name, q]))
       filtered = opts.names.flatMap((n) => byName.get(n) ?? [])
@@ -1017,6 +1023,7 @@ export class QueueService {
       pageSize,
       truncated,
       generatedAt: Date.now(),
+      ...(dismissed && { dismissed }),
     }
   }
 
@@ -1266,7 +1273,58 @@ export class QueueService {
     await this.mutate(connectionId, queue, (q) => q.obliterate())
     const redis = await this.pool.get(connectionId)
     await redis.del(this.settingsKey(connectionId, queue), this.errorStateKey(connectionId, queue))
+    await redis.hdel(this.dismissalKey(connectionId), queue)
     this.forgetQueues(connectionId)
+  }
+
+  /** Bullship's own hash of the connection's queues dismissed from the Needs attention badge. */
+  private dismissalKey(connectionId: string) {
+    return `bullship:attention:${this.prefix(connectionId)}`
+  }
+
+  /** The dismissals that still hold over `all` (see stillDismissed); the ones that ended are deleted. */
+  private async dismissals(connectionId: string, all: QueueSummary[]): Promise<Record<string, QueueDismissal>> {
+    const redis = await this.pool.get(connectionId)
+    const key = this.dismissalKey(connectionId)
+    const raw = await redis.hgetall(key)
+    const byName = new Map(all.map((q) => [q.name, q]))
+    // No prototype, so a queue named constructor or __proto__ is one more name.
+    const held: Record<string, QueueDismissal> = Object.create(null)
+    const ended: string[] = []
+    for (const [name, json] of Object.entries(raw)) {
+      let d: QueueDismissal | undefined
+      try {
+        d = JSON.parse(json)
+      } catch {}
+      const q = byName.get(name)
+      if (d && q && stillDismissed(d, verdictOf(q))) held[name] = d
+      else ended.push(name)
+    }
+    if (ended.length) await redis.hdel(key, ...ended)
+    return held
+  }
+
+  /**
+   * Dismisses a queue from the Needs attention badge for everyone, while it keeps its current
+   * problem; undefined when it needs no attention now. `dismissed: false` brings it back.
+   */
+  async setDismissed(
+    connectionId: string,
+    queue: string,
+    dismissed: boolean,
+    by?: string
+  ): Promise<QueueDismissal | null | undefined> {
+    const redis = await this.pool.get(connectionId)
+    if (!dismissed) {
+      await redis.hdel(this.dismissalKey(connectionId), queue)
+      return null
+    }
+    const q = (await this.allQueues(connectionId)).find((s) => s.name === queue)
+    const v = q && verdictOf(q)
+    if (!v?.attention) return undefined
+    const d: QueueDismissal = { word: v.word, at: Date.now(), by }
+    await redis.hset(this.dismissalKey(connectionId), queue, JSON.stringify(d))
+    return d
   }
 
   /** Bullship's own hash of resolve and mute state for a queue's error fingerprints. */

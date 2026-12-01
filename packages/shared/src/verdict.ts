@@ -55,6 +55,26 @@ export const QUEUE_FILTER_MATCH: Record<Exclude<QueueFilter, 'all'>, (q: QueueSu
   paused: (q) => q.isPaused,
 }
 
+/**
+ * A queue taken out of the Needs attention badge, shared by everyone using the connection. The
+ * queue's status column and the table's Needs attention filter still show it.
+ */
+export interface QueueDismissal {
+  /** The queue's status when it was dismissed. */
+  word: VerdictWord
+  at: number
+  by?: string
+}
+
+/**
+ * A dismissal holds while the queue keeps the problem it had, or a milder one (Failing easing to
+ * Degraded). It ends when the queue recovers, gets worse (Degraded to Failing), or has a
+ * different problem (Failing to Stalled), so the next problem shows again.
+ */
+export function stillDismissed(d: QueueDismissal, v: QueueVerdict): boolean {
+  return v.attention && (v.word === d.word || v.rank > of(d.word).rank)
+}
+
 const QUEUE_SORT_VALUE: Record<QueueSort, (q: QueueSummary) => number | string | null> = {
   name: (q) => q.name,
   health: (q) => verdictOf(q).rank,

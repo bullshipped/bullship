@@ -1,17 +1,19 @@
-import { ChevronDown, ChevronRight, Folder, List, RotateCcw, Search } from 'lucide-react'
+import { ChevronDown, ChevronRight, Folder, List, RotateCcw, Search, X } from 'lucide-react'
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import type {
   QueueDetail,
   QueueErrorsResponse,
   QueueFilter,
   QueueListResponse,
+  QueueDismissal,
   QueueSort,
   QueueSummary,
   SortDir,
 } from '@bullship/shared'
 import { QUEUE_FILTERS, QUEUE_SORTS } from '@bullship/shared'
 import { OTHER_GROUP, QUEUE_FILTER_MATCH, groupQueues, sortQueues, verdictOf, type QueueGroup } from '@bullship/shared'
-import { answerTime, bulkOf, formatCount, post, usePolled } from './api.ts'
+import { answerTime, api, bulkOf, formatCount, post, usePolled } from './api.ts'
+import { useDenied } from './auth.tsx'
 import {
   Dot,
   Frame,
@@ -29,6 +31,7 @@ import {
 } from './components.tsx'
 import { verdict } from './QueueHealth.tsx'
 import { SparkHover } from './SparkHover.tsx'
+import { wall } from './prefs.ts'
 import { go, homeHref, isTyping, queueHref, settingsHref, withParams } from './router.ts'
 
 const enc = encodeURIComponent
@@ -50,9 +53,10 @@ export function noteFleetSize(conn: string, size: number, path: string): boolean
   return true
 }
 /** Every queue of a fleet that fits on one page; the sidebar polls it too then, sharing the request. */
-export const localPath = (conn: string) => `/c/${enc(conn)}/queues?pageSize=${PAGE_SIZE}&list=flat`
+// Both carry the queues dismissed from the attention badge; the second leaves them out of its rows.
+export const localPath = (conn: string) => `/c/${enc(conn)}/queues?pageSize=${PAGE_SIZE}&list=flat&dismissals=1`
 const attentionPath = (conn: string) =>
-  `/c/${enc(conn)}/queues?filter=attention&sort=health&dir=asc&pageSize=${ATTENTION_ROWS}`
+  `/c/${enc(conn)}/queues?filter=attention&sort=health&dir=asc&pageSize=${ATTENTION_ROWS}&dismissals=1`
 
 /** What Queues opens with, for the sidebar to preload; `total` is the connection's queue count. */
 export function homePaths(conn: string, total: number): string[] {
@@ -118,7 +122,14 @@ export function HomePage({
   const listPath = local
     ? localPath(conn)
     : `/c/${enc(conn)}/queues?page=${page}&pageSize=${PAGE_SIZE}&sort=${sort}&dir=${dir}&filter=${show}&search=${enc(search)}${groupQuery}`
-  const { data: polled, dataPath, error, status: httpStatus, updatedAt } = usePolled<QueueListResponse>(listPath, 3_000)
+  const {
+    data: polled,
+    dataPath,
+    error,
+    status: httpStatus,
+    updatedAt,
+    reload: reloadList,
+  } = usePolled<QueueListResponse>(listPath, 3_000)
   // Switching to the local list keeps the last server response until the flat one arrives; a grouped
   // response has no rows of its own, so filtering it here would read as "no queues". Wait instead.
   const data = local && polled?.view === 'groups' ? undefined : polled
@@ -152,7 +163,10 @@ export function HomePage({
   const rows = stable.flatMap((g) => g.rows)
   // The attention bar sits above everything else, so the page waits for it too. A fleet on one
   // page already holds every queue, so its bar is read from that list instead of a request of its own.
-  const { data: polledAttention } = usePolled<QueueListResponse>(local ? null : attentionPath(conn), 5_000)
+  const { data: polledAttention, reload: reloadAttention } = usePolled<QueueListResponse>(
+    local ? null : attentionPath(conn),
+    5_000
+  )
   const attention = local ? data && attentionOf(data) : polledAttention
   const hold = useHold((!!data && !!attention) || !!error)
 
@@ -213,7 +227,7 @@ export function HomePage({
       after={<LiveDot failed={!!error} />}
     >
       <div className={`page home${httpStatus === 503 ? ' stale' : ''}`} hidden={hold}>
-        <AttentionBar conn={conn} data={attention}>
+        <AttentionBar conn={conn} data={attention} reload={local ? reloadList : reloadAttention}>
           <h1>Queues</h1>
         </AttentionBar>
         <LoadError error={error} status={httpStatus} since={updatedAt} />
@@ -478,6 +492,8 @@ const ATTENTION_ROWS = 10
 /** What attentionPath answers, worked out from a list that holds every queue. */
 function attentionOf(data: QueueListResponse): QueueListResponse {
   const all = filterLocally({ ...data, queues: sortQueues(data.queues, 'health', 'asc') }, 'attention', '')
+  if (data.dismissed) all.queues = all.queues.filter((q) => !Object.hasOwn(data.dismissed!, q.name))
+  all.total = all.queues.length
   return { ...all, queues: all.queues.slice(0, ATTENTION_ROWS), pageSize: ATTENTION_ROWS }
 }
 
@@ -486,22 +502,69 @@ function attentionOf(data: QueueListResponse): QueueListResponse {
  * first. The badge sits in the title's row, so it comes and goes without moving the page. Open,
  * a list below gives each queue its headline and reason, read from its own detail only while open.
  */
-function AttentionBar({ conn, data, children }: { conn: string; data?: QueueListResponse; children: ReactNode }) {
+function AttentionBar({
+  conn,
+  data,
+  reload,
+  children,
+}: {
+  conn: string
+  data?: QueueListResponse
+  /** Asks again for `data`, after a dismiss or restore. */
+  reload: () => void
+  children: ReactNode
+}) {
   // Open is what the user last chose, but a list that would appear on its own when a queue starts
   // needing attention mid-visit stays shut, so the page below never jumps without a click.
   const [open, setOpen] = useState<boolean>()
-  if (data && open === undefined) setOpen(data.total > 0 && localStorage.getItem(ATTENTION_KEY) === '1')
-  if (data?.total === 0 && open) setOpen(false)
+  const [note, setNote] = useState<string>()
+  const denied = useDenied('operator')
+  const dismissed = Object.entries(data?.dismissed ?? {}).sort(([a], [b]) => a.localeCompare(b))
   const n = data?.total ?? 0
+  if (data && open === undefined) setOpen(n > 0 && localStorage.getItem(ATTENTION_KEY) === '1')
+  if (data && n === 0 && !dismissed.length && open) setOpen(false)
   const worst = !!data?.queues.some((q) => verdictOf(q).tone === 'danger')
   const toggle = () => {
     localStorage.setItem(ATTENTION_KEY, open ? '0' : '1')
     setOpen(!open)
   }
+  const setDismissed = async (name: string, value: boolean) => {
+    try {
+      await api(`/c/${enc(conn)}/queues/${enc(name)}/attention`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ dismissed: value }),
+      })
+      setNote(
+        value
+          ? `Dismissed ${visibleName(name)} for everyone. It comes back if it gets worse or has a new problem.`
+          : undefined
+      )
+    } catch (e) {
+      setNote((e as Error).message)
+    }
+    reload()
+  }
   return (
     <>
       <div className="home-head">
         {children}
+        {/* Only dismissed queues left: a quiet badge, so they can still be seen and restored. */}
+        {data && n === 0 && dismissed.length > 0 && (
+          <section className="att-badge" aria-label="Queues dismissed from Needs attention">
+            <button
+              type="button"
+              className="att-toggle"
+              data-tone="quiet"
+              aria-expanded={!!open}
+              aria-controls="att-list"
+              onClick={toggle}
+            >
+              <span className="att-count">{formatCount(dismissed.length)} dismissed</span>
+              <ChevronDown className="att-chev" size={14} aria-hidden="true" />
+            </button>
+          </section>
+        )}
         {data && n > 0 && (
           <section className="att-badge" aria-label="Queues that need attention">
             <button
@@ -527,13 +590,41 @@ function AttentionBar({ conn, data, children }: { conn: string; data?: QueueList
       </div>
       {data && open && (
         <div className="att-list" id="att-list">
+          {note && (
+            <p className="att-row att-note" role="status">
+              {note}
+            </p>
+          )}
           {data.queues.map((q) => (
-            <AttentionRow key={q.name} conn={conn} summary={q} />
+            <AttentionRow
+              key={q.name}
+              conn={conn}
+              summary={q}
+              denied={denied}
+              onDismiss={() => void setDismissed(q.name, true)}
+            />
           ))}
           {n > data.queues.length && (
             <a className="att-row att-more" href={homeHref(conn, { show: 'attention' })}>
               {formatCount(n - data.queues.length)} more in the table below
             </a>
+          )}
+          {dismissed.length > 0 && (
+            <details className="att-dismissed" open={n === 0 || undefined}>
+              <summary className="att-row att-more">
+                {formatCount(dismissed.length)} dismissed, back if they get worse or have a new problem
+              </summary>
+              {dismissed.map(([name, d]) => (
+                <DismissedRow
+                  key={name}
+                  conn={conn}
+                  name={name}
+                  d={d}
+                  denied={denied}
+                  onRestore={() => void setDismissed(name, false)}
+                />
+              ))}
+            </details>
           )}
         </div>
       )}
@@ -541,7 +632,54 @@ function AttentionBar({ conn, data, children }: { conn: string; data?: QueueList
   )
 }
 
-function AttentionRow({ conn, summary }: { conn: string; summary: QueueSummary }) {
+/** A queue dismissed from the badge: its name, why it was dismissed, and Restore. */
+function DismissedRow({
+  conn,
+  name,
+  d,
+  denied,
+  onRestore,
+}: {
+  conn: string
+  name: string
+  d: QueueDismissal
+  denied: string | false
+  onRestore: () => void
+}) {
+  const at = wall(d.at)
+  const when =
+    at.toDateString() === wall(Date.now()).toDateString()
+      ? at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+      : at.toLocaleDateString([], { day: 'numeric', month: 'short' })
+  return (
+    <div className="att-row">
+      <a className="att-main" href={queueHref(conn, name)}>
+        <span className="att-name">
+          <Dot />
+          <QueueName name={name} title={name} />
+        </span>
+        <span className="att-why">
+          {d.word} when {d.by ?? 'someone'} dismissed it at {when}
+        </span>
+      </a>
+      <button type="button" className="sm" disabled={!!denied} title={denied || undefined} onClick={onRestore}>
+        Restore
+      </button>
+    </div>
+  )
+}
+
+function AttentionRow({
+  conn,
+  summary,
+  denied,
+  onDismiss,
+}: {
+  conn: string
+  summary: QueueSummary
+  denied: string | false
+  onDismiss: () => void
+}) {
   const base = `/c/${enc(conn)}/queues/${enc(summary.name)}`
   const { data: detail, reload } = usePolled<QueueDetail>(base, 5_000)
   const q = detail ?? null
@@ -609,6 +747,16 @@ function AttentionRow({ conn, summary }: { conn: string; summary: QueueSummary }
           </button>
         )
       )}
+      <button
+        type="button"
+        className="icon-btn tip"
+        aria-label={`Dismiss ${visibleName(summary.name)}`}
+        data-tip={denied || 'Dismiss for everyone until it gets worse'}
+        disabled={!!denied}
+        onClick={onDismiss}
+      >
+        <X size={14} aria-hidden="true" />
+      </button>
     </div>
   )
 }

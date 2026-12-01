@@ -8,8 +8,9 @@ Bullship's releases, newest first. Upgrading is described in the docs under
 ### Upgrading
 - At start, Bullship adds a nullable `email` column to the sign-in `account` table, in SQLite or
   PostgreSQL. It stays empty for Google and GitHub accounts until their next Connect or sign-in.
-- Error groups named "(no reason)" get the first line of their error as their name, so a group
-  that was resolved or muted as "(no reason)" shows up again and needs resolving or muting again.
+- Errors whose message starts with a line break, such as Prisma's, leave the "(no reason)" group
+  for one named after their first line with text. If "(no reason)" was resolved or muted, those
+  errors show up again under the new name and need resolving or muting again.
 - Dismissing a queue from the Needs attention badge writes a hash to Redis,
   `bullship:attention:<prefix>`, next to the `bullship:errors:…` hashes the Errors tab keeps.
   Viewers and read-only mode can't dismiss.

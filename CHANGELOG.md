@@ -3,7 +3,7 @@
 Bullship's releases, newest first. Upgrading is described in the docs under
 [Upgrading](https://bullship.app/docs/upgrading/).
 
-## Unreleased
+## 0.4.3 (2026-12-01)
 
 ### Queues
 - The failed jobs Bullship keeps for error grouping (so a poll reads only new failures) are capped

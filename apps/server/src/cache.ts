@@ -43,6 +43,11 @@ export class BoundedCache<K, V> {
     this.prune()
   }
 
+  /** The value without touching it: its idle time and place in the eviction order stay as they are. */
+  peek(key: K): V | undefined {
+    return this.entries.get(key)?.value
+  }
+
   delete(key: K): void {
     const entry = this.entries.get(key)
     if (entry) this.evict(key, entry.value)

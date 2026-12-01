@@ -122,9 +122,9 @@ settings are in [MCP server](https://bullship.app/docs/mcp/).
 
 ## Small on purpose
 
-Bullship holds one Redis connection per Redis, however many queues and people there are. Sorting,
-filters and error grouping run as Lua scripts inside Redis and return one page, and job lists
-show each payload's size, so the server never loads a whole queue or every payload. Measured with
+Bullship holds one Redis connection per Redis, however many queues and people there are. Sorting
+and filters run as Lua scripts inside Redis and return one page, error grouping reads only the
+first line of each failed job's reason, 500 jobs at a time, and job lists show each payload's size, so the server never loads a whole queue or every payload. Measured with
 `pnpm bench` on 0.4.0, signed in, against 301 queues, one of them holding 20,000 failed jobs with
 10 KB payloads (264 MB in Redis), on 4 vCPU:
 

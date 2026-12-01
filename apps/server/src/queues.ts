@@ -128,8 +128,13 @@ export const LIMITS = {
   /** Failed jobs whose reasons one FAILED_REASONS script reads for error grouping (3 to 12 ms of Redis time, measured), and ids per read of the failed set. */
   errorRead: 500,
   errorIds: 2_000,
-  /** Failed jobs read for error grouping that this process keeps, so a poll reads only the jobs that failed since. */
-  errorCache: 50_000,
+  /**
+   * Memory for the failed jobs read for error grouping that this process keeps, so a poll reads
+   * only the jobs that failed since: in all, and per queue (one Errors tab of typical reasons, at
+   * about 500 bytes a job). Counted from each job's strings, at most about 3 KB a job.
+   */
+  errorCacheBytes: 24 * 1024 * 1024,
+  errorCacheQueueBytes: 8 * 1024 * 1024,
   /** Newest completed and failed jobs (each) the Workers tab reads for the last hour, and active jobs it reads. */
   workerScan: 20_000,
   workerActive: 1_000,
@@ -389,9 +394,21 @@ export class QueueService {
       { eventId: string; at: number; fullAt: number; quiet: boolean; queue: ScrapedConnection['queues'][number] }
     >
   >({ max: 64, ttlMs: 30 * 60_000 })
-  // Failed jobs read for error grouping, by connection, job key and finish time: a failed job
-  // doesn't change until it is retried and fails again, at a new finish time.
-  private readonly failures = new BoundedCache<string, Failure>({ max: LIMITS.errorCache, ttlMs: 30 * 60_000 })
+  // Failed jobs read for error grouping, by connection and queue, then id and finish time: a failed
+  // job doesn't change until it is retried and fails again, at a new finish time. A queue keeps at
+  // most the jobs its last read asked for, up to LIMITS.errorTabSample and errorCacheQueueBytes.
+  // Past errorCacheBytes in all, queues nobody read for a minute make room (pages poll every 15 s);
+  // when every kept queue is still being read, a new read is not kept, so polls of more queues
+  // than fit read again each time instead of pushing each other out in turn.
+  private readonly failures = new BoundedCache<
+    string,
+    { jobs: Map<string, Failure>; bytes: number; keys: ReadonlySet<string>; readAt: number }
+  >({
+    max: LIMITS.maxQueues,
+    ttlMs: 10 * 60_000,
+    onEvict: (_, queue) => (this.failureBytes -= queue.bytes),
+  })
+  private failureBytes = 0
   // Scripts that read many jobs: identical calls within 2 s share one run, and see heavy().
   private readonly heavyResults = new SharedResults<unknown>({ max: 128, ttlMs: 2_000 })
   // Each queue's schedulers, shared for a little under the 10 s the Schedulers tab and page poll at:
@@ -468,49 +485,82 @@ export class QueueService {
   /**
    * Jobs with their error fingerprints (see fingerprint.ts), in the order given. Each is an id
    * and its score in the failed set (its finish time), or undefined for a job in another state.
-   * A failed job read before is not read again; the others are read LIMITS.errorRead per
-   * FAILED_REASONS script, so Redis serves other clients between them.
+   * A failed job kept from an earlier read is not read again; the others are read LIMITS.errorRead
+   * per FAILED_REASONS script, so Redis serves other clients between them. With `keep`, this
+   * read's failed jobs are kept for the next (see `failures`); an error filter, which reads the
+   * whole failed set, only uses what earlier reads kept.
    */
   private async fingerprinted(
     connectionId: string,
     redis: Redis,
     base: string,
-    jobs: Array<[id: string, score: number | undefined]>
+    jobs: Array<[id: string, score: number | undefined]>,
+    keep = true
   ): Promise<Failure[]> {
     const keys = this.redaction.rules().textKeys
+    const queueKey = `${connectionId}\u0000${base}`
+    let kept = this.failures.get(queueKey)
+    // Settings › Redaction changed since it was read: fingerprints are worked out again.
+    if (kept && kept.keys !== keys) {
+      this.failures.delete(queueKey)
+      kept = undefined
+    }
     const out: Failure[] = []
     const missing: number[] = []
-    const key = (id: string, score: number) => `${connectionId}\u0000${base}${id}\u0000${score}`
-    for (const [i, [id, score]] of jobs.entries()) {
-      const hit = score === undefined ? undefined : this.failures.get(key(id, score))
+    const key = (i: number) => `${jobs[i][0]}\u0000${jobs[i][1]}`
+    for (const i of jobs.keys()) {
+      const hit = jobs[i][1] === undefined ? undefined : kept?.jobs.get(key(i))
       if (!hit) missing.push(i)
-      else if (hit.keys !== keys) {
-        // Settings › Redaction changed since it was read.
-        hit.fp = signature(Buffer.from(hit.line, 'latin1'), keys)
-        hit.keys = keys
-      }
       out[i] = hit!
     }
+    // Fingerprints and job names repeat from job to job: one string each.
+    const strings = new Map<string, string>()
+    const one = (v: string) => strings.get(v) ?? (strings.set(v, v), v)
     for (let k = 0; k < missing.length; k += LIMITS.errorRead) {
       const batch = missing.slice(k, k + LIMITS.errorRead)
       const row = await scripts(redis).bsFailedReasonsBuffer(base, LIMITS.maxNameChars, ...batch.map((i) => jobs[i][0]))
       for (const [j, i] of batch.entries()) {
         const [id, score] = jobs[i]
         const [line, finishedOn, name, atm, max] = row.slice(j * 5, j * 5 + 5).map((b) => b.toString('latin1'))
-        const failure: Failure = {
+        out[i] = {
           id,
           at: (finishedOn && Number(finishedOn)) || score || 0,
           line,
-          name: Buffer.from(name, 'latin1').toString(),
+          name: one(Buffer.from(name, 'latin1').toString()),
           atm: Number(atm) || 0,
           max: max === '' ? 1 : Number(max),
-          fp: signature(row[j * 5], keys),
-          keys,
+          fp: one(signature(row[j * 5], keys)),
         }
-        if (score !== undefined) this.failures.set(key(id, score), failure)
-        out[i] = failure
       }
     }
+    if (!keep || !missing.length) return out
+    // Keep this read's failed jobs, newest first as read, as far as the queue's share goes: jobs
+    // an earlier read asked for and this one didn't have left the sample.
+    const next = new Map<string, Failure>()
+    const counted = new Set<string>()
+    let bytes = 0
+    const add = (k: string, f: Failure) => {
+      const size = failureBytes(f, counted)
+      if (next.size >= LIMITS.errorTabSample || bytes + size > LIMITS.errorCacheQueueBytes) return false
+      next.set(k, f)
+      counted.add(f.fp).add(f.name)
+      bytes += size
+      return true
+    }
+    for (const i of jobs.keys()) if (jobs[i][1] !== undefined && !add(key(i), out[i])) break
+    // A smaller read (the home page's newest 500) adds to what a bigger one kept.
+    if (kept && kept.jobs.size > next.size) for (const [k, f] of kept.jobs) if (!next.has(k) && !add(k, f)) break
+    const now = Date.now()
+    if (!kept) this.failures.set(queueKey, (kept = { jobs: next, bytes: 0, keys, readAt: now }))
+    this.failureBytes += bytes - kept.bytes
+    Object.assign(kept, { jobs: next, bytes, readAt: now })
+    // Least recently read first.
+    for (const other of this.failures.keys()) {
+      if (this.failureBytes <= LIMITS.errorCacheBytes) break
+      const idle = other !== queueKey && now - this.failures.peek(other)!.readAt > 60_000
+      if (idle) this.failures.delete(other)
+    }
+    if (this.failureBytes > LIMITS.errorCacheBytes) this.failures.delete(queueKey)
     return out
   }
 
@@ -1112,22 +1162,28 @@ export class QueueService {
   async errorGroups(connectionId: string, queue: string, since?: number): Promise<QueueErrorsResponse> {
     const redis = await this.pool.get(connectionId)
     const base = this.queueKey(connectionId, queue)
-    const jobs = await this.heavy(connectionId, `errors|${base}|${since ?? ''}|${this.sigKeys()}`, async () =>
-      this.fingerprinted(connectionId, redis, base, await this.newestFailed(redis, base, LIMITS.errorSample, since))
-    )
-    const groups = new Map<string, ErrorGroup>()
-    for (const f of jobs) {
-      let g = groups.get(f.fp)
-      if (!g) groups.set(f.fp, (g = { signature: f.fp, count: 0, latestJobId: f.id, firstAt: f.at, lastAt: f.at }))
-      g.count++
-      if (f.at > 0 && (!g.firstAt || f.at < g.firstAt)) g.firstAt = f.at
-      if (f.at > g.lastAt!) g.lastAt = f.at
-    }
-    for (const g of groups.values()) {
-      g.firstAt ||= undefined
-      g.lastAt ||= undefined
-    }
-    return { groups: [...groups.values()].sort((a, b) => b.count - a.count).slice(0, 10), sampled: jobs.length }
+    // Grouped inside the shared run, so the shared result holds the groups, not the jobs.
+    return this.heavy(connectionId, `errors|${base}|${since ?? ''}|${this.sigKeys()}`, async () => {
+      const jobs = await this.fingerprinted(
+        connectionId,
+        redis,
+        base,
+        await this.newestFailed(redis, base, LIMITS.errorSample, since)
+      )
+      const groups = new Map<string, ErrorGroup>()
+      for (const f of jobs) {
+        let g = groups.get(f.fp)
+        if (!g) groups.set(f.fp, (g = { signature: f.fp, count: 0, latestJobId: f.id, firstAt: f.at, lastAt: f.at }))
+        g.count++
+        if (f.at > 0 && (!g.firstAt || f.at < g.firstAt)) g.firstAt = f.at
+        if (f.at > g.lastAt!) g.lastAt = f.at
+      }
+      for (const g of groups.values()) {
+        g.firstAt ||= undefined
+        g.lastAt ||= undefined
+      }
+      return { groups: [...groups.values()].sort((a, b) => b.count - a.count).slice(0, 10), sampled: jobs.length }
+    })
   }
 
   /** Bullship's own hash of the limits it wrote for a queue, with who and when. */
@@ -2059,7 +2115,7 @@ export class QueueService {
         if (!flat[k].startsWith('0:')) jobs.push([flat[k], step === 2 ? Number(flat[k + 1]) : undefined])
     }
     const out: Record<string, boolean> = {}
-    for (const f of await this.fingerprinted(connectionId, redis, base, jobs)) out[f.id] = f.fp === err
+    for (const f of await this.fingerprinted(connectionId, redis, base, jobs, false)) out[f.id] = f.fp === err
     return out
   }
 
@@ -3073,6 +3129,18 @@ const FRESH_FIELD: Partial<Record<JobTab, 'timestamp' | 'processedOn' | 'finishe
 /** States whose list or set is newest first by a time no earlier than the job's add time. */
 const ORDERED_STATES = new Set<JobState>(['waiting', 'paused', 'active', 'completed', 'failed'])
 
+/**
+ * Bytes a kept Failure takes, about: its strings (line one byte a character, the others counted
+ * at two; its fingerprint and name only when `counted`, the queue's strings so far, lacks them),
+ * the key it is kept under, and the object and map slot (measured at about 200 bytes).
+ */
+const failureBytes = (f: Failure, counted: ReadonlySet<string>) =>
+  f.line.length +
+  4 * f.id.length +
+  (counted.has(f.fp) ? 0 : 2 * f.fp.length) +
+  (counted.has(f.name) ? 0 : 2 * f.name.length) +
+  240
+
 /** A failed job as error grouping reads it (FAILED_REASONS), with its fingerprint. */
 interface Failure {
   id: string
@@ -3085,8 +3153,6 @@ interface Failure {
   /** opts.attempts, 1 when not set. */
   max: number
   fp: string
-  /** The redaction key names fp hides (Rules.textKeys). */
-  keys: ReadonlySet<string>
 }
 
 /**

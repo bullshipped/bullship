@@ -6,6 +6,11 @@ Bullship's releases, newest first. Upgrading is described in the docs under
 ## Unreleased
 
 ### Queues
+- The failed jobs Bullship keeps for error grouping (so a poll reads only new failures) are capped
+  at 8 MB per queue and 24 MB in all. In 0.4.2 they were capped at 50,000 jobs, so several open
+  Errors tabs on queues with 10,000+ failed jobs pushed each other out and every poll read all
+  their jobs again: with the home page and three Errors tabs open, 300 ms of Redis time every
+  15 s, where it is now about 5 ms.
 - Finding queues costs far less Redis time on a Redis with many keys. It scans every key, so it
   used to be most of what Bullship asked of Redis: with 3 million keys and one page open, 8.6 s of
   Redis time and 18,000 `SCAN`s a minute, where it is now 0.18 s and 300. Bullship waits 200 times

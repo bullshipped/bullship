@@ -74,8 +74,9 @@ import { CardGrid, LinkCard } from '@astrojs/starlight/components'
 ## How it works
 
 Bullship reads BullMQ's keys straight from Redis over one connection per Redis, shared by every
-request. Sorting, filtering and error grouping run as Lua scripts inside Redis, so the server gets
-one page of ids and summaries, never a whole job list. Payloads stay in Redis until you open a job.
+request. Sorting and filtering run as Lua scripts inside Redis, so the server gets
+one page of ids and summaries, never a whole job list. Error grouping reads the first line of each
+failed job's reason, 500 jobs at a time, and keeps at most 24 MB of them. Payloads stay in Redis until you open a job.
 
 Everything Bullship keeps for itself (accounts, saved connections, alert rules, metrics history and
 the activity log) goes in one data directory, as SQLite files built into Node and a few small

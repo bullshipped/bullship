@@ -5,6 +5,15 @@ Bullship's releases, newest first. Upgrading is described in the docs under
 
 ## Unreleased
 
+### Upgrading
+- At start, Bullship adds a nullable `email` column to the sign-in `account` table, in SQLite or
+  PostgreSQL. It stays empty for Google and GitHub accounts until their next Connect or sign-in.
+- Error groups named "(no reason)" get the first line of their error as their name, so a group
+  that was resolved or muted as "(no reason)" shows up again and needs resolving or muting again.
+- Dismissing a queue from the Needs attention badge writes a hash to Redis,
+  `bullship:attention:<prefix>`, next to the `bullship:errors:…` hashes the Errors tab keeps.
+  Viewers and read-only mode can't dismiss.
+
 ### Sign-in
 - Connecting and disconnecting Google or GitHub, and changing or setting your password, moved
   from the menu under your name to Settings › Your account; the menu keeps Sign out. Each

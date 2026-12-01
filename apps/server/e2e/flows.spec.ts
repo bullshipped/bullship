@@ -24,7 +24,7 @@ test('the attention badge shows only while a queue needs attention, and never mo
   page,
   shot,
 }, info) => {
-  test.setTimeout(120_000)
+  test.setTimeout(180_000)
   await open(page, '#/c/default', 'Queues')
   const main = page.getByRole('main')
   const badge = main.getByRole('region', { name: 'Queues that need attention' })
@@ -44,8 +44,10 @@ test('the attention badge shows only while a queue needs attention, and never mo
   const connection = new Redis(process.env.REDIS_URL || 'redis://localhost:6379', { maxRetriesPerRequest: null })
   const reports = new Queue('reports.daily', { connection, prefix: `bse2e${info.project.name}` })
   try {
+    // A drain adds no event to the queue's stream, so the queue list keeps a quiet queue's counts
+    // until the minute turns: the badge goes up to a minute later, plus a poll.
     await reports.drain()
-    await expect(badge).toHaveCount(0, { timeout: 60_000 })
+    await expect(badge).toHaveCount(0, { timeout: 90_000 })
     await expect(main).not.toContainText(/queues? needs? attention/)
     await shot('queue-list-healthy')
   } finally {

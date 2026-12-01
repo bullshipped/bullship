@@ -21,6 +21,11 @@ Bullship's releases, newest first. Upgrading is described in the docs under
   queue within a minute on any Redis, and within its next check (30 s) on a Redis where searching
   is quick; before, that took up to 90 s.
 
+### Flows
+- Refreshing the queue list, which viewers can do, no longer stacks up reads of flows. Each refresh
+  started a new read of every queue's flows while the one before went on to its 100,000-job budget,
+  so refreshing again and again ran several at once. A newer read now stops the one it replaces.
+
 ## 0.4.2 (2026-11-30)
 
 ### Upgrading

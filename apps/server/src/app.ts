@@ -843,8 +843,13 @@ export function createApi(
   })
   /** Settings › Your account: what Better Auth's session doesn't say. */
   api.get('/account', async (c) => {
-    const password = await auth.password(c.get('user').id)
-    return c.json({ hasPassword: !!password, passwordChangedAt: password?.changedAt ?? null })
+    const { id } = c.get('user')
+    const password = await auth.password(id)
+    return c.json({
+      hasPassword: !!password,
+      passwordChangedAt: password?.changedAt ?? null,
+      connected: await auth.connected(id),
+    })
   })
 
   // Alerts: rules per connection, and the destinations every connection's rules send to.

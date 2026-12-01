@@ -50,8 +50,9 @@ back only to the callback address registered with it.
 ### Who can sign in with them
 
 Setting up a provider lets nobody new in. By default Google and GitHub sign in only people who
-already have a Bullship account and connected Google or GitHub to it themselves: signed in, from
-the menu under their name, **Google and GitHub… › Connect**. A Google or GitHub account never joins
+already have a Bullship account and connected Google or GitHub to it themselves: signed in, in
+**Settings › Your account**, with **Connect** on the provider's row. The row then says which Google
+or GitHub account is connected, and **Disconnect** removes it. A Google or GitHub account never joins
 a Bullship account because the two emails match, since Bullship's emails aren't verified and people
 change their own.
 
@@ -100,11 +101,10 @@ need. Bullship always keeps one admin: the last one can't be demoted or removed.
 
 ## Passwords and sessions
 
-- Anyone can change their own password, from the menu under their name or in **Settings ›
-  Your account**. It asks for the current one, and by default signs them out on their other devices.
-  Their [API tokens](/docs/api-tokens/) keep working; revoke those one by one in **Settings › API
-  tokens**.
-- Someone who joined with Google or GitHub has no password. They can set one in the same places,
+- Anyone can change their own password, in **Settings › Your account**. It asks for the current
+  one, and by default signs them out on their other devices. Their [API tokens](/docs/api-tokens/)
+  keep working; revoke those one by one in **Settings › API tokens**.
+- Someone who joined with Google or GitHub has no password. They can set one in the same place,
   without a current password, within 10 minutes of signing in: a session left open longer can't
   add a password. After that they change it like anyone else.
 - An admin can reset someone's password in **Settings › Members**, which signs that person out

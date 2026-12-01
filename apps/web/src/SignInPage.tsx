@@ -40,9 +40,9 @@ export function providerError(search: string): string | undefined {
   if (code === 'access_denied') return `${connecting ? 'Connecting' : 'Signing in with'} ${name} was cancelled.`
   if (code === 'no_admin_yet') return 'Create the admin account first. Google and GitHub sign people in after that.'
   if (code === 'signup_disabled')
-    return `No Bullship account is connected to that ${name} account. Ask a Bullship admin to add you, or sign in with your password and connect ${name} from the menu under your name.`
+    return `No Bullship account is connected to that ${name} account. Ask a Bullship admin to add you, or sign in with your password and connect ${name} in Settings › Your account.`
   if (code === 'account_not_linked')
-    return `A Bullship account already uses that email. Sign in with its password, then connect ${name} from the menu under your name.`
+    return `A Bullship account already uses that email. Sign in with its password, then connect ${name} in Settings › Your account.`
   if (code === 'not_allowed')
     return via === 'github'
       ? 'That GitHub account isn’t an active member of the organization this Bullship lets in.'

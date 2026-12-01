@@ -3,6 +3,14 @@
 Bullship's releases, newest first. Upgrading is described in the docs under
 [Upgrading](https://bullship.app/docs/upgrading/).
 
+## Unreleased
+
+### Sign-in
+- Connecting and disconnecting Google or GitHub, and changing or setting your password, moved
+  from the menu under your name to Settings › Your account; the menu keeps Sign out. Each
+  provider set up on the server has a row there that says whether it is connected and, for
+  accounts connected or signed in with from now on, which Google or GitHub address it is.
+
 ## 0.4.3 (2026-12-01)
 
 ### Queues

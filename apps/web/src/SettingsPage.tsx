@@ -27,9 +27,11 @@ import {
   type DestinationKind,
   type GeneralSettings,
   type GroupingSettings,
+  type Provider,
 } from '@bullship/shared'
 import { api, formatAgo, formatCount, usePolled } from './api.ts'
-import { browserOf, ChangePasswordDialog, reloadMe, useDenied, useMe, useSessions } from './auth.tsx'
+import { browserOf, ChangePasswordDialog, CONNECT_FROM, reloadMe, useDenied, useMe, useSessions } from './auth.tsx'
+import { GitHubMark, GoogleMark, PROVIDER_NAMES, providerError } from './SignInPage.tsx'
 import { UsersSection } from './UsersSection.tsx'
 import { ActivitySection } from './ActivitySection.tsx'
 import { RedactionSection } from './RedactionSection.tsx'
@@ -753,10 +755,11 @@ const shortDate = (ms: number) =>
 
 /** The signed-in person's own name, email, password and sessions, through Better Auth. */
 function AccountSection() {
-  const { user } = useMe()
+  const { user, providers = [] } = useMe()
   const { data: account, reload: reloadAccount } = usePolled<{
     hasPassword: boolean
     passwordChangedAt: number | null
+    connected: Array<{ provider: Provider; email: string | null }>
   }>('/account')
   const hold = useHold(!!account)
   const { loaded, others, reload: reloadSessions } = useSessions()
@@ -764,6 +767,16 @@ function AccountSection() {
   const [pwNote, flashPw] = useFlash(5000)
   const [sessNote, flashSess] = useFlash()
   const [error, setError] = useState<string>()
+  // Back from Connect, which left from here: ?connected=<p>, or ?connect=1&via=<p>&error=<code>.
+  const [returned] = useState(() => {
+    const params = new URLSearchParams(location.search)
+    const provider = (params.get('connected') ?? params.get('via')) as Provider | null
+    if (!provider || !providers.includes(provider)) return undefined
+    return params.has('connected') ? { provider } : { provider, error: providerError(location.search) }
+  })
+  useEffect(() => {
+    if (location.search) history.replaceState(null, '', location.pathname + location.hash)
+  }, [])
   if (!user) return null
 
   const sessionText = !loaded
@@ -828,6 +841,16 @@ function AccountSection() {
             {account?.hasPassword === false ? 'Set a password' : 'Change password'}
           </button>
         </Row>
+        {providers.map((p) => (
+          <ProviderRow
+            key={p}
+            provider={p}
+            connected={account?.connected.find((c) => c.provider === p)}
+            loaded={!!account}
+            returned={returned?.provider === p ? returned : undefined}
+            onChange={reloadAccount}
+          />
+        ))}
         <Row label="Sessions" help={sessionText}>
           <Saved note={sessNote} />
           <button type="button" disabled={!others.length} onClick={() => void signOutOthers()}>
@@ -847,6 +870,83 @@ function AccountSection() {
         />
       )}
     </section>
+  )
+}
+
+/**
+ * Google or GitHub: which account of theirs signs this person in, with Connect or Disconnect.
+ * Connecting is the only way one joins a Bullship account, never a matching email.
+ */
+function ProviderRow({
+  provider,
+  connected,
+  loaded,
+  returned,
+  onChange,
+}: {
+  provider: Provider
+  connected?: { email: string | null }
+  loaded: boolean
+  returned?: { error?: string }
+  onChange: () => void
+}) {
+  const name = PROVIDER_NAMES[provider]
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(returned?.error)
+  const [note, flash] = useFlash(5000)
+  useEffect(() => {
+    if (returned && !returned.error) flash('Connected')
+  }, [])
+  const act = async () => {
+    setBusy(true)
+    setError(undefined)
+    try {
+      if (connected) {
+        await call('/auth/unlink-account', 'POST', { providerId: provider })
+        onChange()
+        flash('Disconnected')
+        setBusy(false)
+      } else {
+        const { url } = await call<{ url: string }>('/auth/link-social', 'POST', { provider })
+        sessionStorage.setItem(CONNECT_FROM, location.hash)
+        location.assign(url)
+      }
+    } catch (e) {
+      setError((e as Error).message)
+      setBusy(false)
+    }
+  }
+  return (
+    <Row
+      label={
+        <span className="st-provider">
+          {provider === 'google' ? <GoogleMark /> : <GitHubMark />}
+          {name}
+        </span>
+      }
+      help={
+        <>
+          {!loaded
+            ? '\u00a0'
+            : connected
+              ? connected.email
+                ? `Connected as ${connected.email}. You can sign in with it.`
+                : 'Connected. You can sign in with it.'
+              : `Not connected. Connect your ${name} account to sign in to Bullship with it.`}
+          {error && (
+            <span className="danger-text" role="alert">
+              <br />
+              {error}
+            </span>
+          )}
+        </>
+      }
+    >
+      <Saved note={note} />
+      <button type="button" disabled={!loaded || busy} onClick={() => void act()}>
+        {busy ? (connected ? 'Disconnecting…' : 'Opening…') : connected ? 'Disconnect' : 'Connect'}
+      </button>
+    </Row>
   )
 }
 

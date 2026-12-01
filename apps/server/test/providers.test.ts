@@ -305,12 +305,16 @@ test('Connect links only the account of whoever is signed in, and never by email
   // His own Google account, under another address, connects; then it signs him in, as himself.
   const bobGoogle = { sub: 'g-bob', email: 'bob.personal@gmail.com', email_verified: true, name: 'Bob' }
   assert.equal(await bob.connect('google', bobGoogle), `${base}/?connected=google`)
+  // Settings › Your account says which Google account it is: its own address, not Bob's Bullship one.
+  const connected = async () => ((await (await bob.request('/account')).json()) as { connected: unknown }).connected
+  assert.deepEqual(await connected(), [{ provider: 'google', email: 'bob.personal@gmail.com' }])
   const again = browser()
   assert.equal(await again.signIn('google', bobGoogle), `${base}/`)
   assert.deepEqual(await again.me().then((u) => [u?.email, u?.role]), ['bob@acme.dev', 'operator'])
   // Disconnected, it signs nobody in.
   const unlinked = await bob.request('/auth/unlink-account', { body: { providerId: 'google' } })
   assert.equal(unlinked.status, 200, await unlinked.clone().text())
+  assert.deepEqual(await connected(), [])
   const after = browser()
   await after.signIn('google', bobGoogle)
   assert.equal(await after.me(), null)

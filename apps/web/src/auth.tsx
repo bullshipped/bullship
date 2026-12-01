@@ -1,11 +1,11 @@
 // Who is signed in, and what their role allows. AuthGate shows the sign-in page until there is
 // a user; any API call that answers 401 (session expired or revoked) sends the user back to it.
-import { Check, CircleAlert, Eye, EyeOff, KeyRound, Link2, LogOut } from 'lucide-react'
+import { Check, Eye, EyeOff, LogOut } from 'lucide-react'
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
-import { atLeast, type MeResponse, type Provider, type Role } from '@bullship/shared'
+import { atLeast, type MeResponse, type Role } from '@bullship/shared'
 import { api, formatAgo, usePolled } from './api.ts'
 import { Dialog, Field, InputBox } from './Dialog.tsx'
-import { GitHubMark, GoogleMark, PROVIDER_NAMES, providerError, ResetPasswordPage, SignInPage } from './SignInPage.tsx'
+import { ResetPasswordPage, SignInPage } from './SignInPage.tsx'
 
 const json = (body: unknown) => ({
   method: 'POST',
@@ -17,10 +17,24 @@ export const SIGNED_OUT = 'bullship:signed-out'
 
 const Me = createContext<MeResponse>({ auth: false, setup: false, user: null })
 
+/** Where Connect left from (Settings › Your account), so the browser comes back there. */
+export const CONNECT_FROM = 'bullship:connect-from'
+
+/** Back from connecting Google or GitHub (?connected=… or ?connect=1&error=…): reopens the page Connect left. */
+function returnFromConnect() {
+  const params = new URLSearchParams(location.search)
+  if (!params.has('connected') && !params.has('connect')) return
+  const from = sessionStorage.getItem(CONNECT_FROM)
+  sessionStorage.removeItem(CONNECT_FROM)
+  // Without it (another tab, say) nothing would read the result, so it isn't kept.
+  if (from) history.replaceState(null, '', location.pathname + location.search + from)
+  else history.replaceState(null, '', location.pathname + location.hash)
+}
+
 export function AuthGate({ children }: { children: ReactNode }) {
   const [me, setMe] = useState<MeResponse>()
   const [error, setError] = useState<string>()
-  const [hash, setHash] = useState(location.hash)
+  const [hash, setHash] = useState(() => (returnFromConnect(), location.hash))
   useEffect(() => {
     const onHash = () => setHash(location.hash)
     window.addEventListener('hashchange', onHash)
@@ -67,22 +81,11 @@ export async function signOut() {
   window.dispatchEvent(new Event(SIGNED_OUT))
 }
 
-/** The signed-in person at the bottom of the sidebar, with their role and Sign out. */
+/** The signed-in person at the bottom of the sidebar, with their role and Sign out. Everything
+ * else about their account is in Settings › Your account. */
 export function UserMenu() {
-  const { auth, user, providers = [] } = useMe()
+  const { auth, user } = useMe()
   const [open, setOpen] = useState(false)
-  // Asked only while the menu is open: someone who joined with Google or GitHub has no password yet.
-  const { data: account } = usePolled<{ hasPassword: boolean }>(open ? '/account' : null)
-  const [changing, setChanging] = useState(false)
-  // Back from connecting Google or GitHub (?connected=… or ?connect=1&error=…): the dialog says how it went.
-  const [methods, setMethods] = useState<{ note?: string; bad?: boolean } | undefined>(() => {
-    const params = new URLSearchParams(location.search)
-    const connected = params.get('connected') as Provider | null
-    const failed = params.has('connect') ? providerError(location.search) : undefined
-    if (!connected && !failed) return undefined
-    history.replaceState(null, '', location.pathname + location.hash)
-    return failed ? { note: failed, bad: true } : { note: `${PROVIDER_NAMES[connected!] ?? 'It'} is connected.` }
-  })
   const ref = useRef<HTMLDivElement>(null)
   useEffect(() => {
     if (!open) return
@@ -123,113 +126,13 @@ export function UserMenu() {
             <div className="caption">{user.role.charAt(0).toUpperCase() + user.role.slice(1)}</div>
           </div>
           <div className="sep" role="separator" />
-          <button type="button" role="menuitem" autoFocus onClick={() => (setOpen(false), setChanging(true))}>
-            <KeyRound size={14} aria-hidden="true" />
-            {account?.hasPassword === false ? 'Set a password…' : 'Change password…'}
-          </button>
-          {providers.length > 0 && (
-            <button type="button" role="menuitem" onClick={() => (setOpen(false), setMethods({}))}>
-              <Link2 size={14} aria-hidden="true" />
-              {providers.map((p) => PROVIDER_NAMES[p]).join(' and ')}…
-            </button>
-          )}
-          <button type="button" role="menuitem" onClick={() => void signOut()}>
+          <button type="button" role="menuitem" autoFocus onClick={() => void signOut()}>
             <LogOut size={14} aria-hidden="true" />
             Sign out
           </button>
         </div>
       )}
-      {changing && <ChangePasswordDialog onClose={() => setChanging(false)} onChanged={() => setChanging(false)} />}
-      {methods && <SignInMethodsDialog providers={providers} {...methods} onClose={() => setMethods(undefined)} />}
     </div>
-  )
-}
-
-/**
- * Connect or disconnect Google and GitHub, so they sign this person in. Connecting is the only way
- * a Google or GitHub account joins a Bullship account: never by a matching email.
- */
-function SignInMethodsDialog({
-  providers,
-  note,
-  bad,
-  onClose,
-}: {
-  providers: Provider[]
-  note?: string
-  bad?: boolean
-  onClose: () => void
-}) {
-  const { data: accounts, reload } = usePolled<Array<{ providerId: string }>>('/auth/list-accounts')
-  const [busy, setBusy] = useState<Provider>()
-  const [status, setStatus] = useState<{ note?: string; bad?: boolean }>({ note, bad })
-  const post = (path: string, body: object) =>
-    api<{ url?: string }>(path, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(body),
-    })
-  const act = async (p: Provider, connected: boolean) => {
-    setBusy(p)
-    setStatus({})
-    try {
-      if (connected) {
-        await post('/auth/unlink-account', { providerId: p })
-        setStatus({ note: `${PROVIDER_NAMES[p]} is disconnected.` })
-        reload()
-        setBusy(undefined)
-      } else location.assign((await post('/auth/link-social', { provider: p })).url!)
-    } catch (err) {
-      setStatus({ note: (err as Error).message, bad: true })
-      setBusy(undefined)
-    }
-  }
-  return (
-    <Dialog
-      title="Google and GitHub"
-      sub="Connect an account to sign in to Bullship with it, as you."
-      onClose={onClose}
-      foot={
-        <>
-          <span className="spacer" />
-          <button type="button" className="primary" onClick={onClose}>
-            Done
-          </button>
-        </>
-      }
-    >
-      <ul className="methods">
-        {providers.map((p) => {
-          const connected = !!accounts?.some((a) => a.providerId === p)
-          return (
-            <li key={p}>
-              <span className="method-mark">{p === 'google' ? <GoogleMark /> : <GitHubMark />}</span>
-              <span className="method-name">
-                {PROVIDER_NAMES[p]}
-                <span className="caption">{!accounts ? '\u00a0' : connected ? 'Connected' : 'Not connected'}</span>
-              </span>
-              <button
-                type="button"
-                className="sm"
-                disabled={!accounts || !!busy}
-                onClick={() => void act(p, connected)}
-              >
-                {busy === p ? (connected ? 'Disconnecting…' : 'Opening…') : connected ? 'Disconnect' : 'Connect'}
-              </button>
-            </li>
-          )
-        })}
-      </ul>
-      {status.note && (
-        <p
-          className={status.bad ? 'form-error methods-note' : 'caption methods-note'}
-          role={status.bad ? 'alert' : 'status'}
-        >
-          {status.bad ? <CircleAlert size={14} aria-hidden="true" /> : <Check size={14} aria-hidden="true" />}
-          {status.note}
-        </p>
-      )}
-    </Dialog>
   )
 }
 

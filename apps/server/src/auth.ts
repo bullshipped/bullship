@@ -50,6 +50,8 @@ export interface Auth {
   activity(): Promise<{ lastActive: Record<string, number>; firstUser?: string }>
   /** The person's password: when they last changed it, or null when they have none (they joined with Google or GitHub). */
   password(userId: string): Promise<{ changedAt?: number } | null>
+  /** The person's connected Google and GitHub accounts, with their email when Bullship has seen it. */
+  connected(userId: string): Promise<Array<{ provider: Provider; email: string | null }>>
   /** The person's email as stored now, or undefined when there is no such person. */
   email(userId: string): Promise<string | undefined>
   /** API tokens; undefined with sign-in off, when the API needs none. */
@@ -116,6 +118,7 @@ export async function createAuth(opts: {
       providers: [],
       activity: async () => ({ lastActive: {} }),
       password: async () => null,
+      connected: async () => [],
       email: async () => undefined,
     }
   }
@@ -240,6 +243,7 @@ export async function createAuth(opts: {
             prompt: 'select_account' as const,
             disableSignUp: !google.domains,
             getUserInfo: googleUserInfo({ clientId: google.clientId, domains: google.domains, refuse }),
+            getAccountFields: accountEmail,
           },
         }),
         ...(github && {
@@ -250,6 +254,7 @@ export async function createAuth(opts: {
             ...(github.org && { scope: ['read:org'] }),
             disableSignUp: !github.org,
             getUserInfo: githubUserInfo({ org: github.org, refuse }),
+            getAccountFields: accountEmail,
           },
         }),
       },
@@ -260,7 +265,12 @@ export async function createAuth(opts: {
     // verified, and people change their own, so the address on an account says nothing about who
     // owns it. It joins one only when its owner, signed in, connects it (link-social), which proves
     // both sides; so the two emails needn't match.
-    account: { accountLinking: { disableImplicitLinking: true, allowDifferentEmails: true } },
+    account: {
+      accountLinking: { disableImplicitLinking: true, allowDifferentEmails: true },
+      // The verified email of the Google or GitHub account, set at Connect and at each sign-in with
+      // it, so Settings › Your account says which one is connected. It is never matched against.
+      additionalFields: { email: { type: 'string', required: false } },
+    },
     databaseHooks: {
       // Sign-in needs only who someone is, so the provider's tokens are not kept: a stolen
       // database or a script in the page can't use them on Google or GitHub.
@@ -566,6 +576,17 @@ export async function createAuth(opts: {
       )
       return row ? { changedAt: ms(row.updatedAt) } : null
     },
+    async connected(userId) {
+      const rows = await db.all<{ providerId: string; email: string | null }>(
+        'SELECT "providerId", email FROM "account" WHERE "userId" = ?',
+        userId
+      )
+      // Only providers configured now: one turned off since can neither sign in nor be disconnected.
+      return providers.flatMap((provider) => {
+        const row = rows.find((r) => r.providerId === provider)
+        return row ? [{ provider, email: row.email ?? null }] : []
+      })
+    },
     async email(userId) {
       return (await db.get<{ email: string }>('SELECT email FROM "user" WHERE id = ?', userId))?.email
     },
@@ -623,6 +644,8 @@ export async function createAuth(opts: {
 }
 
 const PROVIDERS = ['google', 'github'] as const satisfies readonly Provider[]
+
+const accountEmail = (_tokens: unknown, info: { email?: string | null }) => ({ email: info.email ?? undefined })
 
 const withoutTokens = <T extends object>(account: T): T => ({
   ...account,

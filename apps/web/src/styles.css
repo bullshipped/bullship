@@ -1651,11 +1651,5 @@ input[type='checkbox']:indeterminate::before { content: ''; position: absolute; 
 .mt-pager { justify-content: flex-end; }
 @media (max-width: 1100px) { .mt-row { grid-template-columns: minmax(120px, 1fr) 80px 80px 90px; } .mt-row > :nth-child(n + 5) { display: none; } }
 
-/* Account menu › Google and GitHub */
-.methods { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; border-radius: var(--radius); box-shadow: 0 0 0 1px var(--border); }
-.methods li { display: flex; align-items: center; gap: var(--space-3); padding: 10px 12px; }
-.methods li + li { border-top: 1px solid var(--border); }
-.method-mark { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; background: var(--panel); box-shadow: 0 0 0 1px var(--border); color: var(--fg); }
-.method-name { flex: 1; display: grid; gap: 2px; font-weight: 500; }
-.methods-note { display: flex; align-items: flex-start; gap: 6px; margin: var(--space-3) 0 0; }
-.methods-note svg { flex: none; margin-top: 2px; }
+/* Settings › Your account: Google and GitHub, with their logo before the name */
+.st-provider { display: inline-flex; align-items: center; gap: 8px; }

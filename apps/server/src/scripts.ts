@@ -515,8 +515,8 @@ return table.concat(lines, '\\n')
 `
 
 /**
- * Lua: an error's fingerprint, its first line with the parts that vary swapped out, so one
- * problem is one group: emails become <email>, UUIDs and hex ids <id>, the property in
+ * Lua: an error's fingerprint, its first line that isn't blank with the parts that vary swapped
+ * out, so one problem is one group: emails become <email>, UUIDs and hex ids <id>, the property in
  * "reading 'x'" <key>, and numbers of 4+ digits <n>. Short numbers stay, so SMTP 421 and 550
  * (or HTTP 502 and 504) remain different errors. fingerprint.ts does the same outside Redis, byte
  * for byte; change both together.
@@ -550,7 +550,8 @@ local function hexid(token)
   return token
 end
 local function signature(reason)
-  local line = string.match(reason or '', '[^\\n]*') or ''
+  -- Its first line that isn't blank: Prisma's messages, for one, start with a line break.
+  local line = string.match(reason or '', '^%s*([^\\n]*)') or ''
   line = sigHide(string.sub(line, 1, 300))
   line = string.gsub(line, '[%w%._%%+%-]+@[%w%.%-]+%.%a+', '<email>')
   line = string.gsub(line, '%x%x%x%x%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%x%x%x%x%x%x%x%x', '<id>')
@@ -860,8 +861,8 @@ return n
 /**
  * Failed jobs' fields for grouping them by error in Bullship (see fingerprint.ts), which keeps
  * the pattern matching out of Redis. KEYS[1] queue key prefix; ARGV[1] the most name characters,
- * then job ids. Returns per id: its reason's first line cut to 300 bytes ('' for none),
- * finishedOn, name, attempts made (atm, or attemptsMade, which BullMQ before 5 wrote) and
+ * then job ids. Returns per id: its reason's first line that isn't blank, cut to 300 bytes ('' for
+ * none), finishedOn, name, attempts made (atm, or attemptsMade, which BullMQ before 5 wrote) and
  * opts.attempts ('' when missing).
  */
 export const FAILED_REASONS = `
@@ -871,7 +872,9 @@ for i = 2, #ARGV do
   local f = redis.call('HMGET', KEYS[1] .. ARGV[i], 'failedReason', 'finishedOn', 'name', 'atm', 'opts', 'attemptsMade')
   local name = f[3] or ''
   if #name > maxName then name = string.sub(name, 1, maxName) .. '…' end
-  out[#out + 1] = string.match(string.sub(f[1] or '', 1, 300), '[^\\n]*')
+  local reason = f[1] or ''
+  local from = string.find(reason, '%S') or 1
+  out[#out + 1] = string.match(string.sub(reason, from, from + 299), '[^\\n]*')
   out[#out + 1] = f[2] or ''
   out[#out + 1] = name
   out[#out + 1] = f[4] or f[6] or ''
@@ -993,7 +996,7 @@ for _, state in ipairs({ 'completed', 'failed' }) do
       counted[sid] = (counted[sid] or 0) + 1
       local f = redis.call('HMGET', KEYS[1] .. id, 'finishedOn', 'processedOn', 'failedReason')
       local reason = ''
-      if failed and f[3] then reason = string.sub(string.match(f[3], '^[^\\n]*') or '', 1, maxReason) end
+      if failed and f[3] then reason = string.sub(string.match(f[3], '^%s*([^\\n]*)') or '', 1, maxReason) end
       if not out[sid] then out[sid] = {} seen[#seen + 1] = sid end
       table.insert(out[sid], { id, failed and 1 or 0, tonumber(f[1]) or 0, tonumber(f[2]) or 0, reason })
     end

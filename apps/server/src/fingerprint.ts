@@ -46,10 +46,12 @@ function hide(line: string, keys: ReadonlySet<string>): string {
 
 /**
  * The fingerprint of a failed job's reason, given as bytes (the first REASON_LINE_BYTES of its
- * first line are enough): `keys` are Settings › Redaction's text key names. Returns the bytes.
+ * first line that isn't blank are enough): `keys` are Settings › Redaction's text key names.
+ * Returns the bytes.
  */
 export function signatureBytes(reason: Buffer | undefined, keys: ReadonlySet<string>): Buffer {
-  let line = reason ? reason.toString('latin1') : ''
+  // Its first line that isn't blank (%s* in Lua): Prisma's messages, for one, start with a line break.
+  let line = reason ? reason.toString('latin1').replace(/^[ \t\n\v\f\r]+/, '') : ''
   const end = line.indexOf('\n')
   if (end >= 0) line = line.slice(0, end)
   line = hide(line.slice(0, REASON_LINE_BYTES), keys)

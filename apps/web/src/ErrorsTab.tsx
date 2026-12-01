@@ -27,7 +27,7 @@ import type {
 } from '@bullship/shared'
 import { ERROR_WINDOWS } from '@bullship/shared'
 import { api, formatAgo, formatCount, usePolled } from './api.ts'
-import { Skeleton, useMenu, visibleName } from './components.tsx'
+import { QueueName, Skeleton, useMenu, visibleName } from './components.tsx'
 import { Json, pretty } from './JobPage.tsx'
 import { hhmm } from './jobFilters.ts'
 import { go, isTyping, jobHref, queueHref } from './router.ts'
@@ -585,8 +585,11 @@ function ErrorDetail(props: {
           </div>
           <div>
             <dt>Latest job</dt>
-            <dd>
-              <a href={jobHref(conn, queue, g.latest.id)}>#{g.latest.id}</a>{' '}
+            <dd className="err-job">
+              {/* Job ids can be 64-character hashes: the middle goes, as in a long queue name. */}
+              <a href={jobHref(conn, queue, g.latest.id)} title={g.latest.id}>
+                #<QueueName name={g.latest.id} />
+              </a>
               <span className="muted">· {isToday(g.latest.at) ? hhmm(g.latest.at) : dayTime(g.latest.at)}</span>
             </dd>
           </div>
@@ -637,8 +640,10 @@ function ErrorPanel({ g, base, conn, queue }: { g: ErrorTabGroup; base: string; 
             Messages <span className="muted">{g.distinct >= 200 ? '200+' : g.distinct}</span>
           </button>
         )}
-        <span className="err-latest caption">
-          Latest: #{g.latest.id} · {g.latest.name} · {isToday(g.latest.at) ? hhmm(g.latest.at) : dayTime(g.latest.at)}
+        <span className="err-latest caption" title={`${g.latest.id} · ${g.latest.name}`}>
+          Latest: #<QueueName name={g.latest.id} />
+          <span className="err-latest-name">· {g.latest.name}</span>
+          <span>· {isToday(g.latest.at) ? hhmm(g.latest.at) : dayTime(g.latest.at)}</span>
         </span>
         <a className="err-open" href={jobHref(conn, queue, g.latest.id)}>
           Open job

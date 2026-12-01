@@ -433,20 +433,25 @@ describe('errors tab', () => {
       (i: number) => `Rejected {"apiKey": "k-${i}", "user": "Zoë"} after ${1000 + i} ms`,
       // Not a hidden key, and not a whole hex word: both stay as they are.
       (i: number) => `Header: Bearer zz${i} from job-ffffffff99z`,
+      // Prisma's messages start with a line break: the group is named by the first line with text.
+      (i: number) => `\n  Invalid \`prisma.verdict.create()\` invocation:\n\n\nUnique constraint failed on ${i}`,
     ]
     for (const [k, reason] of reasons.entries())
       for (const i of [1, 2])
         await failedJob(
           queue,
           `${k}-${i}`,
-          { failedReason: reason(i), finishedOn: String(t + k * 10 + i) },
+          // BullMQ 6 writes attempts: 0 when none were asked for: one attempt, not "1 of 0".
+          { failedReason: reason(i), finishedOn: String(t + k * 10 + i), opts: '{"attempts":0}' },
           t + k * 10 + i
         )
     const groups = (await service.errorTab('t', queue, '24h')).groups
     assert.deepEqual(
       groups.map((g) => g.count),
-      [1, 1, 2, 2, 2, 2]
+      [2, 1, 1, 2, 2, 2, 2]
     )
+    assert.ok(groups.some((g) => g.fp === 'Invalid `prisma.verdict.create()` invocation:'))
+    assert.deepEqual(new Set(groups.map((g) => g.latest.maxAttempts)), new Set([1]))
     for (const { fp, count } of groups) {
       const res = await service.jobs('t', queue, {
         tab: 'failed',

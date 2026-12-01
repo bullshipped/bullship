@@ -11,6 +11,18 @@ Bullship's releases, newest first. Upgrading is described in the docs under
   provider set up on the server has a row there that says whether it is connected and, for
   accounts connected or signed in with from now on, which Google or GitHub address it is.
 
+### Queues
+- An error whose message starts with a line break, as Prisma's do, is named by its first line
+  with text, such as "Invalid `prisma.verdictParsed.create()` invocation:", where the Errors tab
+  said "(no reason)" and put every such error in one group. A group that was resolved or muted as
+  "(no reason)" shows up again under its new name. Schedulers' run history names these failures
+  the same way.
+- An open error in the Errors tab no longer draws its chart and facts under the stack trace when
+  the window is narrow or the job id is long: the stack trace goes below the chart when there is
+  no room beside it, a long job id gives up its middle as a long queue name does, and on a phone
+  the buttons go under the error's name.
+- An error's attempts read "1 of 1" for a job added without `attempts`, where they read "1 of 0".
+
 ## 0.4.3 (2026-12-01)
 
 ### Queues

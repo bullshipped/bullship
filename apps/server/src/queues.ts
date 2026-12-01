@@ -528,7 +528,8 @@ export class QueueService {
           line,
           name: one(Buffer.from(name, 'latin1').toString()),
           atm: Number(atm) || 0,
-          max: max === '' ? 1 : Number(max),
+          // BullMQ 6 writes attempts: 0 when none were asked for, which is one attempt.
+          max: Number(max) || 1,
           fp: one(signature(row[j * 5], keys)),
         }
       }

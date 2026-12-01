@@ -371,6 +371,11 @@ button.att-toggle > i { flex: none; width: 7px; height: 7px; border-radius: 50%;
 .att-why .mono { color: var(--fg); font-size: var(--text-xs); }
 a.btn.sm { height: 24px; padding: 0 8px; font-size: var(--text-sm); }
 .att-more { color: var(--muted); font-size: var(--text-sm); }
+button.att-toggle[data-tone='quiet'] { --t: var(--muted); padding-left: 12px; }
+.att-note { margin: 0; color: var(--muted); font-size: var(--text-sm); }
+.att-dismissed { border-top: 1px solid var(--border); }
+.att-dismissed > summary { border-top: 0; cursor: pointer; }
+.att-dismissed .att-row:not(summary) { opacity: 0.8; }
 
 /* Queue page health overview: verdict, why, stat strip and chart */
 .qh { display: grid; gap: 12px; }

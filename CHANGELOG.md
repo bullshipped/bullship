@@ -22,6 +22,11 @@ Bullship's releases, newest first. Upgrading is described in the docs under
   no room beside it, a long job id gives up its middle as a long queue name does, and on a phone
   the buttons go under the error's name.
 - An error's attempts read "1 of 1" for a job added without `attempts`, where they read "1 of 0".
+- A queue can be dismissed from the Needs attention badge, for everyone on the connection, by an
+  operator or admin. It stays dismissed while it has the same problem or a milder one, and comes
+  back when it gets worse, has a different problem, or recovers and then has another. The open list
+  shows dismissed queues, who dismissed them and when, with Restore; Activity records both. The
+  table's status and its Needs attention filter still show dismissed queues.
 
 ## 0.4.3 (2026-12-01)
 

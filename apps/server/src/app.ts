@@ -329,6 +329,7 @@ export function createApi(
         grouping: store.grouping(c.req.param('conn')!),
         list: oneOf(c.req.query('list'), ['groups', 'flat', 'auto'] as const, 'list'),
         flipped: list(c, 'flip'),
+        dismissals: c.req.query('dismissals') === '1',
       })
     )
   )
@@ -495,6 +496,21 @@ export function createApi(
       restore: (body.restore as ErrorStateEntry | null) ?? null,
     })
     return c.json({ ok: true, entry })
+  })
+
+  /** Body { dismissed: true } takes the queue out of the Needs attention badge for everyone; false brings it back. */
+  q.post('/:queue/attention', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>
+    if (typeof body.dismissed !== 'boolean') throw new BadRequest('Give dismissed: true or false')
+    const user = c.get('user')
+    const dismissal = await service.setDismissed(
+      c.req.param('conn')!,
+      c.req.param('queue'),
+      body.dismissed,
+      user.name || user.email
+    )
+    if (dismissal === undefined) throw new BadRequest(`${c.req.param('queue')} doesn't need attention right now`)
+    return c.json({ ok: true, dismissal })
   })
 
   q.get('/:queue/schedulers', async (c) => c.json(await service.schedulers(c.req.param('conn')!, c.req.param('queue'))))

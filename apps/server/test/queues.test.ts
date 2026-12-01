@@ -8,7 +8,16 @@ import { Redis } from 'ioredis'
 import { prometheusText } from '../src/prometheus.ts'
 import { LIMITS, QueueService, healthOf, summarizeFlow, upcomingRuns } from '../src/queues.ts'
 import { RedisPool } from '../src/redis-pool.ts'
-import { DEFAULT_GROUPING, detectSep, groupQueues, verdictOf, type FlowNode, type JobDetail } from '@bullship/shared'
+import {
+  DEFAULT_GROUPING,
+  detectSep,
+  groupQueues,
+  stillDismissed,
+  verdictOf,
+  type FlowNode,
+  type JobDetail,
+  type QueueVerdict,
+} from '@bullship/shared'
 
 const url = process.env.REDIS_URL || 'redis://localhost:6379'
 const prefix = `bstest${process.pid}`
@@ -889,6 +898,51 @@ describe('health', () => {
     assert.equal(healthOf(nearLine).tone, 'warning')
     assert.equal(healthOf(nearLine, true).tone, 'danger')
     assert.equal(healthOf(q({ recent: { completed: 60, failed: 10 } }), true).tone, 'warning') // 14%
+  })
+})
+
+describe('dismissing from Needs attention', () => {
+  test('a dismissal holds through a milder problem and ends when the queue gets worse, changes or recovers', () => {
+    const verdicts: Record<string, QueueVerdict> = {
+      Stalled: { word: 'Stalled', rank: 0, attention: true },
+      Failing: { word: 'Failing', rank: 0, attention: true },
+      Degraded: { word: 'Degraded', rank: 1, attention: true },
+      Healthy: { word: 'Healthy', rank: 2, attention: false },
+    }
+    const v = (word: string) => verdicts[word]
+    const failing = { word: 'Failing' as const, at: 0 }
+    assert.equal(stillDismissed(failing, v('Failing')), true)
+    assert.equal(stillDismissed(failing, v('Degraded')), true)
+    assert.equal(stillDismissed(failing, v('Stalled')), false)
+    assert.equal(stillDismissed(failing, v('Healthy')), false)
+    assert.equal(stillDismissed({ word: 'Degraded', at: 0 }, v('Failing')), false)
+  })
+
+  test('a dismissed queue leaves the attention list for everyone until it recovers, and stays back after', async () => {
+    const name = 'dq'
+    const queue = new Queue(name, { connection: redis, prefix })
+    await queue.add('j', {})
+    const attention = async () => {
+      service.forgetQueues('t')
+      return service.listQueues('t', { page: 1, pageSize: 50, filter: 'attention', dismissals: true, names: [name] })
+    }
+    assert.deepEqual(
+      (await attention()).queues.map((q) => q.name),
+      [name]
+    ) // stalled: waiting, no workers
+    service.forgetQueues('t')
+    assert.equal((await service.setDismissed('t', name, true, 'Sam'))?.word, 'Stalled')
+    const hidden = await attention()
+    assert.deepEqual(hidden.queues, [])
+    assert.equal(hidden.dismissed?.[name]?.by, 'Sam')
+    await queue.drain()
+    assert.equal((await attention()).dismissed?.[name], undefined) // idle: the dismissal ended
+    await queue.add('j', {})
+    assert.deepEqual(
+      (await attention()).queues.map((q) => q.name),
+      [name]
+    ) // stalled again shows
+    await queue.close()
   })
 })
 

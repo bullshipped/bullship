@@ -80,6 +80,7 @@ const ROUTES: Record<string, Rule> = {
   'GET /c/:conn/settings/grouping': V,
 
   'POST /c/:conn/queues/:queue/error-groups/state': OP,
+  'POST /c/:conn/queues/:queue/attention': OP,
   'POST /c/:conn/queues/:queue/schedulers/:id/run': OP,
   'DELETE /c/:conn/queues/:queue/schedulers/:id': OP_DEL,
   // Concurrency and rate limit, from the queue's Settings tab, which offers them to operators.

@@ -174,6 +174,11 @@ export function describeWrite(
       const action = [verbs[f('action')] ?? 'change error', f('action') === 'mute' && how[f('mode')]]
       return { ...where, action: action.filter(Boolean).join(' '), detail: f('fp') || undefined }
     }
+    if (rest === '/attention')
+      return {
+        ...where,
+        action: body?.dismissed === false ? 'restore to Needs attention' : 'dismiss from Needs attention',
+      }
     if (rest === '/pause' || rest === '/resume' || rest === '/obliterate')
       return { ...where, action: `${rest.slice(1)} queue` }
     return { ...where, action: `${method} ${rest}` }

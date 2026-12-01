@@ -3,7 +3,7 @@
 Bullship's releases, newest first. Upgrading is described in the docs under
 [Upgrading](https://bullship.app/docs/upgrading/).
 
-## Unreleased
+## 0.4.4 (2026-12-01)
 
 ### Upgrading
 - At start, Bullship adds a nullable `email` column to the sign-in `account` table, in SQLite or

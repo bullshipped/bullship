@@ -3,6 +3,18 @@
 Bullship's releases, newest first. Upgrading is described in the docs under
 [Upgrading](https://bullship.app/docs/upgrading/).
 
+## Unreleased
+
+### Queues
+- Paused queues stand out: a violet pause sign instead of the gray ring idle queues have, in
+  the queue list, the queue page, the sidebar, ⌘K and next to queue names on Schedulers, Flows
+  and Alerts. Status pills start with their state's shape (dot, pause sign or ring), so they read
+  without color too. The sidebar's Queues link counts paused queues, and a closed group says how
+  many of its queues are paused.
+- ⌘K colors queues by the same status as the queue list, so an idle queue is gray there too.
+- Active jobs are blue wherever failed ones are red: the queue list's Active column, a group's
+  Active sum, the Active tab's count and an active job's State.
+
 ## 0.4.4 (2026-12-01)
 
 ### Upgrading

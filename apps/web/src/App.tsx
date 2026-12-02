@@ -293,6 +293,14 @@ function Sidebar({
         <a href={conn ? homeHref(conn) : '#/'} aria-current={route.view === 'home' ? 'page' : undefined}>
           <Layers size={14} aria-hidden="true" />
           Queues
+          {/* From the list the sidebar already polls, so paused queues show even when none is listed below. */}
+          {!!data?.filterCounts.paused && (
+            <span className="count side-paused" title={`${formatCount(data.filterCounts.paused)} paused`}>
+              <Dot tone="paused" />
+              {formatCount(data.filterCounts.paused)}
+              <span className="sr-only"> paused</span>
+            </span>
+          )}
           <span className="count">{data ? formatCount(data.total) : ''}</span>
         </a>
         {conn && (

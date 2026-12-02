@@ -4,10 +4,11 @@
  *
  * A look defines these variables and nothing else that components depend on:
  *   --bg --panel --sidebar --fg --muted --faint --border --hover --sel --code
- *   --red --amber --green --blue --bar --area --line --sans --mono --shadow
+ *   --red --amber --green --blue --violet --bar --area --line --sans --mono --shadow
  *   --pill-* (tinted pill backgrounds and text)
  * Light is the default and follows the system; html[data-theme] forces light or dark.
- * Red, amber, green and blue are the same in both themes. Color means status only.
+ * Red, amber, green, blue and violet are the same in both themes. Color means status only:
+ * red failing, amber degraded, green healthy, blue running, violet paused, gray idle.
  */
 @font-face {
   font-family: 'Geist';
@@ -42,6 +43,7 @@
   --amber: #f5a623;
   --green: #29a383;
   --blue: #0070f3;
+  --violet: #8e4ec6;
 
   --bar: light-dark(#d9e8fd, #12305a);  /* sparkline completed bars */
   --area: light-dark(#e9f2fe, #0d2547); /* throughput chart */
@@ -56,6 +58,8 @@
   --pill-warning-fg: color-mix(in oklab, var(--amber) 70%, var(--fg));
   --pill-success-bg: color-mix(in oklab, var(--green) 12%, transparent);
   --pill-success-fg: var(--green);
+  --pill-paused-bg: color-mix(in oklab, var(--violet) 14%, transparent);
+  --pill-paused-fg: color-mix(in oklab, var(--violet) 80%, var(--fg));
   --pill-idle-bg: var(--sel);
   --pill-idle-fg: var(--muted);
 }

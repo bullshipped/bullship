@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { QueueListResponse } from '@bullship/shared'
+import { verdictOf, type QueueListResponse } from '@bullship/shared'
 import { api } from './api.ts'
 import { Dot, QueueName } from './components.tsx'
 import { go, homeHref, jobHref, queueHref } from './router.ts'
@@ -8,7 +8,7 @@ interface Item {
   label: string
   detail?: string
   target: string
-  tone?: 'danger' | 'warning' | 'paused' | 'success'
+  tone?: 'danger' | 'warning' | 'paused' | 'success' | 'idle'
 }
 
 /**
@@ -62,7 +62,7 @@ export function CommandPalette({ conn, currentQueue }: { conn?: string; currentQ
             label: queue.name,
             detail: queue.health.label,
             target: queueHref(conn, queue.name),
-            tone: queue.health.tone,
+            tone: verdictOf(queue).tone ?? 'idle',
           })
         }
       } catch {

@@ -49,6 +49,8 @@ button.ebar:focus-visible { outline: none; }
 .caption, .muted { color: var(--muted); font-size: var(--text-sm); }
 .faint, .zero { color: var(--faint); }
 .danger-text { color: var(--red); }
+/* Blue means running: active job counts and states, as red marks failed ones. */
+.info-text { color: var(--blue); }
 .truncate { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 0; }
 .num { text-align: right; font-variant-numeric: tabular-nums; }
 .unit { font-weight: 400; color: var(--muted); font-size: 0.6em; letter-spacing: 0; margin-left: 1px; }
@@ -106,6 +108,8 @@ button.icon-btn:hover:not(:disabled), a.icon-btn:hover, a.icon-btn[aria-current=
 .nav a[aria-current='page'] { background: var(--sel); color: var(--fg); }
 .nav .count { margin-left: auto; font-size: var(--text-xs); color: var(--faint); font-variant-numeric: tabular-nums; }
 .nav .count.alert, .nav .count.danger-text { color: var(--red); }
+.nav .count.side-paused { display: inline-flex; align-items: center; gap: 4px; color: var(--pill-paused-fg); }
+.nav .side-paused + .count { margin-left: 8px; }
 .queue-list { flex: 1; min-height: 0; overflow-y: auto; align-content: start; }
 /* Needs attention and Pinned: spaced like the sidebar's other sections. */
 .queue-list:not(.nav) { display: grid; gap: 14px; }
@@ -229,7 +233,8 @@ input, select { height: var(--control-h); padding: 0 10px; border: 0; border-rad
 .dot[data-tone='warning'] { background: var(--amber); box-shadow: none; }
 .dot[data-tone='success'] { background: var(--green); box-shadow: none; }
 .dot[data-tone='info'] { background: var(--blue); box-shadow: none; }
-.dot[data-tone='paused'] { box-shadow: inset 0 0 0 1.5px var(--muted); }
+/* Paused is a pause sign, not a circle, so it reads without its color too. */
+.dot[data-tone='paused'] { border-radius: 1px; box-shadow: none; background: linear-gradient(to right, var(--violet) 0 37.5%, transparent 37.5% 62.5%, var(--violet) 62.5%); }
 .status { display: inline-flex; align-items: center; gap: 6px; }
 .status[data-tone='danger'] { color: var(--red); }
 .status[data-tone='warning'] { color: var(--pill-warning-fg); }
@@ -243,6 +248,11 @@ input, select { height: var(--control-h); padding: 0 10px; border: 0; border-rad
 .pill[data-tone='danger'] { background: var(--pill-danger-bg); color: var(--pill-danger-fg); }
 .pill[data-tone='warning'] { background: var(--pill-warning-bg); color: var(--pill-warning-fg); }
 .pill[data-tone='success'] { background: var(--pill-success-bg); color: var(--pill-success-fg); }
+.pill[data-tone='paused'] { background: var(--pill-paused-bg); color: var(--pill-paused-fg); }
+/* A state pill starts with its dot's shape: filled for a state, a pause sign for paused, a ring for idle. */
+.pill[data-tone]:where(:not(.al-pill))::before { content: ''; display: inline-block; width: 6px; height: 6px; margin-right: 6px; vertical-align: 1px; border-radius: 50%; background: currentColor; }
+.pill[data-tone='paused']::before { width: 7px; height: 7px; vertical-align: 0; border-radius: 1px; background: linear-gradient(to right, currentColor 0 2.5px, transparent 2.5px 4.5px, currentColor 4.5px); }
+.pill[data-tone='idle']::before { background: transparent; box-shadow: inset 0 0 0 1.5px currentColor; }
 
 /* Overview card: stat strip and stepped throughput chart */
 .card { border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--panel); }
@@ -635,6 +645,7 @@ button.tr-row:focus-visible { outline-offset: -2px; }
 .grp-name svg { flex: none; color: var(--muted); }
 .grp-name .mono { font-size: var(--text-sm); }
 .grp-att { font-size: var(--text-sm); font-weight: 400; }
+.grp-paused { font-size: var(--text-sm); font-weight: 400; color: var(--pill-paused-fg); }
 .warn-text { color: var(--pill-warning-fg); }
 /* Lines a queue's dot up under its group's name: past the group's chevron (14px), its dot (8px) and two gaps. */
 .qrow.in-grp > :first-child { padding-left: calc(14px + 8px + 2 * var(--space-2)); }
@@ -788,6 +799,7 @@ button.above-chip:hover:not(:disabled) { background: var(--fg); opacity: 0.9; }
 .sel-bar { position: fixed; z-index: 6; bottom: 20px; left: calc(var(--sidebar-width) + (100vw - var(--sidebar-width)) / 2); transform: translateX(-50%); display: flex; align-items: center; gap: 6px; height: 40px; padding: 0 6px 0 14px; border-radius: 10px; background: var(--panel); box-shadow: 0 0 0 1px var(--border), var(--shadow); white-space: nowrap; }
 .sel-div { width: 1px; height: 18px; background: var(--border); margin: 0 4px; }
 .tabs .count.danger-text { color: var(--red); }
+.tabs .count.info-text { color: var(--blue); }
 
 /* Errors tab */
 .errors { display: grid; gap: 12px; }

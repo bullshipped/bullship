@@ -180,7 +180,7 @@ export function QueueHealth({
         <div className="qh-title">
           <h1 className="mono">{visibleName(q.name)}</h1>
           <div className="qh-status">
-            <span className="pill" data-tone={v.tone}>
+            <span className="pill" data-tone={v.tone ?? 'idle'}>
               {v.word}
             </span>
             <span className="qh-headline">{v.headline}</span>

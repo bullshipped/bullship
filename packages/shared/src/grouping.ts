@@ -93,6 +93,8 @@ export interface QueueGroup {
   worst: VerdictWord
   /** Queues in the group that are failing, stalled or degraded. */
   attention: number
+  /** Paused queues in the group, so a closed group still shows them. */
+  paused: number
   open: boolean
   /** The rows to show: every queue when open, none when closed. */
   rows: QueueSummary[]
@@ -141,6 +143,7 @@ export function groupQueues(
       worst: verdicts[worstIndex].word,
       rank: verdicts[worstIndex].rank,
       attention: problems.length,
+      paused: qs.filter((q) => q.isPaused).length,
       open,
       rows: open ? qs : [],
     })

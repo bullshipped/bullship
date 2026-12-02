@@ -619,7 +619,11 @@ export function JobsTab(props: {
                 onClick={() => set({ tab: t === 'all' ? undefined : t, start: undefined }, false)}
               >
                 {TAB_LABEL[t]}{' '}
-                <span className={t === 'failed' && c ? 'count danger-text' : 'count'}>
+                <span
+                  className={
+                    c && t === 'failed' ? 'count danger-text' : c && t === 'active' ? 'count info-text' : 'count'
+                  }
+                >
                   {c !== undefined ? formatCount(c) : ''}
                 </span>
               </button>
@@ -998,7 +1002,7 @@ function JobRow(props: {
         </td>
       )}
       {props.showState && (
-        <td className={j.state === 'failed' ? 'danger-text' : 'muted'}>
+        <td className={j.state === 'failed' ? 'danger-text' : j.state === 'active' ? 'info-text' : 'muted'}>
           {j.state[0].toUpperCase() + j.state.slice(1)}
         </td>
       )}

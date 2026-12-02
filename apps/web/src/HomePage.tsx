@@ -387,16 +387,16 @@ function QueueRow({
       onFocus={() => q.name !== sel && onSelect(q.name)}
     >
       <span className="qname">
-        <Dot tone={v.tone === 'paused' || !v.tone ? 'idle' : v.tone} />
+        <Dot tone={v.tone ?? 'idle'} />
         <QueueName name={q.name} title={q.name} />
       </span>
       <span>
-        <span className="pill" data-tone={v.tone} title={q.health.label}>
+        <span className="pill" data-tone={v.tone ?? 'idle'} title={q.health.label}>
           {v.word}
         </span>
       </span>
       <Num n={waiting} />
-      <Num n={q.counts.active} />
+      <Num n={q.counts.active} info={q.counts.active > 0} />
       <Num n={q.counts.completed} />
       <Num n={q.counts.failed} danger={q.counts.failed > 0} />
       {q.workers === null ? (
@@ -411,13 +411,13 @@ function QueueRow({
   )
 }
 
-const WORST_TONE: Record<string, 'danger' | 'warning' | 'success' | 'idle'> = {
+const WORST_TONE: Record<string, 'danger' | 'warning' | 'success' | 'paused' | 'idle'> = {
   Failing: 'danger',
   Stalled: 'danger',
   Degraded: 'warning',
   Healthy: 'success',
   Idle: 'idle',
-  Paused: 'idle',
+  Paused: 'paused',
 }
 const compact = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 })
 
@@ -436,9 +436,10 @@ function GroupRow({ group: g, onToggle }: { group: QueueGroup; onToggle: () => v
             {formatCount(g.attention)} need{g.attention === 1 ? 's' : ''} attention
           </span>
         )}
+        {g.paused > 0 && <span className="grp-paused">{formatCount(g.paused)} paused</span>}
       </span>
       <Num n={g.sums.waiting} />
-      <Num n={g.sums.active} />
+      <Num n={g.sums.active} info={g.sums.active > 0} />
       <span className={`num${g.sums.completed === 0 ? ' zero' : ''}`} title={formatCount(g.sums.completed)}>
         {compact.format(g.sums.completed)}
       </span>
@@ -761,8 +762,12 @@ function AttentionRow({
   )
 }
 
-function Num({ n, danger }: { n: number; danger?: boolean }) {
-  return <span className={`num${danger ? ' danger-text' : n === 0 ? ' zero' : ''}`}>{formatCount(n)}</span>
+function Num({ n, danger, info }: { n: number; danger?: boolean; info?: boolean }) {
+  return (
+    <span className={`num${danger ? ' danger-text' : info ? ' info-text' : n === 0 ? ' zero' : ''}`}>
+      {formatCount(n)}
+    </span>
+  )
 }
 
 const total = (xs: number[]) => xs.reduce((a, b) => a + b, 0)

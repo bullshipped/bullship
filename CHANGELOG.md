@@ -3,7 +3,7 @@
 Bullship's releases, newest first. Upgrading is described in the docs under
 [Upgrading](https://bullship.app/docs/upgrading/).
 
-## Unreleased
+## 0.4.5 (2026-12-02)
 
 ### Queues
 - Paused queues stand out: a violet pause sign instead of the gray ring idle queues have, in

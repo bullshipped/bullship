@@ -3,7 +3,7 @@
 Bullship's releases, newest first. Upgrading is described in the docs under
 [Upgrading](https://bullship.app/docs/upgrading/).
 
-## Unreleased
+## 0.4.6 (2026-12-03)
 
 ### Upgrading
 - Metrics history gets a nullable `days` column in its `rolled` table, and a day row per queue

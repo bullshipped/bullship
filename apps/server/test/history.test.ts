@@ -166,6 +166,32 @@ test("the Metrics page's Finished column sorts by the jobs it shows, and queues 
   )
 })
 
+test('a 24 h Metrics row counts the minutes at both ends of the range and the whole hours between', async () => {
+  const minute = 60_000
+  const hour = 60 * minute
+  // Ends 40 minutes into an hour, two days back: the range starts at :45 of the day before.
+  const t = Math.floor(Date.now() / hour) * hour - 48 * hour + 40 * minute
+  const start = t - 24 * hour + 5 * minute
+  const at = [start - minute, start + minute, start + 10 * minute, start + 20 * minute, start + 40 * minute]
+  for (const finished of [...at, t - 50 * minute, t - 30 * minute, t - 20 * minute, t - 5 * minute])
+    await done('d-edges', finished, 100, 10)
+  const own = await HistoryService.open(new QueueService(pool), { dataDir: join(dataDir, 'edges') })
+  // Two stretches of readings, each across an hour, so both end up rolled up into hours.
+  for (let now = start - 5 * minute; now <= start + 80 * minute; now += 15_000) await own.tick(now, ['t'])
+  for (let now = t - 75 * minute; now <= t; now += 15_000) await own.tick(now, ['t'])
+
+  const page = await own.connection('t', '24h', { sort: 'queue', dir: 'asc', page: 1, pageSize: 5, search: 'd-' }, t)
+  // The job a minute before the range is left out: 4 at the start and 4 at the end.
+  assert.deepEqual(
+    page.queues.map((q) => [q.queue, q.completed, q.run?.n]),
+    [['d-edges', 8, 8]]
+  )
+  const one = await own.queue('t', 'd-edges', '24h', t)
+  assert.equal(one.summary.completed, 8)
+  assert.equal(page.completed, 8)
+  assert.equal(page.queues[0].runP95.filter((v) => v !== null).length, 7)
+})
+
 test('full rereads of queues named in sequence spread over the 5 minutes instead of coming in one burst', () => {
   const minute = 60_000
   const perMinute = [0, 0, 0, 0, 0]

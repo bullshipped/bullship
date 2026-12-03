@@ -3,6 +3,13 @@
 Bullship's releases, newest first. Upgrading is described in the docs under
 [Upgrading](https://bullship.app/docs/upgrading/).
 
+## Unreleased
+
+### Metrics
+- The Metrics page's 24 h range loads about 5 times faster with hundreds of queues, and its
+  server reads a sixth of the rows: whole hours come from the hourly rollup, the chart's minutes
+  are added up in the database, and the page's trends are one query instead of one per queue.
+
 ## 0.4.5 (2026-12-02)
 
 ### Queues

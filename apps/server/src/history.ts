@@ -549,35 +549,44 @@ export class HistoryService {
   }
 
   /**
-   * Rows of one queue (or all, with queue undefined) between from and to, minutes or hours. Streamed
-   * from SQLite one at a time, so a 30-day read over thousands of queues never holds them all
-   * (Postgres reads each query's rows at once).
+   * Rows of one queue, of some (an array) or of all (undefined) between from and to. With fine, minute
+   * rows; otherwise each whole hour already rolled up is one hour row, and the minutes before and
+   * after those hours are minute rows. Streamed from SQLite one at a time, so a 30-day read over
+   * thousands of queues never holds them all (Postgres reads each query's rows at once). With runOnly,
+   * only the queue, time and run times of rows that have them, for readers that use nothing else.
    */
   private async *rows(
     conn: string,
-    queue: string | undefined,
+    queue: string | string[] | undefined,
     from: number,
     to: number,
-    fine: boolean
+    fine: boolean,
+    runOnly = false
   ): AsyncGenerator<Row> {
-    const q = queue === undefined ? '' : 'AND queue = ?'
-    const args = queue === undefined ? [] : [queue]
-    const read = (res: number, a: number, b: number) =>
-      this.db.iterate<Row>(
-        `SELECT queue, at, completed, failed, waiting, oldest, wait, run, exact FROM points WHERE conn = ? AND res = ? AND at >= ? AND at < ? ${q}`,
-        conn,
-        res,
-        a,
-        b,
-        ...args
-      )
+    const args = queue === undefined ? [] : [queue].flat()
+    const q = `${queue === undefined ? '' : `AND queue IN (${args.map(() => '?').join(', ')})`}${runOnly ? ' AND run IS NOT NULL' : ''}`
+    const columns = runOnly ? 'queue, at, run' : 'queue, at, completed, failed, waiting, oldest, wait, run, exact'
+    const db = this.db
+    async function* read(res: number, a: number, b: number) {
+      if (a < b)
+        yield* db.iterate<Row>(
+          `SELECT ${columns} FROM points WHERE conn = ? AND res = ? AND at >= ? AND at < ? ${q}`,
+          conn,
+          res,
+          a,
+          b,
+          ...args
+        )
+    }
     if (fine) return yield* read(MINUTE, from, to)
-    // Whole hours from the rollup, and the minutes of the hours not rolled up yet.
     const upto = Number(
       (await this.db.get<{ upto: number }>('SELECT upto FROM rolled WHERE conn = ?', conn))?.upto ?? 0
     )
-    yield* read(HOUR, Math.floor(from / HOUR) * HOUR, Math.min(to, upto))
-    yield* read(MINUTE, Math.max(from, upto), to)
+    const first = Math.min(Math.ceil(from / HOUR) * HOUR, to)
+    const last = Math.max(first, Math.min(upto, Math.floor(to / HOUR) * HOUR))
+    yield* read(MINUTE, from, first)
+    yield* read(HOUR, first, last)
+    yield* read(MINUTE, last, to)
   }
 
   private async coverage(conn: string, from: number, to: number): Promise<Array<[number, number]>> {
@@ -670,20 +679,35 @@ export class HistoryService {
   ): Promise<ConnectionHistory> {
     const f = this.frame(range, now)
     const totals = Array.from({ length: f.steps }, () => ({ completed: 0, failed: 0 }))
-    const byQueue = new Map<string, Point>()
-    for await (const r of this.rows(conn, undefined, f.start, f.end, f.fine)) {
+    const count = (r: { at: number; completed: number; failed: number }) => {
       const i = Math.floor((r.at - f.start) / f.stepMs)
-      if (i < 0 || i >= f.steps) continue
+      if (i < 0 || i >= f.steps) return
       totals[i].completed += r.completed
       totals[i].failed += r.failed
+    }
+    // Each queue's figures over the whole range don't need its minutes, so whole hours come from the
+    // rollup: a 24 h range reads about 1 row per queue and hour instead of 60. Steps shorter than an
+    // hour count their minutes in the database, which sends one row per minute for every queue.
+    const byQueue = new Map<string, Point>()
+    for await (const r of this.rows(conn, undefined, f.start, f.end, false)) {
+      if (!f.fine) count(r)
       let p = byQueue.get(r.queue!)
       if (!p) byQueue.set(r.queue!, (p = newPoint(f.start)))
       fold(p, r)
     }
+    if (f.fine)
+      for (const r of await this.db.all<{ at: number; completed: number; failed: number }>(
+        'SELECT at, sum(completed) AS completed, sum(failed) AS failed FROM points WHERE conn = ? AND res = ? AND at >= ? AND at < ? GROUP BY at',
+        conn,
+        MINUTE,
+        f.start,
+        f.end
+      ))
+        count(r)
     // The range before, run times only, for each queue's change.
     const before = new Map<string, Hist>()
-    for await (const r of this.rows(conn, undefined, f.start - f.ms, f.start, f.fine)) {
-      if (!r.run || !byQueue.has(r.queue!)) continue
+    for await (const r of this.rows(conn, undefined, f.start - f.ms, f.start, false, true)) {
+      if (!byQueue.has(r.queue!)) continue
       let h = before.get(r.queue!)
       if (!h) before.set(r.queue!, (h = newHist()))
       decodeInto(h, r.run)
@@ -728,14 +752,14 @@ export class HistoryService {
     const pageSize = Math.min(100, Math.max(1, opts.pageSize))
     const page = Math.max(1, opts.page)
     rows = rows.slice((page - 1) * pageSize, page * pageSize)
-    for (const row of rows) {
-      const steps = Array.from({ length: f.steps }, newHist)
-      for await (const r of this.rows(conn, row.queue, f.start, f.end, f.fine)) {
+    // The page's trends in one read.
+    const trends = new Map(rows.map((row) => [row.queue, Array.from({ length: f.steps }, newHist)]))
+    if (rows.length)
+      for await (const r of this.rows(conn, [...trends.keys()], f.start, f.end, f.fine, true)) {
         const i = Math.floor((r.at - f.start) / f.stepMs)
-        if (i >= 0 && i < f.steps) decodeInto(steps[i], r.run)
+        if (i >= 0 && i < f.steps) decodeInto(trends.get(r.queue!)![i], r.run)
       }
-      row.runP95 = steps.map((h) => percentiles(h)?.p95 ?? null)
-    }
+    for (const row of rows) row.runP95 = trends.get(row.queue)!.map((h) => percentiles(h)?.p95 ?? null)
     const covered = await this.coveredSteps(conn, f)
     const perMin = f.stepMs / MINUTE
     const firstCover = (await this.db.get<{ at: number | null }>(

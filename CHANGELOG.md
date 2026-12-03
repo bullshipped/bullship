@@ -5,10 +5,19 @@ Bullship's releases, newest first. Upgrading is described in the docs under
 
 ## Unreleased
 
+### Upgrading
+- Metrics history gets a nullable `days` column in its `rolled` table, and a day row per queue
+  and day next to the hour rows (about 4% more space). At start, Bullship fills in the days it
+  already keeps, 7 days a reading, so 90 days take about 3 minutes; until then those days read
+  as hours.
+
 ### Metrics
 - The Metrics page's 24 h range loads about 5 times faster with hundreds of queues, and its
   server reads a sixth of the rows: whole hours come from the hourly rollup, the chart's minutes
   are added up in the database, and the page's trends are one query instead of one per queue.
+- The 7, 30 and 90 day ranges read a row per queue and day: with 340 queues the 90-day range
+  sends 19 MB from PostgreSQL instead of 290 MB, and loads in 2 s instead of 30 s over a
+  100 Mbit/s link.
 
 ## 0.4.5 (2026-12-02)
 

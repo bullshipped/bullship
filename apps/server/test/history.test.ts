@@ -192,6 +192,43 @@ test('a 24 h Metrics row counts the minutes at both ends of the range and the wh
   assert.equal(page.queues[0].runP95.filter((v) => v !== null).length, 7)
 })
 
+test('30 days on the Metrics page read finished days from day rows and count every job once', async () => {
+  const minute = 60_000
+  const hour = 60 * minute
+  const day = 24 * hour
+  // A UTC midnight ten days back; jobs on the day before it, on it, and two days later.
+  const d = Math.floor(Date.now() / day) * day - 10 * day
+  const t = d + 2 * day + 40 * minute
+  for (const finished of [d - 20 * minute, d - 10 * minute, d + 10 * minute, d + 50 * minute, t - 20 * minute])
+    await done('days-q', finished, 100, 10)
+  const dir = join(dataDir, 'days')
+  const own = await HistoryService.open(new QueueService(pool), { dataDir: dir })
+  for (let now = d - 30 * minute; now <= d + 70 * minute; now += 15_000) await own.tick(now, ['t'])
+  for (let now = t - 75 * minute; now <= t; now += 15_000) await own.tick(now, ['t'])
+
+  const { DatabaseSync } = await import('node:sqlite')
+  const file = new DatabaseSync(join(dir, 'history.db'))
+  const dayRows = file
+    .prepare("SELECT at, completed FROM points WHERE queue = 'days-q' AND res = ? ORDER BY at")
+    .all(day) as Array<{ at: number; completed: number }>
+  file.close()
+  assert.deepEqual(
+    dayRows.map((r) => [r.at - d, r.completed]),
+    [
+      [-day, 2],
+      [0, 2],
+    ]
+  )
+  const page = await own.connection('t', '30d', { sort: 'queue', dir: 'asc', page: 1, pageSize: 5, search: 'days-' }, t)
+  const one = await own.queue('t', 'days-q', '30d', t)
+  assert.equal(one.summary.completed, 5)
+  assert.deepEqual(
+    page.queues.map((q) => [q.queue, q.completed, q.run?.n]),
+    [['days-q', 5, 5]]
+  )
+  assert.equal(page.completed, 5)
+})
+
 test('full rereads of queues named in sequence spread over the 5 minutes instead of coming in one burst', () => {
   const minute = 60_000
   const perMinute = [0, 0, 0, 0, 0]

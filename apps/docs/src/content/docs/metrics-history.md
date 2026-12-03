@@ -32,7 +32,8 @@ BULLSHIP_HISTORY_DAYS=90   # also adds a 90-day range
 BULLSHIP_HISTORY_DAYS=0    # turns history off
 ```
 
-Minute rows are kept for two days and rolled up into hours for the rest.
+Minute rows are kept for two days and rolled up into hours for the rest, and each finished day into
+one row too, so the 30- and 90-day ranges read a row per queue and day.
 
 ## What it costs Redis
 

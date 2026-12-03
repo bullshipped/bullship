@@ -1,6 +1,6 @@
 // Metrics history. Every 15 seconds Bullship reads each queue once (HISTORY_READING: finished
 // counts, a small even sample of the jobs that finished, the waiting count and the oldest waiting
-// job) and keeps per-minute rows, rolled up into hours, in its own SQLite file
+// job) and keeps per-minute rows, rolled up into hours and days, in its own SQLite file
 // (<dataDir>/history.db). Nothing is written to the Redis being watched, and the current minute is
 // the only thing held in memory.
 //
@@ -44,6 +44,8 @@ const HOUR = 3_600_000
 const DAY = 24 * HOUR
 /** Minute rows are kept two days (the 24 h range and the 24 h before it), hours for `days`. */
 const KEEP_MINUTES_MS = 2 * DAY + HOUR
+/** Days the daily rollup sums at most per reading, so filling in after an upgrade spreads out. */
+const DAYS_PER_ROUND = 7
 
 /** Jobs a queue needs in both ranges before its run time change is shown. */
 const MIN_COMPARE = 20
@@ -205,6 +207,8 @@ export class HistoryService {
       CREATE TABLE IF NOT EXISTS coverage (id INTEGER PRIMARY KEY AUTOINCREMENT, conn TEXT NOT NULL, start INTEGER NOT NULL, "end" INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS rolled (conn TEXT PRIMARY KEY, upto INTEGER NOT NULL);
     `)
+    // Where the day rows end; null until the first day is rolled up, as in stores made by earlier versions.
+    if (!(await db.columns('rolled')).includes('days')) await db.exec('ALTER TABLE rolled ADD COLUMN days INTEGER')
     return new HistoryService(db, service, opts.keepDays ?? 30, opts.intervalMs ?? READ_INTERVAL_MS, opts.lease)
   }
 
@@ -501,12 +505,16 @@ export class HistoryService {
     this.runs.set(conn, run)
   }
 
-  /** Sums each finished hour's minute rows into one hour row. */
+  /** Sums each finished hour's minute rows into one hour row, then finished days' hours into day rows. */
   private async rollup(conn: string, now: number) {
     const hour = Math.floor(now / HOUR) * HOUR
     const row = await this.db.get<{ upto: number }>('SELECT upto FROM rolled WHERE conn = ?', conn)
     const from = row ? Number(row.upto) : hour - KEEP_MINUTES_MS
-    if (from >= hour) return
+    if (from < hour) await this.rollHours(conn, from, hour)
+    await this.rollDays(conn)
+  }
+
+  private async rollHours(conn: string, from: number, hour: number) {
     const rows = await this.db.all<Row>(
       'SELECT queue, at, completed, failed, waiting, oldest, wait, run, exact FROM points WHERE conn = ? AND res = ? AND at >= ? AND at < ?',
       conn,
@@ -532,12 +540,57 @@ export class HistoryService {
     })
   }
 
+  /**
+   * Sums the hour rows of each day the hourly rollup has finished into one day row, so 30 and 90 days
+   * read a row per queue and day instead of 24. Days are UTC. A store with hours but no days yet
+   * (after an upgrade) is filled in from its oldest hour, DAYS_PER_ROUND days a reading, so no
+   * reading waits long; until then the days not rolled up are read as hours.
+   */
+  private async rollDays(conn: string) {
+    const row = await this.db.get<{ upto: number; days: number | null }>(
+      'SELECT upto, days FROM rolled WHERE conn = ?',
+      conn
+    )
+    if (!row) return
+    const end = Math.floor(Number(row.upto) / DAY) * DAY
+    let from = row.days === null ? null : Number(row.days)
+    if (from === null) {
+      const first = await this.db.get<{ at: number | null }>(
+        'SELECT min(at) AS at FROM points WHERE conn = ? AND res = ?',
+        conn,
+        HOUR
+      )
+      from = first?.at === null || first?.at === undefined ? end : Math.floor(Number(first.at) / DAY) * DAY
+    }
+    for (let n = 0; from < end && n < DAYS_PER_ROUND; n++, from += DAY) {
+      const days = new Map<string, Point>()
+      for await (const r of this.db.iterate<Row>(
+        'SELECT queue, at, completed, failed, waiting, oldest, wait, run, exact FROM points WHERE conn = ? AND res = ? AND at >= ? AND at < ?',
+        conn,
+        HOUR,
+        from,
+        from + DAY
+      )) {
+        let p = days.get(r.queue!)
+        if (!p) days.set(r.queue!, (p = newPoint(from)))
+        fold(p, r)
+      }
+      const next = from + DAY
+      await this.db.tx(async (db) => {
+        for (const [queue, p] of days) await this.write(db, conn, queue, DAY, p)
+        await db.run('UPDATE rolled SET days = ? WHERE conn = ?', next, conn)
+      })
+    }
+  }
+
   private prunedAt = 0
   private async prune(now: number) {
     if (now - this.prunedAt < HOUR) return
     this.prunedAt = now
     await this.db.run('DELETE FROM points WHERE res = ? AND at < ?', MINUTE, now - KEEP_MINUTES_MS)
     await this.db.run('DELETE FROM points WHERE res = ? AND at < ?', HOUR, now - this.keepMs - DAY)
+    // A day row goes once none of its hours is left.
+    await this.db.run('DELETE FROM points WHERE res = ? AND at < ?', DAY, now - this.keepMs - 2 * DAY)
     await this.db.run('DELETE FROM coverage WHERE "end" < ?', now - this.keepMs - DAY)
   }
 
@@ -549,44 +602,77 @@ export class HistoryService {
   }
 
   /**
-   * Rows of one queue, of some (an array) or of all (undefined) between from and to. With fine, minute
-   * rows; otherwise each whole hour already rolled up is one hour row, and the minutes before and
-   * after those hours are minute rows. Streamed from SQLite one at a time, so a 30-day read over
-   * thousands of queues never holds them all (Postgres reads each query's rows at once). With runOnly,
-   * only the queue, time and run times of rows that have them, for readers that use nothing else.
+   * The rows that cover from..to, as [res, from, to] spans, coarsest first where they fit: each whole
+   * day already rolled up is one day row (with coarsest DAY), each other whole hour already rolled up
+   * an hour row (with HOUR or DAY), and the minutes at the ends and after the rollup minute rows.
+   */
+  private async spans(
+    conn: string,
+    from: number,
+    to: number,
+    coarsest: number
+  ): Promise<Array<[number, number, number]>> {
+    if (coarsest === MINUTE) return [[MINUTE, from, to]]
+    const rolled = await this.db.get<{ upto: number; days: number | null }>(
+      'SELECT upto, days FROM rolled WHERE conn = ?',
+      conn
+    )
+    const h0 = Math.min(Math.ceil(from / HOUR) * HOUR, to)
+    const h1 = Math.max(h0, Math.min(Number(rolled?.upto ?? 0), Math.floor(to / HOUR) * HOUR))
+    const d0 = Math.min(Math.ceil(h0 / DAY) * DAY, h1)
+    const d1 = coarsest === DAY ? Math.max(d0, Math.min(Number(rolled?.days ?? 0), Math.floor(h1 / DAY) * DAY)) : d0
+    const spans: Array<[number, number, number]> = [
+      [MINUTE, from, h0],
+      [HOUR, h0, d0],
+      [DAY, d0, d1],
+      [HOUR, d1, h1],
+      [MINUTE, h1, to],
+    ]
+    return spans.filter(([, a, b]) => a < b)
+  }
+
+  /**
+   * Rows of one queue, of some (an array) or of all (undefined) between from and to, none coarser
+   * than `coarsest` (see spans). Streamed from SQLite one at a time, so a 30-day read over thousands
+   * of queues never holds them all (Postgres reads each query's rows at once). With runOnly, only the
+   * queue, time and run times of rows that have them, for readers that use nothing else.
    */
   private async *rows(
     conn: string,
     queue: string | string[] | undefined,
     from: number,
     to: number,
-    fine: boolean,
+    coarsest: number,
     runOnly = false
   ): AsyncGenerator<Row> {
     const args = queue === undefined ? [] : [queue].flat()
     const q = `${queue === undefined ? '' : `AND queue IN (${args.map(() => '?').join(', ')})`}${runOnly ? ' AND run IS NOT NULL' : ''}`
     const columns = runOnly ? 'queue, at, run' : 'queue, at, completed, failed, waiting, oldest, wait, run, exact'
-    const db = this.db
-    async function* read(res: number, a: number, b: number) {
-      if (a < b)
-        yield* db.iterate<Row>(
-          `SELECT ${columns} FROM points WHERE conn = ? AND res = ? AND at >= ? AND at < ? ${q}`,
+    for (const [res, a, b] of await this.spans(conn, from, to, coarsest))
+      yield* this.db.iterate<Row>(
+        `SELECT ${columns} FROM points WHERE conn = ? AND res = ? AND at >= ? AND at < ? ${q}`,
+        conn,
+        res,
+        a,
+        b,
+        ...args
+      )
+  }
+
+  /** Every queue's finished jobs added up per row time in the database, rows none coarser than `coarsest`. */
+  private async sums(conn: string, from: number, to: number, coarsest: number) {
+    const out: Array<{ at: number; completed: number; failed: number }> = []
+    for (const [res, a, b] of await this.spans(conn, from, to, coarsest))
+      out.push(
+        ...(await this.db.all<{ at: number; completed: number; failed: number }>(
+          'SELECT at, sum(completed) AS completed, sum(failed) AS failed FROM points WHERE conn = ? AND res = ? AND at >= ? AND at < ? GROUP BY at',
           conn,
           res,
           a,
-          b,
-          ...args
-        )
-    }
-    if (fine) return yield* read(MINUTE, from, to)
-    const upto = Number(
-      (await this.db.get<{ upto: number }>('SELECT upto FROM rolled WHERE conn = ?', conn))?.upto ?? 0
-    )
-    const first = Math.min(Math.ceil(from / HOUR) * HOUR, to)
-    const last = Math.max(first, Math.min(upto, Math.floor(to / HOUR) * HOUR))
-    yield* read(MINUTE, from, first)
-    yield* read(HOUR, first, last)
-    yield* read(MINUTE, last, to)
+          b
+        ))
+      )
+    return out
   }
 
   private async coverage(conn: string, from: number, to: number): Promise<Array<[number, number]>> {
@@ -608,14 +694,15 @@ export class HistoryService {
     // Steps sit on their own boundaries (hours on the hour), so hour rows fall in one step and day
     // labels land at midnight; the last step is the one in progress, up to the last full minute.
     const start = Math.floor((end - 1) / stepMs) * stepMs - (steps - 1) * stepMs
-    return { ms, stepMs, end, steps, start, fine: stepMs < HOUR }
+    // The coarsest rows that fit in one step.
+    return { ms, stepMs, end, steps, start, res: stepMs < HOUR ? MINUTE : stepMs < DAY ? HOUR : DAY }
   }
 
   async queue(conn: string, queue: string, range: HistoryRange, now = Date.now()): Promise<QueueHistory> {
     const f = this.frame(range, now)
     const points = Array.from({ length: f.steps }, (_, i) => newPoint(f.start + i * f.stepMs))
     const all = newPoint(f.start)
-    for await (const r of this.rows(conn, queue, f.start, f.end, f.fine)) {
+    for await (const r of this.rows(conn, queue, f.start, f.end, f.res)) {
       const i = Math.floor((r.at - f.start) / f.stepMs)
       if (i < 0 || i >= f.steps) continue
       fold(points[i], r)
@@ -623,7 +710,7 @@ export class HistoryService {
     }
     const covered = await this.coveredSteps(conn, f)
     const prev = newPoint(f.start - f.ms)
-    for await (const r of this.rows(conn, queue, f.start - f.ms, f.start, f.fine)) fold(prev, r)
+    for await (const r of this.rows(conn, queue, f.start - f.ms, f.start, DAY)) fold(prev, r)
     const first = (await this.db.get<{ at: number | null }>(
       'SELECT min(at) AS at FROM points WHERE conn = ? AND queue = ?',
       conn,
@@ -666,6 +753,38 @@ export class HistoryService {
     }
   }
 
+  /** What connection() needs from the whole range. */
+  private async readFigures(conn: string, f: ReturnType<HistoryService['frame']>): Promise<RangeFigures> {
+    const totals = Array.from({ length: f.steps }, () => ({ completed: 0, failed: 0 }))
+    const count = (r: { at: number; completed: number; failed: number }) => {
+      const i = Math.floor((r.at - f.start) / f.stepMs)
+      if (i < 0 || i >= f.steps) return
+      totals[i].completed += r.completed
+      totals[i].failed += r.failed
+    }
+    // Each queue's figures over the whole range don't need its steps, so whole days and hours come
+    // from the rollups: 90 days read about one row per queue and day instead of 24 or 1,440. Where a
+    // row can be wider than a step, the chart adds up its steps' rows in the database instead.
+    const inSteps = f.res === DAY
+    const byQueue = new Map<string, Point>()
+    for await (const r of this.rows(conn, undefined, f.start, f.end, DAY)) {
+      if (inSteps) count(r)
+      let p = byQueue.get(r.queue!)
+      if (!p) byQueue.set(r.queue!, (p = newPoint(f.start)))
+      fold(p, r)
+    }
+    if (!inSteps) for (const r of await this.sums(conn, f.start, f.end, f.res)) count(r)
+    // The range before, run times only, for each queue's change.
+    const before = new Map<string, Hist>()
+    for await (const r of this.rows(conn, undefined, f.start - f.ms, f.start, DAY, true)) {
+      if (!byQueue.has(r.queue!)) continue
+      let h = before.get(r.queue!)
+      if (!h) before.set(r.queue!, (h = newHist()))
+      decodeInto(h, r.run)
+    }
+    return { byQueue, before, totals }
+  }
+
   /**
    * Every queue on the connection over a range: throughput per step for all of them, and one line per
    * queue compared with the range before. Rows are sorted and paged here; only the page's queues get
@@ -678,40 +797,7 @@ export class HistoryService {
     now = Date.now()
   ): Promise<ConnectionHistory> {
     const f = this.frame(range, now)
-    const totals = Array.from({ length: f.steps }, () => ({ completed: 0, failed: 0 }))
-    const count = (r: { at: number; completed: number; failed: number }) => {
-      const i = Math.floor((r.at - f.start) / f.stepMs)
-      if (i < 0 || i >= f.steps) return
-      totals[i].completed += r.completed
-      totals[i].failed += r.failed
-    }
-    // Each queue's figures over the whole range don't need its minutes, so whole hours come from the
-    // rollup: a 24 h range reads about 1 row per queue and hour instead of 60. Steps shorter than an
-    // hour count their minutes in the database, which sends one row per minute for every queue.
-    const byQueue = new Map<string, Point>()
-    for await (const r of this.rows(conn, undefined, f.start, f.end, false)) {
-      if (!f.fine) count(r)
-      let p = byQueue.get(r.queue!)
-      if (!p) byQueue.set(r.queue!, (p = newPoint(f.start)))
-      fold(p, r)
-    }
-    if (f.fine)
-      for (const r of await this.db.all<{ at: number; completed: number; failed: number }>(
-        'SELECT at, sum(completed) AS completed, sum(failed) AS failed FROM points WHERE conn = ? AND res = ? AND at >= ? AND at < ? GROUP BY at',
-        conn,
-        MINUTE,
-        f.start,
-        f.end
-      ))
-        count(r)
-    // The range before, run times only, for each queue's change.
-    const before = new Map<string, Hist>()
-    for await (const r of this.rows(conn, undefined, f.start - f.ms, f.start, false, true)) {
-      if (!byQueue.has(r.queue!)) continue
-      let h = before.get(r.queue!)
-      if (!h) before.set(r.queue!, (h = newHist()))
-      decodeInto(h, r.run)
-    }
+    const { byQueue, before, totals } = await this.readFigures(conn, f)
     const search = opts.search?.toLowerCase()
     let rows: HistoryQueueRow[] = []
     for (const [queue, p] of byQueue) {
@@ -755,7 +841,7 @@ export class HistoryService {
     // The page's trends in one read.
     const trends = new Map(rows.map((row) => [row.queue, Array.from({ length: f.steps }, newHist)]))
     if (rows.length)
-      for await (const r of this.rows(conn, [...trends.keys()], f.start, f.end, f.fine, true)) {
+      for await (const r of this.rows(conn, [...trends.keys()], f.start, f.end, f.res, true)) {
         const i = Math.floor((r.at - f.start) / f.stepMs)
         if (i >= 0 && i < f.steps) decodeInto(trends.get(r.queue!)![i], r.run)
       }
@@ -817,6 +903,12 @@ export class HistoryService {
     const size = (await this.db.get<{ page_size: number }>('PRAGMA page_size'))!
     return { rows: Number(rows.n), bytes: Number(pages.page_count) * Number(size.page_size) }
   }
+}
+
+interface RangeFigures {
+  byQueue: Map<string, Point>
+  before: Map<string, Hist>
+  totals: Array<{ completed: number; failed: number }>
 }
 
 function fold(p: Point, r: Row) {

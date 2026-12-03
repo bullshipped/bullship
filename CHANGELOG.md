@@ -18,6 +18,9 @@ Bullship's releases, newest first. Upgrading is described in the docs under
 - The 7, 30 and 90 day ranges read a row per queue and day: with 340 queues the 90-day range
   sends 19 MB from PostgreSQL instead of 290 MB, and loads in 2 s instead of 30 s over a
   100 Mbit/s link.
+- The page's figures are read once a minute and shared: polling, sorting, searching and paging
+  in that minute answer in a fraction of a second. They show the same numbers, since history
+  changes once a minute.
 
 ## 0.4.5 (2026-12-02)
 

@@ -176,6 +176,12 @@ export class HistoryService {
   /** Per connection, the coverage run being extended (its rowid) and where it ends. */
   private readonly runs = new Map<string, { id: number; end: number }>()
   private readonly busy = new Set<string>()
+  /**
+   * Per connection and range, the Metrics page's figures for every queue up to the last full minute.
+   * They change only when a new minute is written, so polling, sorting, searching and paging within
+   * a minute reuse them instead of reading the range again.
+   */
+  private readonly figures = new Map<string, { end: number; value: Promise<RangeFigures> }>()
   private timer?: ReturnType<typeof setInterval>
   private connections: () => string[] = () => []
   /** How long the last round took per connection, its queues and how many it read in full, for /api/health. */
@@ -230,6 +236,7 @@ export class HistoryService {
   async removeConnection(conn: string) {
     this.states.delete(conn)
     this.runs.delete(conn)
+    for (const key of this.figures.keys()) if (key.startsWith(`${conn}\u0000`)) this.figures.delete(key)
     for (const t of ['points', 'coverage', 'rolled']) await this.db.run(`DELETE FROM ${t} WHERE conn = ?`, conn)
   }
 
@@ -753,7 +760,29 @@ export class HistoryService {
     }
   }
 
-  /** What connection() needs from the whole range. */
+  /**
+   * What connection() needs from the whole range, read once per minute and shared by every request
+   * in that minute. Figures are kept only once a reading at or after the range's end has written its
+   * last minute (on any instance sharing the database), so they never miss a minute still to come. A
+   * job a worker reports late is added to an earlier minute; it shows from the next minute on.
+   */
+  private async rangeFigures(conn: string, range: HistoryRange, f: ReturnType<HistoryService['frame']>) {
+    const key = `${conn}\u0000${range}`
+    const hit = this.figures.get(key)
+    if (hit?.end === f.end) return hit.value
+    const value = this.readFigures(conn, f)
+    const covered = await this.db.get<{ end: number | null }>(
+      'SELECT max("end") AS "end" FROM coverage WHERE conn = ?',
+      conn
+    )
+    if (Number(covered?.end ?? 0) >= f.end) {
+      this.figures.set(key, { end: f.end, value })
+      // A failed read is not kept.
+      value.catch(() => this.figures.get(key)?.value === value && this.figures.delete(key))
+    }
+    return value
+  }
+
   private async readFigures(conn: string, f: ReturnType<HistoryService['frame']>): Promise<RangeFigures> {
     const totals = Array.from({ length: f.steps }, () => ({ completed: 0, failed: 0 }))
     const count = (r: { at: number; completed: number; failed: number }) => {
@@ -797,7 +826,7 @@ export class HistoryService {
     now = Date.now()
   ): Promise<ConnectionHistory> {
     const f = this.frame(range, now)
-    const { byQueue, before, totals } = await this.readFigures(conn, f)
+    const { byQueue, before, totals } = await this.rangeFigures(conn, range, f)
     const search = opts.search?.toLowerCase()
     let rows: HistoryQueueRow[] = []
     for (const [queue, p] of byQueue) {

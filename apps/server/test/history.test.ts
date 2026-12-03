@@ -229,6 +229,24 @@ test('30 days on the Metrics page read finished days from day rows and count eve
   assert.equal(page.completed, 5)
 })
 
+test('the Metrics page reuses a minute only once its reading has written it', async () => {
+  const minute = 60_000
+  const t = Math.floor(Date.now() / minute) * minute - 9 * 60 * minute
+  await done('c-cached', t - 5 * minute, 100, 10)
+  const own = await HistoryService.open(new QueueService(pool), { dataDir: join(dataDir, 'cached') })
+  for (let at = t - 10 * minute; at <= t; at += 15_000) await own.tick(at, ['t'])
+  const ask = async (now: number, sort: 'queue' | 'run') =>
+    (await own.connection('t', '1h', { sort, dir: 'asc', page: 1, pageSize: 5, search: 'c-' }, now)).completed
+  assert.equal(await ask(t, 'queue'), 1)
+
+  // Asked for a minute later before Bullship read that minute: nothing kept, so the reading shows.
+  await done('c-cached', t + 30_000, 100, 10)
+  assert.equal(await ask(t + minute, 'queue'), 1)
+  for (let at = t + 15_000; at <= t + minute; at += 15_000) await own.tick(at, ['t'])
+  assert.equal(await ask(t + minute, 'run'), 2)
+  assert.equal(await ask(t + minute, 'queue'), 2)
+})
+
 test('full rereads of queues named in sequence spread over the 5 minutes instead of coming in one burst', () => {
   const minute = 60_000
   const perMinute = [0, 0, 0, 0, 0]

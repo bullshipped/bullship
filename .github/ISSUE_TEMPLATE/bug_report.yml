@@ -1,0 +1,58 @@
+name: Bug report
+description: Something in Bullship is wrong or broken.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what you saw instead. Screenshots help.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to reproduce it
+      description: The steps, or the queue setup and job options that lead to it.
+      placeholder: |
+        1. Add a job with …
+        2. Open …
+        3. …
+  - type: input
+    id: bullship
+    attributes:
+      label: Bullship version
+      description: Settings › General shows it. Please check you are on the newest release first.
+      placeholder: "0.4.6"
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How you run it
+      options:
+        - Docker
+        - Docker Compose
+        - npx or npm
+        - From source
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: bullmq
+    attributes:
+      label: BullMQ version
+      description: The version your apps use. Settings › General shows the version Bullship's client uses.
+      placeholder: "5.x"
+  - type: input
+    id: redis
+    attributes:
+      label: Redis
+      description: Redis, Valkey or Dragonfly, its version, and where it runs (self-hosted, Upstash, ElastiCache, …).
+      placeholder: "Redis 7.4 on ElastiCache"
+  - type: textarea
+    id: logs
+    attributes:
+      label: Server log
+      description: Anything Bullship printed around the time it happened. Remove secrets first.
+      render: text

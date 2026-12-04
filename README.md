@@ -67,7 +67,10 @@ several Redis, and running behind HTTPS are in [Install](https://bullship.app/do
 - **Errors grouped by cause.** Thousands of failed jobs become a handful of errors, grouped inside
   Redis so emails and ids don't split them. Retry a whole group, or resolve or mute it.
 - **Everything about one job on one page.** Each attempt and backoff on one time bar, every
-  attempt's stack trace and logs, and the data, which you can edit or duplicate into a new job.
+  attempt's stack trace and logs, the data, which you can edit or duplicate into a new job, and
+  its [trace](#traces): every query and API call the worker made.
+- **Search every job.** Filter a queue by job name, error, payload text, time, attempts or
+  duration. The search runs inside Redis over every job in the tab, not just the newest page.
 - **Schedulers and flows.** Every job scheduler with its next runs, and flows drawn as a
   waterfall that says when a parent is stuck behind a child out of attempts.
 - **History.** Throughput, wait and run time (p50 and p95) and the oldest waiting job per queue,
@@ -90,6 +93,24 @@ several Redis, and running behind HTTPS are in [Install](https://bullship.app/do
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/bullshipped/bullship/main/.github/assets/job-dark.webp">
   <img src="https://raw.githubusercontent.com/bullshipped/bullship/main/.github/assets/job-light.webp" alt="A failed job's page: when it was added, started and failed, its three attempts and the backoffs between them on one time bar, and the stack trace of the last attempt">
+</picture>
+
+## Traces
+
+A failed job tells you that it failed. Its trace tells you why. BullMQ already emits OpenTelemetry
+spans with [`bullmq-otel`](https://docs.bullmq.io/guide/telemetry); send them to Bullship and each
+job's **Trace** tab shows the request that added it, each attempt, and every query and API call
+its worker made, on one time axis. The **Error** tab names the call that failed, and `get_job`
+over MCP returns it too.
+
+Set `BULLSHIP_TRACES_TOKEN` and point your OpenTelemetry exporter or Collector at `/otlp`. Spans
+stay in Bullship's data directory, 7 days and 256 MB by default, never in your Redis, and
+redaction applies to them before they are written. Setup is in
+[Traces](https://bullship.app/docs/traces/).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/bullshipped/bullship/main/.github/assets/trace-dark.webp">
+  <img src="https://raw.githubusercontent.com/bullshipped/bullship/main/.github/assets/trace-light.webp" alt="A failed invoices.send job's Trace tab: 12 spans from 2 services, from the POST /api/invoices request that added it through two attempts, each with a SELECT, a call to api.stripe.com and an UPDATE invoices that took 30 seconds; the selected UPDATE shows 'canceling statement due to statement timeout' and its SQL">
 </picture>
 
 ## For AI agents

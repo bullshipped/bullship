@@ -21,7 +21,7 @@ import {
   verdictOf,
   type QueueGroup,
 } from '@bullship/shared'
-import { answerTime, api, bulkOf, formatCount, post, usePolled } from './api.ts'
+import { answerTime, api, formatCount, usePolled } from './api.ts'
 import { useDenied } from './auth.tsx'
 import { ColumnDrag, useColumnOrder } from './ColumnDrag.tsx'
 import {
@@ -35,11 +35,11 @@ import {
   SortHeader,
   Sparkline,
   StepChart,
-  useConfirm,
   useHold,
   visibleName,
 } from './components.tsx'
 import { verdict } from './QueueHealth.tsx'
+import { useRetryFailed } from './RetryFailed.tsx'
 import { SparkHover } from './SparkHover.tsx'
 import { wall } from './prefs.ts'
 import { go, homeHref, isTyping, queueHref, settingsHref, withParams } from './router.ts'
@@ -838,41 +838,19 @@ function AttentionRow({
     (summary.recent?.failed ?? 0) > 0 ? `${base}/errors?minutes=30` : null,
     15_000
   )
-  const [confirmDialog, ask] = useConfirm()
-  const [busy, setBusy] = useState(false)
   const [note, setNote] = useState<string>()
   const v = q ? verdict(q, errors) : null
   const word = verdictOf(summary).word
   const failed = (q ?? summary).counts.failed
 
-  const retry = async () => {
-    const bulk = bulkOf(failed)
-    const ok = await ask({
-      title: `Retry ${bulk.count} failed jobs?`,
-      body: (
-        <p>
-          Moves failed jobs in <code>{summary.name}</code> back to waiting. Jobs that partly ran before failing will run
-          again.{bulk.note}
-        </p>
-      ),
-      confirmLabel: `Retry ${bulk.count} jobs`,
-    })
-    if (!ok) return
-    setBusy(true)
-    try {
-      await post(`${base}/bulk/retry?state=failed`)
-      setNote(`Moved ${bulk.count} jobs back to waiting.`)
-      reload()
-    } catch (e) {
-      setNote((e as Error).message)
-    } finally {
-      setBusy(false)
-    }
-  }
+  const [retryDialog, retry] = useRetryFailed(base, summary.name, (n) => {
+    setNote(n)
+    reload()
+  })
 
   return (
     <div className="att-row">
-      {confirmDialog}
+      {retryDialog}
       <a className="att-main" href={queueHref(conn, summary.name)}>
         <span className="att-name">
           <Dot tone={verdictOf(summary).tone === 'danger' ? 'danger' : 'warning'} />
@@ -892,7 +870,13 @@ function AttentionRow({
         </a>
       ) : (
         failed > 0 && (
-          <button type="button" className="sm" disabled={busy} onClick={retry}>
+          <button
+            type="button"
+            className="sm"
+            disabled={!!denied}
+            title={denied || undefined}
+            onClick={() => retry(failed)}
+          >
             <RotateCcw size={12} aria-hidden="true" />
             Retry {formatCount(failed)}
           </button>

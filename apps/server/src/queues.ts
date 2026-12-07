@@ -104,6 +104,12 @@ export const LIMITS = {
   /** Bytes of full log lines one JOB_LOGS script reads (about 8 ms of Redis time) before the next script goes on. */
   logScriptBytes: 4 * 1024 * 1024,
   maxBulk: 1_000,
+  /**
+   * Retrying every failed job runs one LIMITS.maxBulk script at a time (2.7 ms of Redis time on
+   * average, 5.3 ms at most, measured), pausing this long after each, for up to retryAllMs a call.
+   */
+  retryAllPauseMs: 10,
+  retryAllMs: 1_000,
   errorSample: 500,
   /** Above this many jobs in a tab, custom sorts fall back to Redis order (sorting runs in a Lua script, which blocks Redis while it runs). */
   maxSortJobs: 10_000,

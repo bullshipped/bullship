@@ -248,3 +248,49 @@ test('retrying all failed jobs or promoting all delayed ones moves at most LIMIT
   await measure('POST', '/queues/many/bulk/promote', {})
   assert.equal(await wait(), LIMITS.maxBulk * 2, 'promoted')
 })
+
+// Retry all (body { all: true }) moves every failed job, one LIMITS.maxBulk script at a time, and
+// stops within LIMITS.retryAllMs; the app calls again with the `before` it was given until none
+// are left. A job that fails after the first call is left alone, so a job that keeps failing
+// isn't retried in a loop.
+test('retrying all failed jobs moves them in steps of at most LIMITS.maxBulk, across calls', async () => {
+  const n = LIMITS.maxBulk * 4 + 7
+  await seed('every', n, ['failed'])
+  await redis.hset(`${prefix}:every:later`, { name: 'x', data: '{}', opts: '{}', timestamp: Date.now() })
+  await redis.zadd(`${prefix}:every:failed`, Date.now() + 60_000, 'later')
+  const wait = () => redis.llen(`${prefix}:every:wait`)
+  const budget = LIMITS.retryAllMs
+  // One step a call, so the test sees the calls the app makes on a queue too big for one.
+  LIMITS.retryAllMs = 0
+  try {
+    const first = await measure('POST', '/queues/every/bulk/retry?state=failed', { all: true })
+    assert.deepEqual([first.body.moved, first.body.remaining], [LIMITS.maxBulk, n - LIMITS.maxBulk])
+    let { before, remaining } = first.body
+    let calls = 1
+    while (remaining > 0) {
+      const next = await measure('POST', '/queues/every/bulk/retry?state=failed', { all: true, before })
+      assert.equal(next.body.before, before)
+      assert.ok(next.body.moved > 0 && next.body.moved <= LIMITS.maxBulk, `${next.body.moved} moved`)
+      ;({ remaining } = next.body)
+      calls++
+    }
+    assert.equal(calls, 5)
+  } finally {
+    LIMITS.retryAllMs = budget
+  }
+  assert.equal(await wait(), n)
+  assert.equal(await redis.zcard(`${prefix}:every:failed`), 1, 'the job that failed later is still failed')
+
+  // Within the time budget, one call moves them all, each script moving at most LIMITS.maxBulk.
+  await seed('every2', n, ['failed'])
+  const all = await measure('POST', '/queues/every2/bulk/retry?state=failed', { all: true })
+  assert.deepEqual([all.body.moved, all.body.remaining], [n, 0])
+  const steps = all.sent.filter((s) => s.name === 'evalsha' || s.name === 'eval')
+  assert.equal(steps.length, Math.ceil(n / LIMITS.maxBulk))
+  for (const s of steps) assert.ok(Number(s.args[10]) <= LIMITS.maxBulk, `a step of ${s.args[10]}`)
+
+  // Without all, a call still moves at most LIMITS.maxBulk, and says how many are left.
+  await seed('one', LIMITS.maxBulk * 2, ['failed'])
+  const one = await measure('POST', '/queues/one/bulk/retry?state=failed', {})
+  assert.deepEqual([one.body.moved, one.body.remaining], [LIMITS.maxBulk, LIMITS.maxBulk])
+})

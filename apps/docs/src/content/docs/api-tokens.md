@@ -71,6 +71,11 @@ curl -X POST -H "Authorization: Bearer $BULLSHIP_TOKEN" \
   "https://bullship.example.com/api/c/production/queues/email/bulk/retry?state=failed"
 ```
 
+The answer says how many jobs `moved` and how many are `remaining`. To retry every failed job,
+send `{"all": true}`: each call moves them 1,000 at a time for up to a second, and answers a
+`before` to send back with `all` on the next call until `remaining` is 0. Jobs that fail after
+the first call aren't retried.
+
 Draining a queue or obliterating it needs an operator token with **Can delete** on, and the
 queue's name in the body, so a mistyped URL can't delete the wrong queue:
 

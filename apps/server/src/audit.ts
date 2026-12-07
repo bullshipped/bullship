@@ -144,7 +144,8 @@ export function describeWrite(
         detail: ids !== undefined ? `${ids} selected` : `every job matching a filter in ${f('tab') || 'all'}`,
       }
     }
-    if ((m = /^\/bulk\/(retry|promote|clean|drain)$/.exec(rest))) return { ...where, action: `${m[1]} queue` }
+    if ((m = /^\/bulk\/(retry|promote|clean|drain)$/.exec(rest)))
+      return { ...where, action: `${m[1]} queue`, detail: body?.all === true ? 'all, in steps of 1,000' : undefined }
     if ((m = /^\/schedulers\/([^/]+)(\/run)?$/.exec(rest)))
       return { ...where, action: m[2] ? 'run scheduler' : 'remove scheduler', detail: dec(m[1]) }
     if (rest === '/settings/limits')

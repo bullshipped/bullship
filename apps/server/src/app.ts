@@ -5,6 +5,7 @@ import { bodyLimit } from 'hono/body-limit'
 import { stream } from 'hono/streaming'
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { BlockList, isIP } from 'node:net'
+import { setTimeout as sleep } from 'node:timers/promises'
 import type { Queue } from 'bullmq'
 import type { Redis } from 'ioredis'
 import bullmqPkg from 'bullmq/package.json' with { type: 'json' }
@@ -718,21 +719,40 @@ export function createApi(
    * Retry, promote and clean act on at most LIMITS.maxBulk jobs a call; drain empties the wait list.
    * Retry and promote run BullMQ's script once through the queue's backend: Queue.retryJobs and
    * promoteJobs call it again until the state is empty, however many jobs that is.
+   *
+   * Retry with body { all: true } keeps going, one LIMITS.maxBulk script at a time with a pause
+   * between, for up to LIMITS.retryAllMs, and answers how many moved and how many are left. Only
+   * jobs that finished by `before` move: the first call answers it, and the next calls send it back,
+   * so jobs that fail again meanwhile aren't retried in a loop.
    */
   q.post('/:queue/bulk/:action{retry|promote|clean|drain}', async (c) => {
     const state = parseState(c.req.query('state'))
     const action = c.req.param('action')
+    const body = (await c.req.json().catch(() => ({}))) as { confirm?: string; all?: unknown; before?: unknown }
     // Drain deletes every waiting job in one BullMQ script, so like obliterate it needs the queue's name.
-    if (action === 'drain') {
-      const body = (await c.req.json().catch(() => ({}))) as { confirm?: string }
-      if (body.confirm !== c.req.param('queue')) throw new BadRequest('Give the queue name as confirm to drain it')
+    if (action === 'drain' && body.confirm !== c.req.param('queue'))
+      throw new BadRequest('Give the queue name as confirm to drain it')
+    if (action === 'retry') {
+      if (!RETRYABLE.has(state)) throw new BadRequest('Only failed or completed jobs can be retried')
+      const all = body.all === true
+      const before = (all && whole(body.before, 'before', 0, Date.now())) || Date.now()
+      const moved = await service.mutate(c.req.param('conn')!, c.req.param('queue'), async (queue, redis) => {
+        const key = queue.keys[state as 'failed' | 'completed']
+        const left = () => redis.zcount(key, 0, before)
+        const start = await left()
+        const until = Date.now() + LIMITS.retryAllMs
+        while (
+          (await queue.backend.retryFinishedJobs(state as 'failed' | 'completed', LIMITS.maxBulk, before)) &&
+          all &&
+          Date.now() < until
+        )
+          await sleep(LIMITS.retryAllPauseMs)
+        const remaining = await left()
+        return { moved: Math.max(0, start - remaining), remaining }
+      })
+      return c.json({ ok: true, removed: null, ...moved, before })
     }
     const count = await service.mutate(c.req.param('conn')!, c.req.param('queue'), async (queue) => {
-      if (action === 'retry') {
-        if (!RETRYABLE.has(state)) throw new BadRequest('Only failed or completed jobs can be retried')
-        await queue.backend.retryFinishedJobs(state as 'failed' | 'completed', LIMITS.maxBulk)
-        return null
-      }
       if (action === 'promote') {
         await queue.backend.promoteJobs(LIMITS.maxBulk)
         return null

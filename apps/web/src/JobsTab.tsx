@@ -29,6 +29,7 @@ import { FilterChips, FilterPopover } from './JobFilters.tsx'
 import { activeFields, filterBody, filterQuery, formatMs, hhmm, readFilters, type FilterField } from './jobFilters.ts'
 import { go, homeHref, isTyping, jobHref, queueHref } from './router.ts'
 import { useDenied } from './auth.tsx'
+import { useRetryFailed } from './RetryFailed.tsx'
 import { wall } from './prefs.ts'
 
 type Params = Record<string, string | number | undefined | null>
@@ -489,12 +490,19 @@ export function JobsTab(props: {
       const res = await api<{ removed?: number | null }>(`${base}/bulk/${action}?state=${state}`, { method: 'POST' })
       return res.removed != null ? `Deleted ${formatCount(res.removed)} jobs.` : `${verb} ${bulk.count} jobs.`
     })
+  // Every failed job goes through the retry dialog, which can retry them all; matching ones, up to 1,000.
+  const [retryDialog, retryFailed] = useRetryFailed(base, queue, (note) => {
+    props.setNote(note)
+    refresh()
+  })
   const retry = () =>
-    ask({
-      title: `Retry ${bulk.count} failed jobs?`,
-      body: <p>Moves them back to waiting.{bulk.note}</p>,
-      confirmLabel: `Retry ${bulk.count}`,
-    }).then((ok) => void (ok && (filtered ? onMatching('retry', 'Retried') : onState('retry', 'failed', 'Retried'))))
+    filtered
+      ? ask({
+          title: `Retry ${bulk.count} failed jobs?`,
+          body: <p>Moves them back to waiting.{bulk.note}</p>,
+          confirmLabel: `Retry ${bulk.count}`,
+        }).then((ok) => void (ok && onMatching('retry', 'Retried')))
+      : retryFailed(n)
   const promote = () =>
     ask({
       title: `Promote ${bulk.count} delayed jobs?`,
@@ -602,6 +610,7 @@ export function JobsTab(props: {
 
   return (
     <>
+      {retryDialog}
       <div className="toolbar jobs-bar">
         <div className="tabs" role="tablist" aria-label="Job states">
           {(Object.keys(JOB_TABS) as JobTab[]).map((t) => {

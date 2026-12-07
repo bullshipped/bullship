@@ -9,6 +9,7 @@ import type { LimitRecord, QueueSettings } from '@bullship/shared'
 import { api, bulkOf, formatAgo, formatCount, post, usePolled } from './api.ts'
 import { useDenied, useMe } from './auth.tsx'
 import { Skeleton, visibleName } from './components.tsx'
+import { useRetryFailed } from './RetryFailed.tsx'
 import { go, homeHref } from './router.ts'
 
 type Ask = (o: {
@@ -141,6 +142,12 @@ export function SettingsTab(props: {
     setRateWin(winNow)
   }, [rateNow, winNow, editing.rate])
 
+  const [retryDialog, retryFailed] = useRetryFailed(base, queue, (n) => {
+    setNote(n)
+    reload()
+    props.reloadDetail()
+  })
+
   if (error && !data) return <div className="error">{error}</div>
   if (!data)
     return (
@@ -204,25 +211,6 @@ export function SettingsTab(props: {
       return data.isPaused ? 'Resumed. Workers take new jobs again.' : 'Paused. Active jobs finish; new jobs wait.'
     })
 
-  const retryAll = async () => {
-    const { count: n, note } = bulkOf(counts.failed)
-    if (
-      !(await ask({
-        title: `Retry ${n} failed jobs?`,
-        body: (
-          <p>
-            Moves failed jobs in {visibleName(queue)} back to waiting.{note}
-          </p>
-        ),
-        confirmLabel: `Retry ${n}`,
-      }))
-    )
-      return
-    await run('Retry', async () => {
-      await post(`${base}/bulk/retry?state=failed`)
-      return `Moved ${n} failed jobs back to waiting.`
-    })
-  }
   const promoteAll = async () => {
     const { count: n, note } = bulkOf(counts.delayed)
     if (
@@ -364,6 +352,7 @@ export function SettingsTab(props: {
 
   return (
     <div className="st">
+      {retryDialog}
       <section>
         <h3 className="st-h">Limits</h3>
         <div className="st-card">
@@ -565,7 +554,7 @@ export function SettingsTab(props: {
                 type="button"
                 disabled={writeOff || !counts.failed}
                 title={denied || undefined}
-                onClick={() => void retryAll()}
+                onClick={() => retryFailed(counts.failed)}
               >
                 Retry {formatCount(counts.failed)}…
               </button>

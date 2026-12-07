@@ -3,6 +3,19 @@
 Bullship's releases, newest first. Upgrading is described in the docs under
 [Upgrading](https://bullship.app/docs/upgrading/).
 
+## Unreleased
+
+### Jobs
+- Retry failed can retry every failed job in a queue, not just the first 1,000: when a queue has
+  more, the confirm dialog offers "Retry all". It moves them 1,000 at a time with a 10 ms pause
+  between (each step takes Redis about 3 ms), shows how many have moved, can be stopped, and ends
+  with the count moved and any left. Jobs that fail after it starts aren't retried. It needs the
+  same operator role as Retry, and the activity log records it.
+- `POST …/bulk/retry` answers `moved` and `remaining`. With `{ "all": true }` it keeps going for
+  up to a second and answers `before`; send it back with the next call until `remaining` is 0.
+  The MCP tool `retry_failed_jobs` still moves at most 1,000 a call, and now says how many are
+  left.
+
 ## 0.4.6 (2026-12-03)
 
 ### Upgrading

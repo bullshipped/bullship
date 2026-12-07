@@ -531,7 +531,7 @@ const TOOLS: Tool[] = [
     name: 'retry_failed_jobs',
     title: 'Retry failed jobs',
     description:
-      "Retries a queue's failed jobs, at most 1,000 per call. Give error (from list_errors) to retry only the jobs that failed with it, which is usually what you want once the cause is fixed.",
+      "Retries a queue's failed jobs, at most 1,000 per call; the answer says how many moved and how many remain. Give error (from list_errors) to retry only the jobs that failed with it, which is usually what you want once the cause is fixed.",
     role: 'operator',
     properties: {
       ...QUEUE,

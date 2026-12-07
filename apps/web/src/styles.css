@@ -1715,3 +1715,18 @@ input[type='checkbox']:indeterminate::before { content: ''; position: absolute; 
 
 /* Settings › Your account: Google and GitHub, with their logo before the name */
 .st-provider { display: inline-flex; align-items: center; gap: 8px; }
+
+/* Retry failed jobs: the confirm, the progress while it runs and the final count. */
+.rf-icon { display: grid; place-items: center; flex: none; width: 36px; height: 36px; border-radius: 50%; background: color-mix(in oklab, var(--blue) 10%, transparent); color: var(--blue); }
+.rf-spin { animation: rf-spin 1s linear infinite reverse; }
+@keyframes rf-spin { to { rotate: 360deg; } }
+@media (prefers-reduced-motion: reduce) { .rf-spin { animation: none; } }
+.rf-text { margin: 0; color: var(--muted); font-size: 13px; line-height: 19px; }
+.rf-text code { font-size: 12.5px; overflow-wrap: anywhere; }
+.rf-error { margin: 0; padding: 8px 10px; border-radius: var(--radius-md); background: color-mix(in oklab, var(--red) 8%, transparent); color: var(--red); font-size: 12.5px; }
+.rf-progress { display: grid; gap: 10px; }
+.rf-bar { height: 6px; border-radius: 3px; background: var(--hover); overflow: hidden; }
+.rf-bar i { display: block; height: 100%; border-radius: 3px; background: var(--blue); transition: width 300ms var(--ease-out); }
+.rf-count { display: flex; align-items: baseline; gap: 4px; margin: 0; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.rf-count strong { color: var(--fg); font-weight: 600; }
+.rf-count span { margin-left: auto; }

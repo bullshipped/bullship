@@ -3,7 +3,8 @@ import { Pause, Pin, Play, Plus, RotateCcw } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { ErrorTabResponse, QueueDetail, QueueErrorsResponse } from '@bullship/shared'
 import { verdictOf } from '@bullship/shared'
-import { bulkOf, formatCount, post, usePolled } from './api.ts'
+import { formatCount, post, usePolled } from './api.ts'
+import { useRetryFailed } from './RetryFailed.tsx'
 import { Action, Frame, LoadError, NotFound, QueueName, useConfirm, useHold, visibleName } from './components.tsx'
 import { ErrorsTab } from './ErrorsTab.tsx'
 import { HistoryTab } from './HistoryTab.tsx'
@@ -99,29 +100,10 @@ export function QueuePage({
   }
 
   const failedCount = detail?.counts.failed ?? 0
-  const retryFailed = async () => {
-    const bulk = bulkOf(failedCount)
-    const ok = await ask({
-      title: `Retry ${bulk.count} failed jobs?`,
-      body: (
-        <p>
-          Moves failed jobs in <code>{visibleName(queue)}</code> back to waiting.{bulk.note}
-        </p>
-      ),
-      confirmLabel: `Retry ${bulk.count} jobs`,
-    })
-    if (!ok) return
-    setBusy(true)
-    try {
-      await post(`${base}/bulk/retry?state=failed`)
-      setNote(`Moved ${bulk.count} jobs from failed back to waiting.`)
-      reload()
-    } catch (e) {
-      setNote((e as Error).message)
-    } finally {
-      setBusy(false)
-    }
-  }
+  const [retryDialog, retryFailed] = useRetryFailed(base, queue, (n) => {
+    setNote(n)
+    reload()
+  })
 
   const denied = useDenied('operator')
   const actions = (
@@ -137,7 +119,7 @@ export function QueuePage({
         <Pin size={14} fill={pinned ? 'currentColor' : 'none'} aria-hidden="true" />
       </button>
       {failedCount > 0 && (
-        <Action variant="primary" busy={busy} onClick={retryFailed} disabledReason={denied} quiet>
+        <Action variant="primary" busy={busy} onClick={() => retryFailed(failedCount)} disabledReason={denied} quiet>
           <RotateCcw size={14} aria-hidden="true" />
           Retry {formatCount(failedCount)} failed
         </Action>
@@ -197,6 +179,7 @@ export function QueuePage({
     >
       <div className={`page queue${httpStatus === 503 ? ' stale' : ''}`} hidden={hold}>
         {confirmDialog}
+        {retryDialog}
         {adding && <AddJobDialog conn={conn} queue={queue} base={base} onClose={() => (setAdding(false), reload())} />}
         {detail ? (
           <QueueHealth

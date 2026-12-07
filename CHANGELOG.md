@@ -16,6 +16,19 @@ Bullship's releases, newest first. Upgrading is described in the docs under
   The MCP tool `retry_failed_jobs` still moves at most 1,000 a call, and now says how many are
   left.
 
+### Queues
+- The queue list has a Throughput column: jobs finished, completed and failed, per minute over the
+  last 5 full minutes. It comes from the BullMQ metrics the list already reads, so it costs no
+  extra Redis reads, and it is empty for a queue whose workers don't record metrics. It sorts like
+  the other columns, and a group's row sums it.
+- Drag a column header to move the column, or press Alt+Shift with an arrow key; Queue stays first.
+- The queue list keeps its column order, its sort and which groups are collapsed in the browser,
+  so they survive a reload. A link that names a sort still opens with that sort.
+
+### Site
+- The README has a Traces section, with a failed job's trace, and the repository has an issue
+  template for bug reports.
+
 ## 0.4.6 (2026-12-03)
 
 ### Upgrading

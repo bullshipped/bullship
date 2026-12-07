@@ -10,18 +10,18 @@
   },
   "dependencies": {
     "@opentelemetry/api": "^1.10.0",
-    "@opentelemetry/context-async-hooks": "^3.1.1",
-    "@opentelemetry/core": "^3.1.1",
-    "@opentelemetry/exporter-trace-otlp-proto": "^0.301.2",
-    "@opentelemetry/resources": "^3.1.1",
+    "@opentelemetry/context-async-hooks": "^3.1.2",
+    "@opentelemetry/core": "^3.1.2",
+    "@opentelemetry/exporter-trace-otlp-proto": "^0.302.0",
+    "@opentelemetry/resources": "^3.1.2",
     "@opentelemetry/sdk-trace": "^3.1.1",
-    "bullmq": "^6.7.10",
+    "bullmq": "^6.7.12",
     "bullmq-otel": "^2.0.1",
-    "ioredis": "^6.1.0"
+    "ioredis": "^6.1.1"
   },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.11",
     "typescript": "^7.0.2"
   }
 }

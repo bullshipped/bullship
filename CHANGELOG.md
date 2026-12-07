@@ -3,7 +3,7 @@
 Bullship's releases, newest first. Upgrading is described in the docs under
 [Upgrading](https://bullship.app/docs/upgrading/).
 
-## Unreleased
+## 0.4.7 (2026-12-07)
 
 ### Jobs
 - Retry failed can retry every failed job in a queue, not just the first 1,000: when a queue has

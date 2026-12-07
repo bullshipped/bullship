@@ -12,10 +12,13 @@ import {
   DEFAULT_GROUPING,
   detectSep,
   groupQueues,
+  sortQueues,
   stillDismissed,
+  throughputOf,
   verdictOf,
   type FlowNode,
   type JobDetail,
+  type QueueSummary,
   type QueueVerdict,
 } from '@bullship/shared'
 
@@ -980,6 +983,27 @@ describe('queue grouping', () => {
     // One group is no convention: fall back to the dot.
     assert.equal(detectSep(['eu_billing', 'eu_mail', 'heartbeat']), '.')
     assert.equal(detectSep(['a/b/x', 'a/b/y', 'a/c/z', 'a/c/w'], 2), '/')
+  })
+
+  test('throughput is the last 5 full minutes per minute: it sorts and sums by that, without metrics last', () => {
+    const spark = (completed: number[], failed = completed.map(() => 0)) => ({ completed, failed })
+    const minutes = (recent: number[]) => [...Array(30 - recent.length).fill(0), ...recent]
+    // Busy 25 minutes ago and quiet since: more jobs in 30 minutes, but none now.
+    const burst = { ...row('a.burst'), spark: spark([100, ...Array(29).fill(0)]) }
+    const steady = { ...row('a.steady'), spark: spark(minutes([2, 2, 2, 2, 2]), minutes([0, 0, 0, 0, 1])) }
+    const none: QueueSummary = row('b.none')
+    assert.equal(throughputOf(steady), 2.2)
+    assert.equal(throughputOf(burst), 0)
+    assert.equal(throughputOf(none), null)
+    const names = (qs: QueueSummary[]) => qs.map((q) => q.name)
+    assert.deepEqual(names(sortQueues([burst, none, steady], 'throughput', 'desc')), ['a.steady', 'a.burst', 'b.none'])
+    assert.deepEqual(names(sortQueues([steady, none, burst], 'throughput', 'asc')), ['a.burst', 'a.steady', 'b.none'])
+    const sums = (qs: QueueSummary[]) =>
+      groupQueues(names(qs), qs, DEFAULT_GROUPING).map((g) => [g.key, g.sums.throughput])
+    assert.deepEqual(sums([burst, steady, none, row('b.none2')]), [
+      ['a', 2.2],
+      ['b', null],
+    ])
   })
 
   test('a flip closes a problem group and opens a healthy one', () => {

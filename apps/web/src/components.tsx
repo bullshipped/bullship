@@ -475,6 +475,7 @@ export function SortHeader<K extends string>(props: {
   return (
     <span
       className={`sorth${props.numeric ? ' num' : ''}`}
+      data-col={props.column}
       aria-sort={active ? (props.dir === 'asc' ? 'ascending' : 'descending') : 'none'}
     >
       <button type="button" title={props.title} onClick={() => props.onSort(props.column, next)}>

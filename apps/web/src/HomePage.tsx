@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronRight, Folder, List, RotateCcw, Search, X } from 'lucide-react'
-import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import type {
   QueueDetail,
   QueueErrorsResponse,
@@ -11,9 +11,19 @@ import type {
   SortDir,
 } from '@bullship/shared'
 import { QUEUE_FILTERS, QUEUE_SORTS } from '@bullship/shared'
-import { OTHER_GROUP, QUEUE_FILTER_MATCH, groupQueues, sortQueues, verdictOf, type QueueGroup } from '@bullship/shared'
+import {
+  OTHER_GROUP,
+  QUEUE_FILTER_MATCH,
+  THROUGHPUT_MINUTES,
+  groupQueues,
+  sortQueues,
+  throughputOf,
+  verdictOf,
+  type QueueGroup,
+} from '@bullship/shared'
 import { answerTime, api, bulkOf, formatCount, post, usePolled } from './api.ts'
 import { useDenied } from './auth.tsx'
+import { ColumnDrag, useColumnOrder } from './ColumnDrag.tsx'
 import {
   Dot,
   Frame,
@@ -75,6 +85,48 @@ const FIRST_DIR: Record<QueueSort, SortDir> = {
   throughput: 'desc',
 }
 const COMPLETED_HELP = 'Completed jobs BullMQ still keeps (removeOnComplete may drop older ones)'
+const THROUGHPUT_HELP = `Jobs finished (completed and failed) per minute, average of the last ${THROUGHPUT_MINUTES} full minutes`
+
+/** The table's columns: every sort plus the sparkline. */
+type Column = QueueSort | 'spark'
+/**
+ * Each column's header and grid width, in the order they first show. `narrow` is the width on a
+ * narrow screen; columns without one are hidden there. The Queue column stays first.
+ */
+const COLUMNS: Record<
+  Column,
+  { label: string; width: string; narrow?: string; numeric?: boolean; title?: string; noGroup?: boolean }
+> = {
+  name: { label: 'Queue', width: 'minmax(200px, 1.2fr)', narrow: 'minmax(120px, 1fr)' },
+  health: { label: 'Status', width: '120px', noGroup: true },
+  waiting: { label: 'Waiting', width: '80px', narrow: '60px', numeric: true },
+  active: { label: 'Active', width: '72px', numeric: true },
+  completed: { label: 'Completed', width: '120px', numeric: true, title: COMPLETED_HELP },
+  failed: { label: 'Failed', width: '80px', narrow: '60px', numeric: true, title: 'Failed jobs kept in Redis' },
+  workers: { label: 'Workers', width: '80px', narrow: '56px', numeric: true },
+  throughput: { label: 'Throughput', width: '104px', numeric: true, title: THROUGHPUT_HELP },
+  spark: {
+    label: 'Last 30 min',
+    width: 'minmax(140px, 1fr)',
+    title: 'Jobs finished each minute in the last 30 minutes',
+    noGroup: true,
+  },
+}
+const DEFAULT_ORDER = Object.keys(COLUMNS) as Column[]
+const FIXED: readonly Column[] = ['name']
+const COLUMN_LABELS = Object.fromEntries(DEFAULT_ORDER.map((c) => [c, COLUMNS[c].label])) as Record<Column, string>
+const COLUMNS_KEY = 'bullship-queue-columns'
+
+/** The sort picked last, kept in this browser, for a visit whose URL names none. */
+const SORT_KEY = 'bullship-queue-sort'
+function storedSort(): { sort?: string; dir?: string } {
+  try {
+    const v = JSON.parse(localStorage.getItem(SORT_KEY) ?? 'null')
+    return v && typeof v === 'object' ? v : {}
+  } catch {
+    return {}
+  }
+}
 const FILTER_LABEL: Record<QueueFilter, string> = {
   all: 'All',
   attention: 'Needs attention',
@@ -98,12 +150,14 @@ export function HomePage({
   params: URLSearchParams
 }) {
   const search = params.get('search') ?? ''
+  // A URL that names a sort wins; otherwise the sort picked last in this browser.
+  const kept = params.has('sort') || params.has('dir') ? {} : storedSort()
   const showParam = params.get('show') as QueueFilter | null
   const show: QueueFilter = showParam && (QUEUE_FILTERS as readonly string[]).includes(showParam) ? showParam : 'all'
-  const sortParam = params.get('sort') as QueueSort | null
+  const sortParam = (params.get('sort') ?? kept.sort) as QueueSort | undefined
   const sort: QueueSort = sortParam && (QUEUE_SORTS as readonly string[]).includes(sortParam) ? sortParam : 'health'
-  const dir: SortDir =
-    params.get('dir') === 'desc' || params.get('dir') === 'asc' ? (params.get('dir') as SortDir) : FIRST_DIR[sort]
+  const dirParam = params.get('dir') ?? kept.dir
+  const dir: SortDir = dirParam === 'desc' || dirParam === 'asc' ? dirParam : FIRST_DIR[sort]
   const page = Math.max(1, Number(params.get('page')) || 1)
   const sel = params.get('sel')
   const set = (changes: Record<string, string | number | undefined | null>, replace = true) =>
@@ -112,6 +166,12 @@ export function HomePage({
   const listParam =
     params.get('list') === 'groups' || params.get('list') === 'flat' ? (params.get('list') as 'groups' | 'flat') : null
   const [flipped, toggleGroup] = useGroupState(conn)
+  const [columns, setColumns, columnsMoved] = useColumnOrder<Column>(COLUMNS_KEY, DEFAULT_ORDER)
+  // The grid tracks follow the column order, on wide screens and on narrow ones (fewer columns).
+  const gridStyle = {
+    '--qcols': columns.map((c) => COLUMNS[c].width).join(' '),
+    '--qcols-narrow': columns.flatMap((c) => COLUMNS[c].narrow ?? []).join(' '),
+  } as CSSProperties
 
   // When every queue fits on one page, fetch them all once and filter, search and group in the
   // browser, so switching a filter or opening a group needs no round trip. Larger fleets do
@@ -275,48 +335,46 @@ export function HomePage({
             <kbd aria-hidden="true">/</kbd>
           </label>
         </div>
-        <div className="qtable" aria-label="Queues" ref={tableRef}>
+        <div className="qtable qcols" aria-label="Queues" ref={tableRef} style={gridStyle}>
           <div className="qrow head">
-            {(
-              [
-                ['name', 'Queue'],
-                ['health', 'Status'],
-                ['waiting', 'Waiting', true],
-                ['active', 'Active', true],
-                ['completed', 'Completed', true, COMPLETED_HELP],
-                ['failed', 'Failed', true, 'Failed jobs kept in Redis'],
-                ['workers', 'Workers', true],
-                ['throughput', 'Last 30 min', false, 'Jobs finished per minute in the last 30 minutes'],
-              ] as Array<[QueueSort, string, boolean?, string?]>
-            ).map(([column, label, numeric, title]) => (
-              <SortHeader
-                key={column}
-                column={column}
-                label={label}
-                numeric={numeric}
-                title={title}
-                sort={sort}
-                dir={dir}
-                firstDir={FIRST_DIR[column]}
-                onSort={(c, d) =>
-                  set({
-                    sort: c === 'health' && d === 'asc' ? undefined : c,
-                    dir: c === 'health' && d === 'asc' ? undefined : d,
-                    page: undefined,
-                  })
-                }
-              />
-            ))}
+            {columns.map((column) => {
+              const { label, numeric, title } = COLUMNS[column]
+              return column === 'spark' ? (
+                <span key={column} className="sorth" data-col={column}>
+                  <span className="sorth-label" title={title}>
+                    {label}
+                  </span>
+                </span>
+              ) : (
+                <SortHeader
+                  key={column}
+                  column={column}
+                  label={label}
+                  numeric={numeric}
+                  title={title}
+                  sort={sort}
+                  dir={dir}
+                  firstDir={FIRST_DIR[column]}
+                  onSort={(c, d) => {
+                    const first = c === 'health' && d === 'asc'
+                    if (first) localStorage.removeItem(SORT_KEY)
+                    else localStorage.setItem(SORT_KEY, JSON.stringify({ sort: c, dir: d }))
+                    set({ sort: first ? undefined : c, dir: first ? undefined : d, page: undefined })
+                  }}
+                />
+              )
+            })}
           </div>
           {!data &&
             Array.from({ length: 6 }, (_, i) => (
               <div key={i} className="qrow qrow-skel" aria-hidden="true">
-                <Skeleton width={`${[62, 48, 70, 55, 40, 58][i]}%`} />
-                <Skeleton width={56} />
-                {Array.from({ length: 5 }, (_, n) => (
-                  <Skeleton key={n} width={28} />
+                {columns.map((c) => (
+                  <span key={c} data-col={c} className={COLUMNS[c].numeric ? 'num' : undefined}>
+                    {c === 'spark' ? null : (
+                      <Skeleton width={c === 'name' ? `${[62, 48, 70, 55, 40, 58][i]}%` : c === 'health' ? 56 : 28} />
+                    )}
+                  </span>
                 ))}
-                <span />
               </div>
             ))}
           {groups
@@ -324,15 +382,33 @@ export function HomePage({
                 const token = g.key ?? OTHER_GROUP
                 return (
                   <Fragment key={token}>
-                    <GroupRow group={g} onToggle={() => toggleGroup(token)} />
+                    <GroupRow group={g} columns={columns} onToggle={() => toggleGroup(token)} />
                     {g.rows.map((q) => (
-                      <QueueRow key={q.name} q={q} conn={conn} sel={sel} onSelect={(n) => set({ sel: n })} child />
+                      <QueueRow
+                        key={q.name}
+                        q={q}
+                        columns={columns}
+                        conn={conn}
+                        sel={sel}
+                        onSelect={(n) => set({ sel: n })}
+                        child
+                      />
                     ))}
                   </Fragment>
                 )
               })
-            : rows.map((q) => <QueueRow key={q.name} q={q} conn={conn} sel={sel} onSelect={(n) => set({ sel: n })} />)}
+            : rows.map((q) => (
+                <QueueRow
+                  key={q.name}
+                  q={q}
+                  columns={columns}
+                  conn={conn}
+                  sel={sel}
+                  onSelect={(n) => set({ sel: n })}
+                />
+              ))}
           <SparkHover table={tableRef} rows={rows} generatedAt={data?.generatedAt} />
+          <ColumnDrag table={tableRef} order={columns} fixed={FIXED} labels={COLUMN_LABELS} onReorder={setColumns} />
           {view && !pastEnd && (groups ? groups.length === 0 : rows.length === 0) && (
             <p className="caption empty">
               {search
@@ -351,12 +427,14 @@ export function HomePage({
             {formatCount(view.groupCount)} group{view.groupCount === 1 ? '' : 's'} from{' '}
             {formatCount(view.filterCounts.all)} queues (split at <kbd>{view.grouping.sep}</kbd>). Groups with a problem
             start open. <a href={settingsHref(conn, 'grouping')}>Change grouping</a>
+            {columnsMoved && <ResetColumns onReset={() => setColumns(null)} />}
           </p>
         ) : (
           <p className="caption hint">
-            Click a column to sort. Completed counts the jobs Redis still keeps, which <code>removeOnComplete</code>{' '}
-            caps. <kbd>j</kbd> <kbd>k</kbd> move between queues, <kbd>←</kbd> <kbd>→</kbd> step through a queue's last
-            30 minutes, <kbd>Enter</kbd> opens one.
+            Click a column to sort, drag one to move it. Completed counts the jobs Redis still keeps, which{' '}
+            <code>removeOnComplete</code> caps. <kbd>j</kbd> <kbd>k</kbd> move between queues, <kbd>←</kbd> <kbd>→</kbd>{' '}
+            step through a queue's last 30 minutes, <kbd>Enter</kbd> opens one.
+            {columnsMoved && <ResetColumns onReset={() => setColumns(null)} />}
           </p>
         )}
       </div>
@@ -366,12 +444,14 @@ export function HomePage({
 
 function QueueRow({
   q,
+  columns,
   conn,
   sel,
   onSelect,
   child,
 }: {
   q: QueueSummary
+  columns: Column[]
   conn: string
   sel: string | null
   onSelect: (name: string) => void
@@ -379,6 +459,49 @@ function QueueRow({
 }) {
   const waiting = q.counts.waiting + q.counts.prioritized
   const v = verdictOf(q)
+  const cell = (c: Column): ReactNode => {
+    switch (c) {
+      case 'name':
+        return (
+          <span className="qname" data-col={c}>
+            <Dot tone={v.tone ?? 'idle'} />
+            <QueueName name={q.name} title={q.name} />
+          </span>
+        )
+      case 'health':
+        return (
+          <span data-col={c}>
+            <span className="pill" data-tone={v.tone ?? 'idle'} title={q.health.label}>
+              {v.word}
+            </span>
+          </span>
+        )
+      case 'waiting':
+        return <Num col={c} n={waiting} />
+      case 'active':
+        return <Num col={c} n={q.counts.active} info={q.counts.active > 0} />
+      case 'completed':
+        return <Num col={c} n={q.counts.completed} />
+      case 'failed':
+        return <Num col={c} n={q.counts.failed} danger={q.counts.failed > 0} />
+      case 'workers':
+        return q.workers === null ? (
+          <span className="num zero" data-col={c} title="This Redis server does not allow CLIENT LIST">
+            —
+          </span>
+        ) : (
+          <Num col={c} n={q.workers} danger={q.workers === 0 && waiting > 0} />
+        )
+      case 'throughput':
+        return <Rate col={c} n={throughputOf(q)} />
+      case 'spark':
+        return (
+          <span data-col={c}>
+            <Sparkline spark={q.spark} fill />
+          </span>
+        )
+    }
+  }
   return (
     <a
       data-queue={q.name}
@@ -386,27 +509,9 @@ function QueueRow({
       href={queueHref(conn, q.name)}
       onFocus={() => q.name !== sel && onSelect(q.name)}
     >
-      <span className="qname">
-        <Dot tone={v.tone ?? 'idle'} />
-        <QueueName name={q.name} title={q.name} />
-      </span>
-      <span>
-        <span className="pill" data-tone={v.tone ?? 'idle'} title={q.health.label}>
-          {v.word}
-        </span>
-      </span>
-      <Num n={waiting} />
-      <Num n={q.counts.active} info={q.counts.active > 0} />
-      <Num n={q.counts.completed} />
-      <Num n={q.counts.failed} danger={q.counts.failed > 0} />
-      {q.workers === null ? (
-        <span className="num zero" title="This Redis server does not allow CLIENT LIST">
-          —
-        </span>
-      ) : (
-        <Num n={q.workers} danger={q.workers === 0 && waiting > 0} />
-      )}
-      <Sparkline spark={q.spark} fill />
+      {columns.map((c) => (
+        <Fragment key={c}>{cell(c)}</Fragment>
+      ))}
     </a>
   )
 }
@@ -420,33 +525,78 @@ const WORST_TONE: Record<string, 'danger' | 'warning' | 'success' | 'paused' | '
   Paused: 'paused',
 }
 const compact = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 })
+const oneDecimal = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 })
 
-/** A group's header: toggles open and closed; sums its queues' counts. */
-function GroupRow({ group: g, onToggle }: { group: QueueGroup; onToggle: () => void }) {
+/**
+ * A group's header: toggles open and closed; sums its queues' counts. Its name runs on over the
+ * columns right after it that have no group figure (Status, Last 30 min), so its counts have room.
+ */
+function GroupRow({ group: g, columns, onToggle }: { group: QueueGroup; columns: Column[]; onToggle: () => void }) {
   const tone = WORST_TONE[g.worst]
+  const cells: ReactNode[] = []
+  for (let i = 0; i < columns.length; i++) {
+    const c = columns[i]
+    if (c === 'name') {
+      let span = 1
+      while (COLUMNS[columns[i + span]]?.noGroup) span++
+      cells.push(
+        <span key={c} className="grp-name" data-col={c} style={{ '--span': span } as CSSProperties}>
+          {g.open ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
+          <Dot tone={tone} />
+          {g.key === null ? <span>Other</span> : <span className="mono truncate">{g.key}</span>}
+          <span className="faint">{formatCount(g.count)}</span>
+          {g.attention > 0 && (
+            <span className={`grp-att ${tone === 'danger' ? 'danger-text' : 'warn-text'}`}>
+              {formatCount(g.attention)} need{g.attention === 1 ? 's' : ''} attention
+            </span>
+          )}
+          {g.paused > 0 && <span className="grp-paused">{formatCount(g.paused)} paused</span>}
+        </span>
+      )
+      i += span - 1
+    } else if (c === 'waiting') cells.push(<Num key={c} col={c} n={g.sums.waiting} />)
+    else if (c === 'active') cells.push(<Num key={c} col={c} n={g.sums.active} info={g.sums.active > 0} />)
+    else if (c === 'completed')
+      cells.push(
+        <span
+          key={c}
+          data-col={c}
+          className={`num${g.sums.completed === 0 ? ' zero' : ''}`}
+          title={formatCount(g.sums.completed)}
+        >
+          {compact.format(g.sums.completed)}
+        </span>
+      )
+    else if (c === 'failed') cells.push(<Num key={c} col={c} n={g.sums.failed} danger={g.sums.failed > 0} />)
+    else if (c === 'workers')
+      cells.push(
+        g.sums.workers === null ? (
+          <span key={c} data-col={c} className="num zero">
+            —
+          </span>
+        ) : (
+          <Num key={c} col={c} n={g.sums.workers} />
+        )
+      )
+    else if (c === 'throughput') cells.push(<Rate key={c} col={c} n={g.sums.throughput} />)
+    else cells.push(<span key={c} data-col={c} />)
+  }
   return (
     <button type="button" className="qrow grp" aria-expanded={g.open} onClick={onToggle}>
-      <span className="grp-name">
-        {g.open ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
-        <Dot tone={tone} />
-        {g.key === null ? <span>Other</span> : <span className="mono truncate">{g.key}</span>}
-        <span className="faint">{formatCount(g.count)}</span>
-        {g.attention > 0 && (
-          <span className={`grp-att ${tone === 'danger' ? 'danger-text' : 'warn-text'}`}>
-            {formatCount(g.attention)} need{g.attention === 1 ? 's' : ''} attention
-          </span>
-        )}
-        {g.paused > 0 && <span className="grp-paused">{formatCount(g.paused)} paused</span>}
-      </span>
-      <Num n={g.sums.waiting} />
-      <Num n={g.sums.active} info={g.sums.active > 0} />
-      <span className={`num${g.sums.completed === 0 ? ' zero' : ''}`} title={formatCount(g.sums.completed)}>
-        {compact.format(g.sums.completed)}
-      </span>
-      <Num n={g.sums.failed} danger={g.sums.failed > 0} />
-      {g.sums.workers === null ? <span className="num zero">—</span> : <Num n={g.sums.workers} />}
-      <span />
+      {cells}
     </button>
+  )
+}
+
+/** Puts the columns back in their first order. */
+function ResetColumns({ onReset }: { onReset: () => void }) {
+  return (
+    <>
+      {' '}
+      <button type="button" className="link-btn reset-cols" onClick={onReset}>
+        Reset column order
+      </button>
+    </>
   )
 }
 
@@ -454,13 +604,13 @@ const encList = (xs: string[]) => enc(xs.map(enc).join(','))
 
 /**
  * Which groups the user opened or closed against their default.
- * Kept for the browser session, per connection.
+ * Kept in this browser, per connection.
  */
 function useGroupState(conn: string): [string[], (token: string) => void] {
   const key = `bullship-groups:${conn}`
   const read = (): string[] => {
     try {
-      const v = JSON.parse(sessionStorage.getItem(key) ?? '')
+      const v = JSON.parse(localStorage.getItem(key) ?? '')
       return Array.isArray(v.flip) ? v.flip : []
     } catch {
       return []
@@ -470,7 +620,7 @@ function useGroupState(conn: string): [string[], (token: string) => void] {
   useEffect(() => setFlip(read()), [key])
   const toggle = (t: string) => {
     const next = flip.includes(t) ? flip.filter((x) => x !== t) : [...flip, t]
-    sessionStorage.setItem(key, JSON.stringify({ flip: next }))
+    localStorage.setItem(key, JSON.stringify({ flip: next }))
     setFlip(next)
   }
   return [flip, toggle]
@@ -762,10 +912,26 @@ function AttentionRow({
   )
 }
 
-function Num({ n, danger, info }: { n: number; danger?: boolean; info?: boolean }) {
+function Num({ col, n, danger, info }: { col: Column; n: number; danger?: boolean; info?: boolean }) {
   return (
-    <span className={`num${danger ? ' danger-text' : info ? ' info-text' : n === 0 ? ' zero' : ''}`}>
+    <span data-col={col} className={`num${danger ? ' danger-text' : info ? ' info-text' : n === 0 ? ' zero' : ''}`}>
       {formatCount(n)}
+    </span>
+  )
+}
+
+/** Jobs a minute: one decimal under 10, so a slow queue doesn't read as stopped; a dash without worker metrics. */
+function Rate({ col, n }: { col: Column; n: number | null }) {
+  if (n === null)
+    return (
+      <span data-col={col} className="num zero" title="No worker metrics on this queue">
+        —
+      </span>
+    )
+  return (
+    <span data-col={col} className={`num rate${n === 0 ? ' zero' : ''}`}>
+      {n < 10 ? oneDecimal.format(n) : n < 10_000 ? formatCount(Math.round(n)) : compact.format(n)}
+      <span className="unit">/min</span>
     </span>
   )
 }

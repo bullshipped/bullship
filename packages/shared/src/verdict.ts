@@ -83,7 +83,23 @@ const QUEUE_SORT_VALUE: Record<QueueSort, (q: QueueSummary) => number | string |
   completed: (q) => q.counts.completed,
   failed: (q) => q.counts.failed,
   workers: (q) => q.workers,
-  throughput: (q) => (q.recent ? q.recent.completed + q.recent.failed : null),
+  throughput: (q) => throughputOf(q),
+}
+
+/** Minutes the Throughput column averages over: the last full ones, as the queue page's Throughput. */
+export const THROUGHPUT_MINUTES = 5
+
+/**
+ * Jobs finished (completed and failed) per minute over the last THROUGHPUT_MINUTES full minutes,
+ * from the per-minute series every queue list row already carries; null without worker metrics.
+ */
+export function throughputOf(q: Pick<QueueSummary, 'spark'>): number | null {
+  if (!q.spark) return null
+  const { completed, failed } = q.spark
+  let total = 0
+  for (let i = Math.max(0, completed.length - THROUGHPUT_MINUTES); i < completed.length; i++)
+    total += completed[i] + failed[i]
+  return total / THROUGHPUT_MINUTES
 }
 
 /**

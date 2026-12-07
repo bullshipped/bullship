@@ -305,12 +305,14 @@ input, select { height: var(--control-h); padding: 0 10px; border: 0; border-rad
 .qtable { position: relative; display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: clip; }
 .qrow { all: unset; box-sizing: border-box; display: grid; grid-template-columns: minmax(200px, 1.2fr) 120px 80px 72px 120px 80px 80px minmax(140px, 1fr); gap: var(--space-4); align-items: center; min-height: 37px; padding: 0 var(--space-4); border-bottom: 1px solid var(--border); cursor: pointer; font-variant-numeric: tabular-nums; }
 .qrow:last-child { border-bottom: 0; }
+/* The Queues table: its tracks follow the column order the user dragged them into (HomePage COLUMNS). */
+.qcols .qrow { grid-template-columns: var(--qcols); }
+.qcols .rate .unit { font-size: var(--text-xs); color: var(--faint); margin-left: 2px; }
 .qrow.head { cursor: default; min-height: 33px; background: var(--sidebar); }
 .qrow.sel { background: var(--sel); }
 a.qrow { color: var(--fg); text-decoration: none; }
 .qrow.qrow-skel { min-height: 40px; cursor: default; }
 .qrow-skel .skeleton { background: var(--hover); animation-name: skel-in; }
-.qrow-skel .skeleton:nth-child(n + 3) { justify-self: end; }
 @media (hover: hover) { a.qrow:hover:not(.sel) { background: var(--hover); } }
 .qname { display: inline-flex; align-items: center; gap: var(--space-2); min-width: 0; font-family: var(--mono); font-size: var(--text-sm); white-space: nowrap; }
 .qname.title { display: block; font-size: var(--text-md); color: var(--fg); }
@@ -347,6 +349,21 @@ a.qrow { color: var(--fg); text-decoration: none; }
 .sorth button:hover, .sorth[aria-sort='ascending'] button, .sorth[aria-sort='descending'] button { color: var(--fg); }
 .sorth button:hover:not(:disabled), .sorth button:active:not(:disabled) { background: transparent; }
 .sorth .arrow { display: inline-block; width: 1ch; font-size: var(--text-sm); }
+.sorth-label { color: var(--muted); white-space: nowrap; cursor: grab; }
+.sorth-label:hover { color: var(--fg); }
+
+/* Moving the Queues table's columns (ColumnDrag): a grip in the gap before each movable header, on hover. */
+.qcols .qrow.head { user-select: none; -webkit-user-select: none; }
+.qcols .qrow.head > [data-col]:not([data-col='name']) { touch-action: pan-y; }
+.qcols .qrow.head > [data-col]:not([data-col='name']) > :is(button, .sorth-label) { position: relative; }
+.qcols .qrow.head > [data-col]:not([data-col='name']) > :is(button, .sorth-label)::after { content: ''; position: absolute; top: 50%; left: -11px; width: 6px; height: 10px; margin-top: -5px; background: radial-gradient(circle, var(--faint) 1px, transparent 1.4px) 0 0 / 3px 3.34px; opacity: 0; transition: opacity 120ms var(--ease-out); cursor: grab; }
+@media (hover: hover) { .qcols:not([data-dragging]) .qrow.head > [data-col]:hover > :is(button, .sorth-label)::after { opacity: 1; } }
+:root:has(.qtable[data-dragging]), :root:has(.qtable[data-dragging]) * { cursor: grabbing !important; }
+.qtable[data-dragging] .sorth button:hover { color: var(--muted); }
+.col-drop { position: absolute; z-index: 2; top: 0; bottom: 0; width: 2px; margin-left: -1px; border-radius: 1px; background: var(--blue); pointer-events: none; transition: left 120ms var(--ease-out); }
+.col-ghost { position: fixed; z-index: 60; display: flex; align-items: center; box-sizing: content-box; padding: 0 10px; margin-left: -10px; border-radius: var(--radius); background: var(--panel); box-shadow: var(--shadow); color: var(--fg); font-size: var(--text-sm); white-space: nowrap; pointer-events: none; }
+.col-ghost.num { justify-content: flex-end; }
+button.link-btn.reset-cols, button.link-btn.reset-cols:hover:not(:disabled) { color: var(--blue); }
 
 /* Home: attention bar and filter row */
 .page.home { max-width: 1920px; gap: 20px; }
@@ -630,8 +647,13 @@ button.tr-row:focus-visible { outline-offset: -2px; }
   .shell { grid-template-columns: minmax(0, 1fr); }
   .sidebar { position: static; height: auto; }
   .two { grid-template-columns: minmax(0, 1fr); }
-  .qrow { grid-template-columns: minmax(120px, 1fr) 60px 60px 56px; }
-  .qrow > :nth-child(2), .qrow > :nth-child(4), .qrow > :nth-child(5), .qrow > :nth-child(8) { display: none; }
+  /* :where keeps these as weak as plain .qrow, so tables with their own narrow layout (.mt-row) still win. */
+  :where(.qtable:not(.qcols)) .qrow { grid-template-columns: minmax(120px, 1fr) 60px 60px 56px; }
+  :where(.qtable:not(.qcols)) .qrow > :is(:nth-child(2), :nth-child(4), :nth-child(5), :nth-child(8)) { display: none; }
+  /* The Queues table keeps its column order: the columns without a narrow width (see COLUMNS) hide. */
+  .qcols .qrow { grid-template-columns: var(--qcols-narrow); }
+  .qcols .qrow > :is([data-col='health'], [data-col='active'], [data-col='completed'], [data-col='throughput'], [data-col='spark']) { display: none; }
+  .qcols .grp-name { grid-column: auto; }
   button.search { width: auto; }
   button.search span { display: none; }
   .outage { bottom: var(--space-3); left: var(--space-3); right: var(--space-3); }
@@ -641,11 +663,14 @@ button.tr-row:focus-visible { outline-offset: -2px; }
 .qrow.head { position: sticky; top: var(--topbar-height); z-index: 1; border-radius: var(--radius-md) var(--radius-md) 0 0; }
 .qrow.grp { background: var(--panel); font-weight: 500; }
 @media (hover: hover) { .qrow.grp:hover { background: var(--hover); } }
-.grp-name { grid-column: span 2; display: flex; align-items: center; gap: var(--space-2); min-width: 0; white-space: nowrap; }
+.grp-name { grid-column: span var(--span, 2); display: flex; align-items: center; gap: var(--space-2); min-width: 0; overflow: hidden; white-space: nowrap; }
 .grp-name svg { flex: none; color: var(--muted); }
 .grp-name .mono { font-size: var(--text-sm); }
 .grp-att { font-size: var(--text-sm); font-weight: 400; }
 .grp-paused { font-size: var(--text-sm); font-weight: 400; color: var(--pill-paused-fg); }
+/* With Status moved away the name has one column: the notes give way before the group's name does. */
+.grp-name > .mono { flex: 0 0 auto; max-width: 100%; }
+.grp-att, .grp-paused { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .warn-text { color: var(--pill-warning-fg); }
 /* Lines a queue's dot up under its group's name: past the group's chevron (14px), its dot (8px) and two gaps. */
 .qrow.in-grp > :first-child { padding-left: calc(14px + 8px + 2 * var(--space-2)); }

@@ -3,7 +3,7 @@
 // so the preview always matches the table. In BullMQ "prefix" means the Redis key prefix, so
 // none of this is called a prefix.
 import type { JobCounts, QueueSummary } from './index.ts'
-import { verdictOf, type VerdictWord } from './verdict.ts'
+import { throughputOf, verdictOf, type VerdictWord } from './verdict.ts'
 
 export const GROUP_SEPS = ['.', ':', '-', '_', '/'] as const
 export type GroupSep = (typeof GROUP_SEPS)[number]
@@ -88,7 +88,15 @@ export interface QueueGroup {
   key: string | null
   /** Queues in the group that match the current filter and search. */
   count: number
-  sums: { waiting: number; active: number; completed: number; failed: number; workers: number | null }
+  /** Throughput sums the queues' throughputOf; null when none of them has worker metrics. */
+  sums: {
+    waiting: number
+    active: number
+    completed: number
+    failed: number
+    workers: number | null
+    throughput: number | null
+  }
   /** The worst verdict in the group, for its dot and the attention text color. */
   worst: VerdictWord
   /** Queues in the group that are failing, stalled or degraded. */
@@ -128,13 +136,22 @@ export function groupQueues(
     const worstIndex = verdicts.reduce((w, v, i) => (v.rank < verdicts[w].rank ? i : w), 0)
     const problems = qs.filter((_, i) => verdicts[i].attention)
     const open = problems.length > 0 !== flipped.has(token)
-    const sums = { waiting: 0, active: 0, completed: 0, failed: 0, workers: 0 as number | null }
+    const sums = {
+      waiting: 0,
+      active: 0,
+      completed: 0,
+      failed: 0,
+      workers: 0 as number | null,
+      throughput: null as number | null,
+    }
     for (const q of qs) {
       sums.waiting += waitingOf(q.counts)
       sums.active += q.counts.active
       sums.completed += q.counts.completed
       sums.failed += q.counts.failed
       sums.workers = q.workers === null || sums.workers === null ? null : sums.workers + q.workers
+      const tp = throughputOf(q)
+      if (tp !== null) sums.throughput = (sums.throughput ?? 0) + tp
     }
     groups.push({
       key,

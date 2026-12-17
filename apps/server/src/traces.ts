@@ -9,8 +9,10 @@
 // Nothing here reads or writes Redis.
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { setImmediate } from 'node:timers/promises'
 import type { DatabaseSync, StatementSync } from 'node:sqlite'
 import { REDACTED, type JobTraceResponse, type TraceSpan, type TraceSummary } from '@bullship/shared'
+import { noteWork } from './load.ts'
 import type { AnyValue, IncomingSpan } from './otlp.ts'
 import { norm, redactField, redactText, type Rules } from './redaction.ts'
 
@@ -38,6 +40,12 @@ export const ATTRS_MAX = 64
 export const EVENTS_MAX = 16
 export const EVENT_ATTRS_MAX = 16
 const NAME_MAX = 200
+/** Traces one pruning transaction deletes. */
+const PRUNE_BATCH = 50
+/** Pruning lets other work run after about this long. */
+const PRUNE_STEP_MS = 20
+/** Pages one step of giving back free space moves. */
+const VACUUM_PAGES = 256
 const VALUE_MAX = 2048
 const STACK_MAX = 8192
 /** Spans can start this far ahead of Bullship's clock and still be kept. */
@@ -128,9 +136,9 @@ export class TraceStore {
   }
 
   start() {
-    this.timer = setInterval(() => this.prune(), MINUTE)
+    this.timer = setInterval(() => void this.prune(), MINUTE)
     this.timer.unref()
-    this.prune()
+    void this.prune()
   }
 
   stop() {
@@ -194,7 +202,7 @@ export class TraceStore {
       throw error
     }
     if (spans.length > rejected) this.lastReceivedAt = now
-    if (this.used() > this.maxBytes) this.prune(now)
+    if (this.used() > this.maxBytes) void this.prune(now)
     return { rejected }
   }
 
@@ -444,27 +452,63 @@ export class TraceStore {
 
   /** Bytes in use: pages minus the free ones a delete left. */
   private used(): number {
-    const pages = this.db.prepare('PRAGMA page_count').get() as { page_count: number }
-    const free = this.db.prepare('PRAGMA freelist_count').get() as { freelist_count: number }
-    const size = this.db.prepare('PRAGMA page_size').get() as { page_size: number }
-    return (Number(pages.page_count) - Number(free.freelist_count)) * Number(size.page_size)
+    return (this.pragma('page_count') - this.pragma('freelist_count')) * this.pragma('page_size')
   }
 
-  /** Drops traces past their time, then the waiting and oldest ones while the file is over its size. */
-  prune(now = Date.now()) {
+  /**
+   * Drops traces past their time, then the waiting and oldest ones while the file is over 90% of
+   * its size, and gives back free pages past a reserve of 10%. It works in small transactions and
+   * lets other work run every PRUNE_STEP_MS, since on a slow disk freeing a tenth of a 256 MB file
+   * in one go held the server for seconds (#14). One run at a time; a call during one joins it.
+   */
+  prune(now = Date.now()): Promise<void> {
+    this.pruning ??= this.pruneInSteps(now)
+      .catch((error: unknown) => console.error(`Pruning traces.db failed: ${(error as Error).message}`))
+      .finally(() => (this.pruning = undefined))
+    return this.pruning
+  }
+
+  private pruning?: Promise<void>
+
+  private async pruneInSteps(now: number) {
     const take = (sql: string, ...args: number[]) =>
       (this.db.prepare(sql).all(...args) as Array<{ id: string }>).map((r) => r.id)
-    let ids: string[]
-    while ((ids = take('SELECT id FROM traces WHERE last_at < ? LIMIT 500', now - this.keepMs)).length) this.remove(ids)
-    while ((ids = take('SELECT id FROM traces WHERE bullmq = 0 AND first_at < ? LIMIT 500', now - PENDING_MS)).length)
-      this.remove(ids)
-    while (this.used() > this.maxBytes * 0.9) {
-      ids = take('SELECT id FROM traces WHERE bullmq = 0 ORDER BY first_at LIMIT 200')
-      if (!ids.length) ids = take('SELECT id FROM traces ORDER BY last_at LIMIT 200')
-      if (!ids.length) break
-      this.remove(ids)
+    const batches = [
+      () => take(`SELECT id FROM traces WHERE last_at < ? LIMIT ${PRUNE_BATCH}`, now - this.keepMs),
+      () => take(`SELECT id FROM traces WHERE bullmq = 0 AND first_at < ? LIMIT ${PRUNE_BATCH}`, now - PENDING_MS),
+      () => {
+        if (this.used() <= this.maxBytes * 0.9) return []
+        const waiting = take(`SELECT id FROM traces WHERE bullmq = 0 ORDER BY first_at LIMIT ${PRUNE_BATCH}`)
+        return waiting.length ? waiting : take(`SELECT id FROM traces ORDER BY last_at LIMIT ${PRUNE_BATCH}`)
+      },
+    ]
+    let since = performance.now()
+    let busy = 0
+    let removed = 0
+    const yieldNow = async () => {
+      if (performance.now() - since < PRUNE_STEP_MS) return
+      busy += performance.now() - since
+      await setImmediate()
+      since = performance.now()
     }
-    this.db.exec('PRAGMA incremental_vacuum')
+    for (const next of batches) {
+      for (let ids = next(); ids.length; ids = next()) {
+        this.remove(ids)
+        removed += ids.length
+        await yieldNow()
+      }
+    }
+    // Free pages under the reserve stay for new spans; moving pages to shrink the file only to grow it again costs writes.
+    const reserve = Math.ceil((this.maxBytes * 0.1) / this.pragma('page_size'))
+    while (this.pragma('freelist_count') > reserve) {
+      this.db.exec(`PRAGMA incremental_vacuum(${Math.min(VACUUM_PAGES, this.pragma('freelist_count') - reserve)})`)
+      await yieldNow()
+    }
+    noteWork('traces pruned', busy + performance.now() - since, removed)
+  }
+
+  private pragma(name: 'page_size' | 'page_count' | 'freelist_count'): number {
+    return Number((this.db.prepare(`PRAGMA ${name}`).get() as Record<string, number>)[name])
   }
 
   private remove(ids: string[]) {

@@ -3,6 +3,16 @@
 Bullship's releases, newest first. Upgrading is described in the docs under
 [Upgrading](https://bullship.app/docs/upgrading/).
 
+## Unreleased
+
+### Traces
+- Once `traces.db` reaches `BULLSHIP_TRACES_MAX_MB`, pruning no longer holds the server for
+  seconds ([#14](https://github.com/bullshipped/bullship/issues/14)). It used to delete a tenth of
+  the file and give the space back to the disk in one go, after the upload that filled it; on a
+  slow disk that took 4 to 12 s, during which no page or sign-in was answered. It now deletes in
+  small steps and lets requests run every 20 ms, and keeps up to a tenth of the file free for new
+  spans instead of shrinking it only to grow it again. The load line shows it as "traces pruned".
+
 ## 0.4.8 (2026-12-17)
 
 ### Sign-in

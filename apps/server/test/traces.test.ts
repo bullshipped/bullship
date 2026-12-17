@@ -346,7 +346,7 @@ test('the receiver needs the token, refuses oversized bodies, and keeps only tra
   )
 
   // Earlier tests' workers left stalled-check traces waiting; drop them so the count starts clean.
-  traces.prune(Date.now() + PENDING_MS + 1000)
+  await traces.prune(Date.now() + PENDING_MS + 1000)
   const before = traces.size().traces
   const ok = await send(gzipSync(plain), { authorization: `Bearer ${TOKEN}`, 'content-encoding': 'gzip' })
   assert.equal(ok.status, 200)
@@ -361,7 +361,7 @@ test('the receiver needs the token, refuses oversized bodies, and keeps only tra
   assert.equal((await send(bullmq, { authorization: `Bearer ${TOKEN}` })).status, 200)
   assert.equal(traces.size().traces, before + 3)
   // Traces without a job's span are dropped once they have waited long enough; the job's stays.
-  traces.prune(Date.now() + PENDING_MS + 1000)
+  await traces.prune(Date.now() + PENDING_MS + 1000)
   assert.equal(traces.size().traces, before + 1)
 })
 
@@ -525,4 +525,58 @@ test('a scheduled job shows only the spans of its own attempt when another conne
   assert.deepEqual(unsure.spans, [])
   assert.equal(unsure.unsure, 2)
   assert.equal((await get<JobDetail>('/nightly/jobs/repeat%3Areports%3A1')).trace?.unsure, 2)
+})
+
+test('pruning a file over its size lets requests run in between, and keeps the newest traces', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bullship-prune-'))
+  after(() => rmSync(dir, { recursive: true, force: true }))
+  const open = (maxBytes: number) =>
+    TraceStore.open({ dataDir: dir, rules: () => redaction.rules(), keepDays: 7, maxBytes })
+  const filler = await open(1 << 30)
+  const now = BigInt(Date.now()) * 1_000_000n
+  const stack = 'Error: upstream answered 500\n'.padEnd(2000, ' at worker.js')
+  for (let job = 0; job < 6000; job++) {
+    const traceId = job.toString(16).padStart(32, '0')
+    filler.ingest([
+      {
+        traceId,
+        spanId: 'a'.repeat(16),
+        name: 'process sync',
+        kind: 5,
+        start: now + BigInt(job),
+        end: now + BigInt(job) + 5_000_000n,
+        status: 2,
+        message: 'upstream answered 500',
+        service: 'worker',
+        attributes: [
+          ['bullmq.queue.name', 'sync'],
+          ['bullmq.job.id', String(job)],
+        ],
+        events: [{ at: now, name: 'exception', attributes: [['exception.stacktrace', stack]] }],
+      },
+    ])
+  }
+  const full = filler.size()
+
+  // The same file opened with a cap a tenth of its size, as after lowering BULLSHIP_TRACES_MAX_MB.
+  const capped = await open(Math.floor(full.bytes / 10))
+  let turns = 0
+  let running = true
+  const turn = () => running && (turns++, setImmediate(turn))
+  setImmediate(turn)
+  await capped.prune()
+  running = false
+  assert.ok(turns > 0, 'other work ran while pruning')
+  const left = capped.size()
+  assert.ok(left.bytes <= full.bytes / 10, `${left.bytes} bytes left of ${full.bytes}`)
+  assert.ok(left.traces > 0 && left.traces < full.traces)
+  const spansOf = (job: number) =>
+    capped.jobTrace('sync', String(job), {
+      traceId: job.toString(16).padStart(32, '0'),
+      from: Date.now() - 60_000,
+      to: Date.now() + 60_000,
+      started: 1,
+    }).spans.length
+  assert.equal(spansOf(5999), 1, 'the newest trace stays')
+  assert.equal(spansOf(0), 0, 'the oldest trace goes')
 })

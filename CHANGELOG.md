@@ -3,7 +3,7 @@
 Bullship's releases, newest first. Upgrading is described in the docs under
 [Upgrading](https://bullship.app/docs/upgrading/).
 
-## Unreleased
+## 0.4.8 (2026-12-17)
 
 ### Sign-in
 - With `DATABASE_URL`, sign-in and session checks keep working while the server is busy. Opening a

@@ -527,6 +527,35 @@ test('a scheduled job shows only the spans of its own attempt when another conne
   assert.equal((await get<JobDetail>('/nightly/jobs/repeat%3Areports%3A1')).trace?.unsure, 2)
 })
 
+test('in-memory traces are private to one store and never create traces.db', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bullship-memory-'))
+  after(() => rmSync(dir, { recursive: true, force: true }))
+  const open = () =>
+    TraceStore.open({ dataDir: dir, inMemory: true, rules: () => redaction.rules(), keepDays: 7, maxBytes: 16 << 20 })
+  const store = await open()
+  const now = BigInt(Date.now()) * 1_000_000n
+  store.ingest([
+    {
+      traceId: 'a'.repeat(32),
+      spanId: 'b'.repeat(16),
+      name: 'query',
+      kind: 3,
+      start: now,
+      end: now,
+      status: 1,
+      message: '',
+      service: 'worker',
+      attributes: [],
+      events: [],
+    },
+  ])
+  assert.equal(store.size().spans, 1)
+  assert.equal((await open()).size().spans, 0)
+  await store.prune(Date.now() + PENDING_MS + 1)
+  assert.equal(store.size().spans, 0)
+  assert.deepEqual(readdirSync(dir), [])
+})
+
 test('pruning a file over its size lets requests run in between, and keeps the newest traces', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'bullship-prune-'))
   after(() => rmSync(dir, { recursive: true, force: true }))

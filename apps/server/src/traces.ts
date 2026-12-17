@@ -107,13 +107,14 @@ export class TraceStore {
 
   static async open(opts: {
     dataDir: string
+    inMemory?: boolean
     rules: () => Rules
     keepDays: number
     maxBytes: number
   }): Promise<TraceStore> {
     const { DatabaseSync } = await import('node:sqlite')
-    mkdirSync(opts.dataDir, { recursive: true, mode: 0o700 })
-    const db = new DatabaseSync(join(opts.dataDir, 'traces.db'))
+    if (!opts.inMemory) mkdirSync(opts.dataDir, { recursive: true, mode: 0o700 })
+    const db = new DatabaseSync(opts.inMemory ? ':memory:' : join(opts.dataDir, 'traces.db'))
     db.exec(`
       PRAGMA auto_vacuum = INCREMENTAL;
       PRAGMA journal_mode = WAL;

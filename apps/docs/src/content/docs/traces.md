@@ -105,6 +105,24 @@ hours for a job's BullMQ span and are dropped without one: when only the worker 
 the attempt's span when it ends, so an attempt longer than that shows without its calls. Trace the
 producer too and they wait for nothing. SQLite's write-ahead log adds a few MB.
 
+### In memory
+
+Each span Bullship stores, and each trace it deletes to stay under the size, takes SQLite a few
+small reads and writes of `traces.db`: about 2,000 for every 1,000 spans. On most disks that is
+nothing. Some container platforms make each of those calls expensive, such as sandboxed runtimes
+like gVisor, and there storing a steady stream of spans can keep a core busy and make pages slow.
+When the [load line](/docs/install/#when-it-is-busy) shows `traces stored` taking more than about
+50 ms per 1,000 spans, keep traces in memory instead:
+
+```sh
+BULLSHIP_TRACES_IN_MEMORY=true
+```
+
+Bullship then writes no `traces.db`, and traces start empty at every restart, as they already do
+on a container whose disk doesn't outlive it. They take about 1.25 times `BULLSHIP_TRACES_MAX_MB` of
+memory once full, 320 MB at the default 256 MB, and no more over time, so lower the size to fit
+the container's memory.
+
 ## Limits
 
 Each request may be up to 4 MB, 16 MB unzipped, and up to 5,000 spans. A trace keeps up to 2,000

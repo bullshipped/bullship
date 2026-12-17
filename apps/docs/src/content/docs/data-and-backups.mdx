@@ -35,8 +35,9 @@ connection: `bullship:errors:<prefix>:<queue>` for resolved and muted error type
 Set `DATABASE_URL` and Bullship keeps everything in the table above in PostgreSQL instead, in its
 own `bullship` schema, so the database can be one your apps use too. Use it where a container has
 no disk that outlives it, such as Scaleway Serverless Containers, Cloud Run or Kubernetes without a
-volume, and to run more than one Bullship. Traces still go to `traces.db` in the data directory:
-they are recent spans that apps send again, so losing them on a restart costs little.
+volume, and to run more than one Bullship. Traces still go to `traces.db` in the data directory,
+or [stay in memory](/docs/traces/#in-memory): they are recent spans that apps send again, so
+losing them on a restart costs little.
 
 - **Several instances share it.** Accounts, sessions, API tokens, alert rules, the activity log and
   the sign-in rate limit are the same on all of them. Only one instance at a time reads Redis for

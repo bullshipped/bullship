@@ -32,7 +32,7 @@ const config = await startup('reading the settings', () => loadConfig())
 const db = config.databaseUrl
   ? await startup('connecting to PostgreSQL (DATABASE_URL)', () => openPostgres(config.databaseUrl!))
   : undefined
-if (!db || config.tracesToken)
+if (!db || (config.tracesToken && !config.tracesInMemory))
   await startup(`opening the data directory ${config.dataDir}`, () => checkDataDir(config.dataDir, !db))
 const files = db ? await startup('reading settings from PostgreSQL', () => dbFiles(db)) : dirFiles(config.dataDir)
 const lease = await startup('opening the lease table in PostgreSQL', () => Lease.open(db))
@@ -97,19 +97,25 @@ const history = config.historyDays
   : undefined
 history?.start(() => store.list().map((c) => c.id))
 const traces = config.tracesToken
-  ? await startup(`opening ${join(config.dataDir, 'traces.db')}`, () =>
-      TraceStore.open({
-        dataDir: config.dataDir,
-        rules: () => redaction.rules(),
-        keepDays: config.tracesDays,
-        maxBytes: config.tracesMaxMb * 1024 * 1024,
-      })
+  ? await startup(
+      config.tracesInMemory ? 'opening traces in memory' : `opening ${join(config.dataDir, 'traces.db')}`,
+      () =>
+        TraceStore.open({
+          dataDir: config.dataDir,
+          inMemory: config.tracesInMemory,
+          rules: () => redaction.rules(),
+          keepDays: config.tracesDays,
+          maxBytes: config.tracesMaxMb * 1024 * 1024,
+        })
     )
   : undefined
 traces?.start()
 startLoadLog({
   always: config.logLoad,
-  extra: () => (traces ? `traces.db ${Math.round(traces.size().bytes / 1_048_576)} MB` : ''),
+  extra: () =>
+    traces
+      ? `${config.tracesInMemory ? 'traces in memory' : 'traces.db'} ${Math.round(traces.size().bytes / 1_048_576)} MB`
+      : '',
 })
 const monitor = new ConnectionMonitor(pool, service)
 monitor.start(() => store.list().map((c) => c.id))
@@ -241,7 +247,10 @@ const server = serve({ fetch: app.fetch, port: config.port, hostname: config.hos
         : '  BULLSHIP_API_TOKEN is not needed with sign-in off, and is ignored'
     )
   if (traces)
-    console.log(`  receiving traces at /otlp/v1/traces, kept ${config.tracesDays} days, up to ${config.tracesMaxMb} MB`)
+    console.log(
+      `  receiving traces at /otlp/v1/traces, kept ${config.tracesDays} days, up to ${config.tracesMaxMb} MB` +
+        (config.tracesInMemory ? ' in memory: they start empty at every restart' : '')
+    )
   if (mail && !auth.reset && auth.enabled)
     console.log('  password reset by email is off: set BULLSHIP_URL so reset links point at this server')
 })

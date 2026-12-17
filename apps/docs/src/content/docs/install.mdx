@@ -156,7 +156,9 @@ What moves to PostgreSQL, and how to back it up, is in
 to `BULLSHIP_TRACES_MAX_MB` (256 MB by default), and start empty when the container does. Some
 platforms keep part of that disk in memory, such as `/tmp` on Scaleway's Sandbox v2, where it counts
 toward the container's memory: keep `BULLSHIP_DATA_DIR` out of `/tmp` there, or lower
-`BULLSHIP_TRACES_MAX_MB`.
+`BULLSHIP_TRACES_MAX_MB`. Where file access is slow, as in sandboxed runtimes, set
+`BULLSHIP_TRACES_IN_MEMORY=true` to [keep them in memory](/docs/traces/#in-memory); Bullship then
+needs no data directory at all.
 
 ## Check that it runs
 

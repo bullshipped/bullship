@@ -3,6 +3,17 @@
 Bullship's releases, newest first. Upgrading is described in the docs under
 [Upgrading](https://bullship.app/docs/upgrading/).
 
+## Unreleased
+
+### Traces
+- `BULLSHIP_TRACES_IN_MEMORY=true` keeps traces in memory instead of `traces.db`, for platforms
+  where each file access is slow, such as sandboxed container runtimes
+  ([#14](https://github.com/bullshipped/bullship/issues/14)). There, storing spans and deleting old
+  traces to stay under `BULLSHIP_TRACES_MAX_MB` took SQLite about 2,000 small reads and writes per
+  1,000 spans and could keep a core busy; in memory it takes none. Traces then start empty at every
+  restart and use about 1.25 times `BULLSHIP_TRACES_MAX_MB` of memory. Off by default. Thanks to
+  @simon-pandektes for the measurements and the patch.
+
 ## 0.4.9 (2026-12-17)
 
 ### Traces

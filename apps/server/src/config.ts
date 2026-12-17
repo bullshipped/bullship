@@ -76,6 +76,8 @@ export interface Config {
   tracesDays: number
   /** BULLSHIP_TRACES_MAX_MB: how large traces.db may grow, 16 to 10,240 MB (default 256). */
   tracesMaxMb: number
+  /** BULLSHIP_TRACES_IN_MEMORY=true: keep traces in memory instead of traces.db, for disks with slow file calls. */
+  tracesInMemory: boolean
 }
 
 export interface OAuthApp {
@@ -155,6 +157,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     tracesToken: tracesToken(env.BULLSHIP_TRACES_TOKEN),
     tracesDays: whole(env.BULLSHIP_TRACES_DAYS, 'BULLSHIP_TRACES_DAYS', 7, 1, 30, ''),
     tracesMaxMb: whole(env.BULLSHIP_TRACES_MAX_MB, 'BULLSHIP_TRACES_MAX_MB', 256, 16, 10240, ' (megabytes)'),
+    tracesInMemory: env.BULLSHIP_TRACES_IN_MEMORY === 'true',
   }
 }
 

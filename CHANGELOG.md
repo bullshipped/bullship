@@ -3,6 +3,27 @@
 Bullship's releases, newest first. Upgrading is described in the docs under
 [Upgrading](https://bullship.app/docs/upgrading/).
 
+## Unreleased
+
+### Sign-in
+- With `DATABASE_URL`, sign-in and session checks keep working while the server is busy. Opening a
+  PostgreSQL connection could outlast its 5 s timeout on a busy event loop while the database sat
+  idle, so pages answered 503 and the log filled with "Connection terminated due to connection
+  timeout" ([#14](https://github.com/bullshipped/bullship/issues/14)). Bullship now keeps 4
+  connections open between requests, and a session verified in the last 5 minutes still lets its
+  requests in when the database doesn't answer. Signing out or any other change to an account
+  ends that at once.
+
+### Server
+- When the event loop runs a second or more late (p99 over a minute), Bullship prints one line a
+  minute: how late, CPU, memory, the size of `traces.db`, and the work that took the most time
+  (requests by route, storing trace uploads with their span counts, metrics-history rounds).
+  `BULLSHIP_LOG=load` prints it every minute; see Install › When it is busy.
+
+### Docs
+- Install says that `traces.db` on a disk the platform keeps in memory, such as `/tmp` on
+  Scaleway's Sandbox v2, counts toward the container's memory.
+
 ## 0.4.7 (2026-12-07)
 
 ### Jobs

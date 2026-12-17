@@ -317,6 +317,14 @@ test('a database that goes away answers 503 without its details, and works again
     await admin.query('ALTER TABLE bullship_test_down.session_gone RENAME TO session')
     assert.equal(failed.status, 503)
     assert.doesNotMatch(JSON.stringify(failed.body), /session_gone|postgres|password/i)
+    // A session a request verified keeps working while the lookup fails, past the 5 s it is reused
+    // for without asking: a busy server or a database briefly away doesn't sign everyone out.
+    assert.equal((await c.call('/me', { cookie: first.cookie })).status, 200)
+    await new Promise((r) => setTimeout(r, 5_100))
+    await admin.query('ALTER TABLE bullship_test_down.session RENAME TO session_gone')
+    const graced = await c.call('/c/t/alerts', { cookie: first.cookie })
+    await admin.query('ALTER TABLE bullship_test_down.session_gone RENAME TO session')
+    assert.equal(graced.status, 200)
     // Every pooled connection is ended from the server side, as when the database restarts. Each
     // one the pool hasn't heard end yet fails one request (503), so this waits until the backends
     // have gone; the pool drops their connections as it reads that they ended.
@@ -329,6 +337,12 @@ test('a database that goes away answers 503 without its details, and works again
     if (after.status === 503) assert.doesNotMatch(JSON.stringify(after.body), /terminat|postgres|password/i)
     const again = await c.call('/c/t/alerts', { cookie: first.cookie })
     assert.equal(again.status, 200)
+    // Signing out ends it at once, database or not.
+    await c.call('/auth/sign-out', { cookie: first.cookie, body: {} })
+    await admin.query('ALTER TABLE bullship_test_down.session RENAME TO session_gone')
+    const signedOut = await c.call('/c/t/alerts', { cookie: first.cookie })
+    await admin.query('ALTER TABLE bullship_test_down.session_gone RENAME TO session')
+    assert.equal(signedOut.status, 503)
   } finally {
     await admin.end()
     await c.close()

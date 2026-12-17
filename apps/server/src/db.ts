@@ -89,6 +89,11 @@ export async function openPostgres(url: string, schema = SCHEMA): Promise<Db & {
     options: `-c search_path=${schema}`,
     // A database that is down answers in seconds instead of holding every request.
     connectionTimeoutMillis: 5_000,
+    // Connections stay open between requests: opening one takes several round trips (more with
+    // TLS), and on a busy event loop they can outlast connectionTimeoutMillis while the database is
+    // idle. Four cover a page's polls and the background readers without a new connection.
+    min: 4,
+    idleTimeoutMillis: 10 * 60_000,
     // Counts and millisecond times come back as numbers, as they do from SQLite.
     types: {
       getTypeParser: ((oid: number, format?: 'text' | 'binary') =>

@@ -359,10 +359,14 @@ export async function createAuth(opts: {
   // a SQLite read, about 1 ms. A verified session is reused for a few seconds, never past its
   // expiry, and forgotten on every write to /api/auth (see handler).
   const verified = new BoundedCache<string, { user: User; until: number }>({ max: 1_000, ttlMs: SESSION_CACHE_MS })
+  // The same sessions, kept longer, only for when the database doesn't answer: a busy server or a
+  // database that is briefly away then keeps people signed in instead of failing every request.
+  const lastGood = new BoundedCache<string, { user: User; until: number }>({ max: 1_000, ttlMs: SESSION_GRACE_MS })
   let generation = 0
   const changed = () => {
     generation++
     verified.clear()
+    lastGood.clear()
   }
   // Better Auth's SQLite columns hold dates as ISO text or epoch ms, depending on the column.
   const ms = (v: unknown) =>
@@ -609,8 +613,19 @@ export async function createAuth(opts: {
         // Better Auth answers a failed query, such as one on a pooled connection the database
         // ended, with a 500 that wraps it. In Postgres it is the same 503 as every other query.
         const e = error as Error & { statusCode?: number }
-        if (opts.db && e.statusCode === 500 && e.cause instanceof Error) throw new DatabaseError(e.cause)
-        throw error
+        const failed =
+          error instanceof DatabaseError
+            ? error
+            : opts.db && e.statusCode === 500 && e.cause instanceof Error
+              ? new DatabaseError(e.cause)
+              : undefined
+        if (!failed) throw error
+        const good = cookie ? lastGood.peek(cookie) : undefined
+        if (good && Date.now() < good.until) {
+          noteSeen(good.user.id)
+          return { ...good.user }
+        }
+        throw failed
       }
       if (!session) return null
       const { id, name, email, role } = session.user as typeof session.user & { role?: string }
@@ -622,11 +637,11 @@ export async function createAuth(opts: {
         role: (ROLES as readonly string[]).includes(role ?? '') ? (role as Role) : 'viewer',
       }
       // Only when no write happened meanwhile, so a lookup that read the old row can't cache it.
-      if (cookie && seen === generation)
-        verified.set(cookie, {
-          user,
-          until: Math.min(Date.now() + SESSION_CACHE_MS, ms(session.session.expiresAt) ?? Infinity),
-        })
+      if (cookie && seen === generation) {
+        const expires = ms(session.session.expiresAt) ?? Infinity
+        verified.set(cookie, { user, until: Math.min(Date.now() + SESSION_CACHE_MS, expires) })
+        lastGood.set(cookie, { user, until: Math.min(Date.now() + SESSION_GRACE_MS, expires) })
+      }
       return { ...user }
     },
     async handler(original, clientIp) {
@@ -662,6 +677,8 @@ const FRESH_SIGN_IN_MS = 10 * 60_000
 const CLIENT_IP = 'x-bullship-client-ip'
 /** How long a verified session is reused without asking Better Auth again. */
 const SESSION_CACHE_MS = 5_000
+/** How long a verified session still lets requests in while the database doesn't answer. */
+const SESSION_GRACE_MS = 5 * 60_000
 
 /** The request as Better Auth should see it: a client-supplied CLIENT_IP is dropped, and the
  * socket's address is added, as CLIENT_IP or, behind trusted proxies, as the last X-Forwarded-For hop. */

@@ -152,6 +152,12 @@ instances with CPU always allocated): while none runs, nothing records history o
 What moves to PostgreSQL, and how to back it up, is in
 [Data and backups](/docs/data-and-backups/#in-postgresql).
 
+[Traces](/docs/traces/) stay in `traces.db` in the data directory, on the container's own disk, up
+to `BULLSHIP_TRACES_MAX_MB` (256 MB by default), and start empty when the container does. Some
+platforms keep part of that disk in memory, such as `/tmp` on Scaleway's Sandbox v2, where it counts
+toward the container's memory: keep `BULLSHIP_DATA_DIR` out of `/tmp` there, or lower
+`BULLSHIP_TRACES_MAX_MB`.
+
 ## Check that it runs
 
 `/api/health` answers anyone, for load balancers and the image's health check:
@@ -175,3 +181,17 @@ Bullship listening on http://localhost:3200
   connection default (prefix "bull")
   no accounts yet: the first person to open Bullship creates the admin account
 ```
+
+### When it is busy
+
+When the event loop runs late, at a p99 of a second or more over a minute, Bullship prints one line
+a minute that says how late, how much CPU and memory it used, and which work took the most time:
+requests by route, trace uploads with their spans, and metrics-history rounds. Set
+`BULLSHIP_LOG=load` to print it every minute.
+
+```txt
+Load in the last minute: event loop delay p50 12 ms, p99 1.4 s, max 2.1 s; CPU 92% of a core; memory 410 MB (heap 61 MB); traces.db 251 MB; busiest: traces stored 312× 9.2 s (159744 items), POST /otlp/v1/traces 312× 18.4 s, history 4× 3.2 s, GET /api/c/:conn/q/:queue/errors 8× 1.1 s
+```
+
+Request times are from arrival to answer, so they include waiting for the event loop. Trace uploads
+count only the time spent decoding and storing them.

@@ -49,6 +49,8 @@ export interface Config {
   smtpFrom?: string
   /** BULLSHIP_LOG=requests: one line per request on stdout. */
   logRequests: boolean
+  /** BULLSHIP_LOG=load: the minute's load line (see load.ts) every minute, not only when the event loop falls behind. */
+  logLoad: boolean
   /** The bearer token a Prometheus scraper sends to /api/metrics. */
   metricsToken?: string
   /**
@@ -141,6 +143,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     allowedHosts: csv(env.BULLSHIP_ALLOWED_HOSTS),
     blockPrivateAddresses: env.BULLSHIP_BLOCK_PRIVATE_ADDRESSES === 'true',
     logRequests: (env.BULLSHIP_LOG ?? '').split(',').includes('requests'),
+    logLoad: (env.BULLSHIP_LOG ?? '').split(',').includes('load'),
     smtpUrl: env.BULLSHIP_SMTP_URL || undefined,
     smtpFrom: env.BULLSHIP_SMTP_FROM || undefined,
     metricsToken: env.BULLSHIP_METRICS_TOKEN || undefined,

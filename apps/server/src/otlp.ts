@@ -5,6 +5,7 @@
 // checked against the request's size and the limits below before anything is kept.
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { gunzipSync } from 'node:zlib'
+import { noteWork } from './load.ts'
 import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { ATTRS_MAX, EVENT_ATTRS_MAX, EVENTS_MAX, type TraceStore } from './traces.ts'
@@ -87,11 +88,11 @@ export function otlpRoute(store: TraceStore, token: string) {
       if (!proto && type !== 'application/json')
         return c.json({ error: 'Send application/x-protobuf or application/json' }, 415)
       try {
-        const { spans, over } = decodeRequest(
-          inflate(Buffer.from(await c.req.arrayBuffer()), c.req.header('content-encoding')),
-          proto
-        )
+        const body = Buffer.from(await c.req.arrayBuffer())
+        const t0 = performance.now()
+        const { spans, over } = decodeRequest(inflate(body, c.req.header('content-encoding')), proto)
         const rejected = over + store.ingest(spans).rejected
+        noteWork('traces stored', performance.now() - t0, spans.length)
         const message = rejected ? `${rejected} spans were not kept: too many in one request or one trace` : ''
         return proto
           ? c.body(new Uint8Array(encodeResponse(rejected, message)), 200, { 'content-type': 'application/x-protobuf' })

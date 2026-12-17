@@ -25,6 +25,7 @@ import {
   type QueueHistory,
 } from '@bullship/shared'
 import { refreshDue, type HistoryRow, type QueueService } from './queues.ts'
+import { noteWork } from './load.ts'
 
 /** How often each queue is read unless BULLSHIP_HISTORY_INTERVAL says otherwise. */
 export const READ_INTERVAL_MS = 15_000
@@ -333,6 +334,7 @@ export class HistoryService {
       }
     await this.cover(conn, to)
     await this.rollup(conn, to)
+    noteWork('history', performance.now() - started)
     this.lastRound.set(conn, {
       ms: Math.round(performance.now() - started),
       queues: names.length,

@@ -21,6 +21,7 @@ import { RedactionStore } from './redaction.ts'
 import { RedisPool } from './redis-pool.ts'
 import { otlpRoute } from './otlp.ts'
 import { TraceStore } from './traces.ts'
+import { noteWork, startLoadLog } from './load.ts'
 
 // Everything Bullship writes (sessions, password hashes, webhook URLs, the activity log) is for
 // its own user only, SQLite's -wal and -shm files included.
@@ -106,6 +107,10 @@ const traces = config.tracesToken
     )
   : undefined
 traces?.start()
+startLoadLog({
+  always: config.logLoad,
+  extra: () => (traces ? `traces.db ${Math.round(traces.size().bytes / 1_048_576)} MB` : ''),
+})
 const monitor = new ConnectionMonitor(pool, service)
 monitor.start(() => store.list().map((c) => c.id))
 // With Postgres, other instances change saved connections and redaction too: pick their changes up
@@ -148,6 +153,13 @@ const inlineScripts = uiRoot
   : []
 
 const app = new Hono()
+// Time per route for the load line (see load.ts): the route's pattern, so ids don't split it.
+app.use('*', async (c, next) => {
+  const t0 = performance.now()
+  await next()
+  // After next(), the pattern of the handler that answered, such as /api/c/:conn/q/:queue/errors.
+  noteWork(`${c.req.method} ${c.req.routePath}`, performance.now() - t0)
+})
 if (config.logRequests)
   app.use('*', async (c, next) => {
     const t0 = performance.now()

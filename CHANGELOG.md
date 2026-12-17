@@ -3,7 +3,7 @@
 Bullship's releases, newest first. Upgrading is described in the docs under
 [Upgrading](https://bullship.app/docs/upgrading/).
 
-## Unreleased
+## 0.4.10 (2026-12-17)
 
 ### Traces
 - `BULLSHIP_TRACES_IN_MEMORY=true` keeps traces in memory instead of `traces.db`, for platforms

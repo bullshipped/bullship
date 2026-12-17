@@ -3,7 +3,7 @@
 Bullship's releases, newest first. Upgrading is described in the docs under
 [Upgrading](https://bullship.app/docs/upgrading/).
 
-## Unreleased
+## 0.4.9 (2026-12-17)
 
 ### Traces
 - Once `traces.db` reaches `BULLSHIP_TRACES_MAX_MB`, pruning no longer holds the server for

@@ -4,6 +4,13 @@
 import { FlowProducer, MetricsTime, Queue, Worker, type FlowJob } from 'bullmq'
 import { Redis } from 'ioredis'
 
+// A Redis error, such as OOM when Redis is full, carries the whole Lua script and arguments it ran,
+// about 150 lines. On the demo Box the service restarts every 2 s, so print only the message.
+process.on('uncaughtException', (e) => {
+  console.error(`workload stopped: ${e.message}`)
+  process.exit(1)
+})
+
 const url = process.env.REDIS_URL || 'redis://localhost:6379'
 const conn = () => new Redis(url, { maxRetriesPerRequest: null })
 
@@ -206,13 +213,15 @@ for (const plan of plans) {
             ...(n % 13 === 0 && { delay: 10 * 60_000 }),
           }
         : {}
-      added(`/api/${plan.name.replace('.', '/')}`, () =>
-        queue.add(
+      added(`/api/${plan.name.replace('.', '/')}`, async () => {
+        // Nothing takes jobs off a queue without workers, so stop adding once it has a backlog.
+        if (plan.noWorker && (await queue.getWaitingCount()) >= 1000) return
+        await queue.add(
           name,
           { i: n, user: `user-${n}@example.com` },
           { removeOnComplete: email ? 3000 : 500, removeOnFail: 2000, ...extra }
         )
-      ).catch((e: Error) => console.error(e.message))
+      }).catch((e: Error) => console.error(e.message))
     }, 60_000 / plan.perMin)
   }
 }

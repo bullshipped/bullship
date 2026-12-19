@@ -110,7 +110,11 @@ export function traced(connection: () => ConnectionOptions, t: Tracing) {
     void t.request('/api/invoices', async () => {
       await sleep(5 + Math.random() * 10)
       await queue
-        .add('send', { invoice, customer: `cus_${invoice}` }, { attempts: 2, backoff: { type: 'fixed', delay: 2000 } })
+        .add(
+          'send',
+          { invoice, customer: `cus_${invoice}` },
+          { attempts: 2, backoff: { type: 'fixed', delay: 2000 }, removeOnComplete: 500, removeOnFail: 2000 }
+        )
         .catch((e: Error) => console.error(e.message))
     })
   }, 6_000)
